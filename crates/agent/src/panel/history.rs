@@ -5,7 +5,8 @@
 //! no actions: opening one moves it here or brings its window forward.
 
 use gpui_kit::{
-    Anchor, App, Context, Entity, TestSupportExt as _,
+    Anchor, App, Context, Entity, FocusHandle, ListAlignment, ListState, TestSupportExt as _,
+    WeakEntity,
     component::{
         ActiveTheme as _, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -13,18 +14,18 @@ use gpui_kit::{
         input::Input,
         v_flex,
     },
-    div,
+    div, list,
     prelude::*,
     px,
 };
 use nocterm_agent_directory::AgentsHandle;
 use nocterm_ai::agents::{AgentProfile, AvailableAgents};
 use nocterm_ui::IconName;
-use std::time::Duration;
+use std::{rc::Rc, time::Duration};
 
 use super::{
     AgentPanel,
-    history_column::HistorySide,
+    history_column::{HistoryColumn, HistorySide},
     widgets::{relative_prompt_time, single_line_label},
 };
 use crate::thread::AgentThread;
@@ -384,10 +385,118 @@ impl HistoryProjection {
             ))
             .into_any_element()
     }
-    pub(super) fn render(
+}
+
+struct HistoryEntry {
+    id: EntityId,
+    thread: WeakEntity<AgentThread>,
+    elsewhere: bool,
+}
+
+pub(super) struct HistoryViewport {
+    entries: Rc<Vec<HistoryEntry>>,
+    scroll: ListState,
+    rename: Option<(EntityId, FocusHandle)>,
+    agents: Rc<AvailableAgents>,
+    empty: bool,
+    dirty: bool,
+    query_revision: u64,
+}
+
+impl Default for HistoryViewport {
+    fn default() -> Self {
+        Self {
+            entries: Rc::default(),
+            scroll: ListState::new(0, ListAlignment::Top, px(100.)),
+            rename: None,
+            agents: Rc::default(),
+            empty: true,
+            dirty: true,
+            query_revision: 0,
+        }
+    }
+}
+
+impl HistoryViewport {
+    pub(super) fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    pub(super) fn needs_prepare(&self, query_revision: u64) -> bool {
+        self.dirty || self.query_revision != query_revision
+    }
+
+    pub(super) fn prepare(
+        &mut self,
         chats: &crate::roster::ChatRoster,
-        column: &super::history_column::HistoryColumn,
-        (agents, hub_window): (&AgentsHandle, bool),
+        column: &HistoryColumn,
+        agents: &AgentsHandle,
+        hub_window: bool,
+        cx: &App,
+    ) {
+        let listed = HistoryProjection::listed_threads(chats, column, hub_window, cx);
+        let entries: Vec<_> = listed
+            .into_iter()
+            .map(|(thread, elsewhere)| HistoryEntry {
+                id: thread.entity_id(),
+                thread: thread.downgrade(),
+                elsewhere,
+            })
+            .collect();
+        let rename = column.rename_focus(cx);
+        self.sync_scroll(&entries, &rename);
+        self.entries = Rc::new(entries);
+        self.rename = rename;
+        self.agents = Rc::new(agents.available(cx));
+        self.empty = chats.is_empty() && column.others().listed(cx).is_empty();
+        self.query_revision = column.query_revision(cx);
+        self.dirty = false;
+    }
+
+    fn sync_scroll(&mut self, entries: &[HistoryEntry], rename: &Option<(EntityId, FocusHandle)>) {
+        if self.rename == *rename
+            && self
+                .entries
+                .iter()
+                .map(|entry| entry.id)
+                .eq(entries.iter().map(|entry| entry.id))
+        {
+            return;
+        }
+        let mut offset = self.scroll.logical_scroll_top();
+        let focus_handle = |entry: &HistoryEntry| {
+            rename
+                .as_ref()
+                .filter(|(id, _)| *id == entry.id)
+                .map(|(_, focus)| focus.clone())
+        };
+        self.scroll
+            .splice_focusable(0..self.entries.len(), entries.iter().map(focus_handle));
+        // Let native wheel and scrollbar movements reach rows before they are measured.
+        self.scroll = self.scroll.clone().with_uniform_item_height(px(60.));
+        if offset.item_ix > 0 || offset.offset_in_item > px(0.) {
+            if let Some(index) = self.entries.get(offset.item_ix).and_then(|entry| {
+                entries
+                    .iter()
+                    .position(|candidate| candidate.id == entry.id)
+            }) {
+                offset.item_ix = index;
+            } else {
+                offset = gpui_kit::ListOffset {
+                    item_ix: 0,
+                    offset_in_item: px(0.),
+                };
+            }
+        }
+        self.scroll.scroll_to(offset);
+    }
+}
+
+impl HistoryProjection {
+    pub(super) fn render(
+        viewport: &HistoryViewport,
+        column: &HistoryColumn,
+        hub_window: bool,
         now: u64,
         cx: &mut Context<AgentPanel>,
     ) -> gpui_kit::AnyElement {
@@ -396,23 +505,18 @@ impl HistoryProjection {
             .test_support()
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
             .p_2()
             .gap_1();
         if hub_window {
             history = history.child(Self::sides(column.side(), cx));
         }
-        if chats.is_empty() && column.others().listed(cx).is_empty() {
+        if viewport.empty {
             return history
-                .child(
-                    div()
-                        .id("agent-history-empty")
-                        .test_support()
-                        .px_1()
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("History is empty"),
-                )
+                .child(Self::empty_label(
+                    "agent-history-empty",
+                    "History is empty",
+                    cx,
+                ))
                 .into_any_element();
         }
         history = history.child(
@@ -423,40 +527,62 @@ impl HistoryProjection {
                     .cleanable(true),
             ),
         );
-        let listed = Self::listed_threads(chats, column, hub_window, cx);
-        if listed.is_empty() {
+        if viewport.entries.is_empty() {
             let empty = match (column.query(cx).is_empty(), hub_window, column.side()) {
                 (false, ..) | (true, false, _) => "No chats match",
                 (true, true, HistorySide::Local) => "No chats with agents on this computer",
                 (true, true, HistorySide::Server) => "No chats with the server's agents",
             };
-            history = history.child(
-                div()
-                    .id("agent-history-no-match")
-                    .test_support()
-                    .px_1()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(empty),
-            );
+            return history
+                .child(Self::empty_label("agent-history-no-match", empty, cx))
+                .into_any_element();
         }
-        // Resolved once: resolving builds the whole agent list from the catalog and settings.
-        let available = agents.available(cx);
-        // Pinned first, then the most recently changed.
-        let mut rows: Vec<((bool, u64), HistoryRow)> = Vec::with_capacity(listed.len());
-        for (thread, elsewhere) in listed {
-            let document = thread.read(cx).document();
-            let key = (document.pinned(), document.updated());
-            let mut row = Self::local_row(&thread, chats, column, (agents, &available), now, cx);
-            row.elsewhere = elsewhere;
-            rows.push((key, row));
-        }
-        rows.sort_by_key(|(key, _)| std::cmp::Reverse(*key));
-        for (_, row) in rows {
-            history = history.child(HistoryRowRenderer::render(row, cx));
-        }
-        history.into_any_element()
+        let entries = viewport.entries.clone();
+        let agents = viewport.agents.clone();
+        history
+            .child(
+                div().relative().w_full().flex_1().min_h_0().child(
+                    list(
+                        viewport.scroll.clone(),
+                        cx.processor(move |panel, index: usize, _, cx| {
+                            let entry = &entries[index];
+                            let Some(thread) = entry.thread.upgrade() else {
+                                return div().into_any_element();
+                            };
+                            let mut row = Self::local_row(
+                                &thread,
+                                &panel.chats,
+                                &panel.history,
+                                (panel.host.agents(), &agents),
+                                now,
+                                cx,
+                            );
+                            row.elsewhere = entry.elsewhere;
+                            div()
+                                .w_full()
+                                .pb_1()
+                                .child(HistoryRowRenderer::render(row, cx))
+                                .into_any_element()
+                        }),
+                    )
+                    .absolute()
+                    .inset_0(),
+                ),
+            )
+            .into_any_element()
     }
+
+    fn empty_label(id: &'static str, label: &'static str, cx: &App) -> gpui_kit::AnyElement {
+        div()
+            .id(id)
+            .test_support()
+            .px_1()
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .child(label)
+            .into_any_element()
+    }
+
     fn local_row(
         thread: &Entity<AgentThread>,
         chats: &crate::roster::ChatRoster,

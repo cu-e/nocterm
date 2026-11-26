@@ -1,7 +1,12 @@
 //! Parsed Markdown of the visible chat's agent messages and reasoning, kept per row: a
 //! row scrolled back into view keeps its parse, and text streamed into a row parses
 //! only what was appended instead of the whole message again.
-use super::{AgentPanel, message_list::MessageList, parts::PartKind, widgets::safe_markdown};
+use super::{
+    AgentPanel,
+    message_list::MessageList,
+    parts::PartKind,
+    widgets::{safe_markdown, safe_markdown_extension},
+};
 use gpui_kit::{AppContext as _, Context, Entity, Subscription, component::text::TextViewState};
 use nocterm_ai::thread::Entry;
 use std::collections::HashMap;
@@ -11,6 +16,11 @@ struct RowMarkdown {
     text: String,
     source_len: Option<usize>,
     _parsed: Subscription,
+}
+
+pub(super) enum MarkdownUpdate {
+    Append(String, usize),
+    Full(String, usize),
 }
 
 #[derive(Default)]
@@ -24,21 +34,24 @@ impl MessageMarkdown {
         entry: &Entry,
         row: usize,
         messages: &MessageList,
-    ) -> Option<(String, usize)> {
+    ) -> Option<MarkdownUpdate> {
         let source = match entry {
             Entry::Agent(text) => messages.revealed_slice(row, text),
             Entry::Thought(text) if messages.expanded(row) => text,
             _ => return None,
         };
-        if messages.markdown_current(row, source.len()) {
-            return None;
+        if let Some(previous) = messages.markdown_source_len(row) {
+            if previous == source.len() {
+                return None;
+            }
+            if let Some(extension) = safe_markdown_extension(source, previous) {
+                return Some(MarkdownUpdate::Append(extension, source.len()));
+            }
         }
-        Some((safe_markdown(source), source.len()))
+        Some(MarkdownUpdate::Full(safe_markdown(source), source.len()))
     }
-    pub(super) fn current(&self, row: usize, source_len: usize) -> bool {
-        self.rows
-            .get(&row)
-            .is_some_and(|kept| kept.source_len == Some(source_len))
+    pub(super) fn source_len(&self, row: usize) -> Option<usize> {
+        self.rows.get(&row)?.source_len
     }
     pub(super) fn invalidate(&mut self, dirty: &[usize]) {
         for row in dirty {
@@ -51,10 +64,21 @@ impl MessageMarkdown {
     pub(super) fn prepare(
         &mut self,
         row: usize,
-        text: String,
-        source_len: usize,
+        update: MarkdownUpdate,
         cx: &mut Context<AgentPanel>,
     ) {
+        let (text, source_len) = match update {
+            MarkdownUpdate::Append(appended, source_len) => {
+                if let Some(kept) = self.rows.get_mut(&row) {
+                    kept.source_len = Some(source_len);
+                    kept.state
+                        .update(cx, |state, cx| state.push_str(&appended, cx));
+                    kept.text.push_str(&appended);
+                }
+                return;
+            }
+            MarkdownUpdate::Full(text, source_len) => (text, source_len),
+        };
         if let Some(kept) = self.rows.get_mut(&row) {
             kept.source_len = Some(source_len);
             if kept.text == text {

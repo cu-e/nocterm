@@ -282,8 +282,8 @@ impl AgentPanel {
             .and_then(|entry| {
                 super::message_markdown::MessageMarkdown::text(entry, index, &self.messages)
             });
-        if let Some((text, source_len)) = markdown {
-            self.messages.prepare_markdown(index, text, source_len, cx);
+        if let Some(update) = markdown {
+            self.messages.prepare_markdown(index, update, cx);
         }
         let state = thread.read(cx);
         let transcript = state.transcript();

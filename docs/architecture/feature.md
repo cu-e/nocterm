@@ -90,20 +90,29 @@ output with semantic roles for timestamps, validated IP addresses, versions,
 process/user identifiers and important messages. ANSI colors and program styles,
 selection, search results and block cursors take precedence. This presentation
 never enters clipboard text, recordings or terminal transport. A per-view cache
-uses output generation, viewport size, scroll offset and screen identity; blink
-and selection repaint reuse roles, while palette colors resolve at paint time.
+uses output generation, viewport size, scroll offset and screen identity. Scrolls
+reuse decorated logical lines that overlap the previous viewport, identified by
+their absolute grid row and visible wrap boundaries. Blink and selection repaint
+reuse roles, and palette colors resolve at paint time.
 Only visible rows are examined, joining soft wraps on either screen. Matches
 touching a clipped soft-wrap boundary are skipped without reading off-screen
 text; complete fields elsewhere in that visible group still receive decoration. Work is
 bounded to 64 KiB of text and 65536 examined cells per frame, 4 KiB per logical
 group, 512 field matches per group and 4096 retained compact spans. Oversized
-groups are left undecorated. Disabling `terminal.semantic_highlighting` releases
+groups are left undecorated. The overlap cache holds at most 512 visible groups
+and releases them when the screen changes. Disabling `terminal.semantic_highlighting` releases
 the cache and skips parsing; the Terminal settings switch is enabled by default.
 Theme ANSI colors are used only when their normal or bright variant meets 4.5:1
 contrast against the terminal background, otherwise the original foreground is
 kept. Built-in field captures follow the bounded line decoration approach used
 by [iTerm2 triggers](https://iterm2.com/triggers.html) and the semantic log fields
 in [lnav formats](https://docs.lnav.org/en/latest/formats.html).
+
+The pointer owns selection and accumulates fractional lines for edge scrolling
+on GPUI's window frame clock. The edge speed depends on pointer position and
+elapsed time. Releasing, changing input ownership or reaching a scroll boundary
+ends the frame loop. Dragging within the same selection endpoint asks for no
+new terminal snapshot.
 
 Typed session options inherit global TERM, charset, proxy and output-recording
 defaults, with explicit profile/quick-connect overrides. A shared options form in
@@ -646,14 +655,20 @@ Their axis masks consume wheel input before the transcript's mask; vertical inpu
 chains to the transcript at a text boundary or when the text fits, and horizontal
 input stays in the text viewport. MessageList keeps
 each agent message's and expanded reasoning's parsed Markdown per row, so a row
-scrolled back into view keeps its parse and streamed text parses only what was
-appended. PanelLayout keeps the panel's regions as cached views: the transcript, the
+scrolled back into view keeps its parse. During reveal, an unchanged prefix lets
+the row sanitize and parse just the appended text, unless an image marker crosses
+the chunk boundary. PanelLayout keeps the panel's regions as cached views: the transcript, the
 history and the footer (approvals, status, queue, commands and composer), which is
 cached to its content and keeps its last height while reused. Any panel notify
 redraws every region; a change of the open
 chat redraws the transcript only when its rows or what they show changed, typing
 redraws the footer, and the coalesced redraw of other chats redraws the history only
-when a listed row changed. Attachment
+when a listed row changed. The history view retains filtered chat order and a
+GPUI virtual list. Scrolling builds the rows in view, while the search field and
+side selector stay in place. The viewport keeps a focused rename field alive and
+anchors scrolled history to the same chat across reorderings. Transcript selection
+uses the shared window frame loop for edge scrolling in its ancestor viewport.
+Attachment
 preparation preserves chat/lifecycle/composer revision checks and admits a complete
 validated candidate collection atomically. The feature never decodes image data. Live ACP transcript admission checks its 20,000-row
 and 64 MiB resident budgets before mutation, including mixed text/tool/control updates.

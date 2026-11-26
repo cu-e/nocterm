@@ -11,6 +11,37 @@ fn snapshot(text: &str, cols: u16, rows: u16) -> (Emulator, Frame, Highlights) {
     (emulator, frame, highlights)
 }
 
+#[test]
+fn scrolling_and_new_output_keep_the_same_highlights_as_a_fresh_viewport() {
+    let text = (0..50)
+        .map(|row| {
+            if row % 3 == 0 {
+                "WARN request failed while connecting to 192.0.2.20\r\n"
+            } else {
+                "INFO request ok\r\n"
+            }
+        })
+        .collect::<String>();
+    let (mut emulator, mut frame, mut retained) = snapshot(&text, 24, 12);
+    for (scroll, output) in [
+        (1, ""),
+        (4, ""),
+        (-2, ""),
+        (0, "ERROR another result\r\n"),
+        (-9, ""),
+    ] {
+        emulator.scroll(Scroll::Lines(scroll));
+        emulator.advance(output.as_bytes());
+        emulator.snapshot(&mut frame);
+        retained.update(&frame, emulator.generation(), true);
+        let mut fresh = Highlights::default();
+        fresh.update(&frame, emulator.generation(), true);
+        for (index, cell) in frame.cells.iter().enumerate() {
+            assert_eq!(retained.role_at(index, cell), fresh.role_at(index, cell));
+        }
+    }
+}
+
 fn role(text: &str, needle: &str) -> Option<Role> {
     let (_, frame, highlights) = snapshot(text, 250, 2);
     let index = text[..text.find(needle).unwrap()].chars().count();

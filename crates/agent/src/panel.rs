@@ -441,29 +441,41 @@ impl AgentPanel {
     ) -> AnyElement {
         match kind {
             parts::PartKind::Transcript => self.render_transcript_part(cx),
-            parts::PartKind::History => {
-                let stamp = history::HistoryProjection::stamp(&self.chats, &self.history, cx);
-                self.layout.parts_mut().drew_history(stamp);
-                let hub_window = self
-                    .host
-                    .hub_agents()
-                    .is_some_and(|access| access.hub().is_some());
-                let history = history::HistoryProjection::render(
-                    &self.chats,
-                    &self.history,
-                    (self.host.agents(), hub_window),
-                    self.host.timestamp(),
-                    cx,
-                );
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(history)
-                    .into_any_element()
-            }
             parts::PartKind::Footer => self.render_footer(window, cx),
         }
+    }
+    fn render_history(
+        &mut self,
+        viewport: &mut history::HistoryViewport,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hub_window = self
+            .host
+            .hub_agents()
+            .is_some_and(|access| access.hub().is_some());
+        if viewport.needs_prepare(self.history.query_revision(cx)) {
+            let stamp = history::HistoryProjection::stamp(&self.chats, &self.history, cx);
+            self.layout.parts_mut().drew_history(stamp);
+            viewport.prepare(
+                &self.chats,
+                &self.history,
+                self.host.agents(),
+                hub_window,
+                cx,
+            );
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(history::HistoryProjection::render(
+                viewport,
+                &self.history,
+                hub_window,
+                self.host.timestamp(),
+                cx,
+            ))
+            .into_any_element()
     }
     fn toggle_history(&mut self, cx: &mut Context<Self>) {
         self.set_history(!self.layout.history(), cx);

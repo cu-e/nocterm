@@ -24,8 +24,26 @@ use crate::thread::Attachment;
 
 // Inline Markdown image URLs never trigger a resource request. Images travel
 // through explicit ACP image blocks and the same bounded validation as attachments.
+const MARKDOWN_IMAGE: &str = "![";
+const HTML_IMAGE: &str = "<img";
+
 pub(super) fn safe_markdown(text: &str) -> String {
-    text.replace("![", "[").replace("<img", "&lt;img")
+    text.replace(MARKDOWN_IMAGE, "[")
+        .replace(HTML_IMAGE, "&lt;img")
+}
+
+/// A marker completed by a new chunk may change the previously sanitized text.
+pub(super) fn safe_markdown_extension(text: &str, previous: usize) -> Option<String> {
+    let tail = text.get(previous..)?;
+    let prefix = &text[..previous];
+    for marker in [MARKDOWN_IMAGE, HTML_IMAGE] {
+        if (1..marker.len())
+            .any(|split| prefix.ends_with(&marker[..split]) && tail.starts_with(&marker[split..]))
+        {
+            return None;
+        }
+    }
+    Some(safe_markdown(tail))
 }
 
 /// A compact visible label; the original text remains available in tooltips and data.

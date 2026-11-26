@@ -439,10 +439,11 @@ impl TerminalView {
         &mut self,
         event: &MouseMoveEvent,
         hovered: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         let host = self.pointer_host();
-        self.pointer.mouse_move(event, &host, hovered, cx);
+        self.pointer.mouse_move(event, &host, hovered, window, cx);
     }
     pub(crate) fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         let host = self.pointer_host();
@@ -452,17 +453,13 @@ impl TerminalView {
         let host = self.pointer_host();
         self.pointer.scroll_wheel(event, &host, cx);
     }
-    fn autoscroll_tick(&mut self, cx: &mut Context<Self>) -> bool {
+    fn autoscroll_tick(&mut self, elapsed: Duration, cx: &mut Context<Self>) -> bool {
         self.sync_pointer(cx);
         if !self.input.focused() || !self.pointer.dragging() {
             return false;
         }
         let host = self.pointer_host();
-        let scrolled = self.pointer.extend_selection(&host, cx);
-        if !scrolled {
-            self.pointer.stop_autoscroll();
-        }
-        scrolled
+        self.pointer.autoscroll(&host, elapsed, cx)
     }
     // ── Keyboard ─────────────────────────────────────────────────────────────
 

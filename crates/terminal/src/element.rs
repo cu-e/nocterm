@@ -448,7 +448,7 @@ impl TerminalElement {
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if phase.bubble() {
                 let hovered = move_hitbox.is_hovered(window);
-                view.update(cx, |view, cx| view.mouse_move(event, hovered, cx));
+                view.update(cx, |view, cx| view.mouse_move(event, hovered, window, cx));
             }
         });
 

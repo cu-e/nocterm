@@ -490,12 +490,16 @@ impl Emulator {
         self.term.selection = Some(Selection::new(kind, point, grid_side(side)));
     }
 
-    /// Extends the selection to a cell of the viewport.
-    pub fn update_selection(&mut self, at: CellPoint, side: Side) {
+    /// Extends the selection to a cell of the viewport, returning whether
+    /// the endpoint changed in the grid's coordinates.
+    pub fn update_selection(&mut self, at: CellPoint, side: Side) -> bool {
         let point = self.grid_point(at);
-        if let Some(selection) = &mut self.term.selection {
-            selection.update(point, grid_side(side));
-        }
+        let Some(selection) = &mut self.term.selection else {
+            return false;
+        };
+        let previous = selection.clone();
+        selection.update(point, grid_side(side));
+        *selection != previous
     }
 
     /// Selects retained history and the screen without touching search state.
