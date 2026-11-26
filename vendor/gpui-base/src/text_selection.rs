@@ -1,8 +1,10 @@
+// Nocterm: avoid duplicate drag projections and updates to unchanged participants.
 use std::{
     collections::HashMap,
     ops::Range,
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
+    time::Duration,
 };
 
 use gpui::{
@@ -17,7 +19,7 @@ use crate::text_boundary::{line_range_at, word_range_at};
 use crate::touch_selection::{
     EdgeDrag, SelectionEdge, TouchHandle, TouchSelectionSnapshot, caret_in_view,
 };
-use crate::{AutoScroll, GlobalState};
+use crate::{AutoScroll, FrameLoop, GlobalState};
 
 /// An opaque selection layer identifier.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -1094,6 +1096,29 @@ impl TouchSelection {
     }
 }
 
+#[derive(Default)]
+struct AncestorScroll {
+    frames: FrameLoop,
+    target: Option<(Pixels, Point<Pixels>)>,
+    geometry: Option<(Bounds<Pixels>, Point<Pixels>)>,
+    stalled: Duration,
+}
+
+impl AncestorScroll {
+    fn stop(&mut self) {
+        *self = Self::default();
+    }
+
+    fn update(&mut self, delta: Option<Pixels>, position: Point<Pixels>) {
+        if let Some(delta) = delta {
+            self.target = Some((delta, position));
+            self.stalled = Duration::ZERO;
+        } else {
+            self.stop();
+        }
+    }
+}
+
 /// Window-local generic text-selection state.
 #[derive(Default)]
 struct WindowSelectionState {
@@ -1108,12 +1133,7 @@ struct WindowSelectionState {
     finish_frame_scheduled: bool,
     refresh_held_cursor: bool,
     mouse_down_prepared: bool,
-    auto_scroll: AutoScroll,
-    /// Where the anchor's text was when the last synthetic wheel went out,
-    /// and how many went out without moving it. A container at its end
-    /// cannot scroll further; pushing it on would only make one that
-    /// bounces stretch and snap back on every tick.
-    auto_scroll_stall: (Option<(Bounds<Pixels>, Point<Pixels>)>, u8),
+    auto_scroll: AncestorScroll,
     touch: TouchSelection,
     /// This entity, so that touch changes can notify observers from paths that
     /// only hold an [`App`].
@@ -1287,7 +1307,6 @@ impl WindowSelectionState {
         registration: TextSelectionRegistration,
         cx: &mut App,
     ) {
-        self.prune_dead_participants();
         if self.is_selecting
             && registration.self_scroll
             && self.anchor.as_ref().and_then(SelectionEndpoint::entity_id)
@@ -1904,13 +1923,17 @@ impl WindowSelectionState {
         if !self.is_selecting {
             return;
         }
-        let endpoint = self.endpoint(position, window, cx);
-        self.did_hit_text |= endpoint.inside_text;
-        self.cursor = Some(endpoint);
+        self.move_cursor(position, window, cx);
         if window.is_none() {
             self.update_participant_auto_scroll(position, cx);
         }
         self.publish_snapshots(cx);
+    }
+
+    fn move_cursor(&mut self, position: Point<Pixels>, window: Option<&Window>, cx: &App) {
+        let endpoint = self.endpoint(position, window, cx);
+        self.did_hit_text |= endpoint.inside_text;
+        self.cursor = Some(endpoint);
     }
 
     fn endpoint(
@@ -2027,76 +2050,46 @@ impl WindowSelectionState {
 
     fn publish_snapshots(&mut self, cx: &mut App) {
         self.prune_dead_participants();
-        let snapshot = self.snapshot();
-        let single_participant = self.single_participant();
+        let projection = self.snapshot().and_then(|snapshot| {
+            let ordered =
+                |id: EntityId| Some((id, self.participants.get(&id)?.registration.document_order));
+            Some((
+                snapshot,
+                ordered(snapshot.anchor.entity_id()?)?,
+                ordered(snapshot.cursor.entity_id()?)?,
+            ))
+        });
         for (id, registration) in &self.participants {
             let Some(participant) = registration.participant.upgrade() else {
                 continue;
             };
-            let participant_snapshot = (registration.registration.scope == self.active_scope
-                && self.participates(*id, registration)
-                && single_participant.is_none_or(|single| single == *id))
-            .then_some(snapshot)
-            .flatten()
-            .map(|mut snapshot| {
-                snapshot.coverage = self.coverage_for(*id);
-                snapshot
+            let next = projection.and_then(|(mut snapshot, (anchor, start), (cursor, end))| {
+                if registration.registration.scope != self.active_scope {
+                    return None;
+                }
+                snapshot.coverage = if anchor == cursor && *id == anchor {
+                    TextSelectionCoverage::Bounded
+                } else if anchor == cursor {
+                    return None;
+                } else if *id == anchor || *id == cursor {
+                    if (*id == anchor) == (start < end) {
+                        TextSelectionCoverage::ToEnd
+                    } else {
+                        TextSelectionCoverage::FromStart
+                    }
+                } else if (start.min(end)..=start.max(end))
+                    .contains(&registration.registration.document_order)
+                {
+                    TextSelectionCoverage::Full
+                } else {
+                    return None;
+                };
+                Some(snapshot)
             });
-            participant.update(cx, |state, cx| state.set_snapshot(participant_snapshot, cx));
+            if participant.read(cx).snapshot != next {
+                participant.update(cx, |state, cx| state.set_snapshot(next, cx));
+            }
         }
-    }
-
-    fn coverage_for(&self, id: EntityId) -> TextSelectionCoverage {
-        let Some(anchor) = self.anchor.as_ref().and_then(SelectionEndpoint::entity_id) else {
-            return TextSelectionCoverage::Bounded;
-        };
-        let Some(cursor) = self.cursor.as_ref().and_then(SelectionEndpoint::entity_id) else {
-            return TextSelectionCoverage::Bounded;
-        };
-        if anchor == cursor {
-            return TextSelectionCoverage::Bounded;
-        }
-        let anchor_order = self.participants[&anchor].registration.document_order;
-        let cursor_order = self.participants[&cursor].registration.document_order;
-        if id != anchor && id != cursor {
-            TextSelectionCoverage::Full
-        } else if (id == anchor) == (anchor_order < cursor_order) {
-            TextSelectionCoverage::ToEnd
-        } else {
-            TextSelectionCoverage::FromStart
-        }
-    }
-
-    fn single_participant(&self) -> Option<EntityId> {
-        let anchor = self.anchor.as_ref()?.entity_id()?;
-        let cursor = self.cursor.as_ref()?.entity_id()?;
-        (anchor == cursor).then_some(anchor)
-    }
-
-    fn participates(&self, id: EntityId, registration: &ParticipantRegistration) -> bool {
-        let Some(anchor) = self.anchor.as_ref().and_then(SelectionEndpoint::entity_id) else {
-            return false;
-        };
-        let Some(cursor) = self.cursor.as_ref().and_then(SelectionEndpoint::entity_id) else {
-            return false;
-        };
-        let Some(anchor_registration) = self.participants.get(&anchor) else {
-            return false;
-        };
-        let Some(cursor_registration) = self.participants.get(&cursor) else {
-            return false;
-        };
-        let start = anchor_registration
-            .registration
-            .document_order
-            .min(cursor_registration.registration.document_order);
-        let end = anchor_registration
-            .registration
-            .document_order
-            .max(cursor_registration.registration.document_order);
-        (start..=end).contains(&registration.registration.document_order)
-            || id == anchor
-            || id == cursor
     }
 
     fn update_auto_scroll(
@@ -2145,45 +2138,56 @@ impl WindowSelectionState {
                 visible_bounds.bottom() - HIT_TEST_INSET,
             ),
         );
-        self.auto_scroll.last_drag_position = Some(event_position);
-        self.auto_scroll_stall = (None, 0);
-        let window = window.window_handle();
-        self.auto_scroll.set(delta, cx, move |delta, state, cx| {
-            let Some(position) = state.auto_scroll.last_drag_position else {
-                return;
-            };
-            // Hold off once the container has shown, over a few ticks, that
-            // it has nowhere left to go; the next move of the finger asks
-            // again.
-            const STALLED_TICKS: u8 = 3;
-            let geometry = state
-                .anchor_registration()
-                .map(|(_, registration)| (registration.bounds, registration.scroll_offset));
-            let (last, stalled) = &mut state.auto_scroll_stall;
-            if *last == geometry {
-                *stalled = stalled.saturating_add(1);
-                if *stalled >= STALLED_TICKS {
-                    return;
-                }
-            } else {
-                *last = geometry;
-                *stalled = 0;
+        self.auto_scroll.update(delta, event_position);
+        if delta.is_some() {
+            self.auto_scroll
+                .frames
+                .start(window, cx, Self::scroll_ancestor);
+        }
+    }
+
+    fn scroll_ancestor(
+        &mut self,
+        elapsed: Duration,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some((delta, position)) = self.auto_scroll.target else {
+            return false;
+        };
+        let geometry = self
+            .anchor_registration()
+            .map(|(_, registration)| (registration.bounds, registration.scroll_offset));
+        if geometry.is_none() || !self.is_selecting {
+            return false;
+        }
+        // Once the ancestor stops moving, stop waking the frame clock. The next
+        // pointer move can restart it after a resize or after reversing direction.
+        if self.auto_scroll.geometry == geometry {
+            self.auto_scroll.stalled += elapsed;
+            if self.auto_scroll.stalled >= Duration::from_millis(50) {
+                return false;
             }
-            let window = window;
-            cx.defer(move |cx| {
-                _ = window.update(cx, |_, window, cx| {
-                    window.dispatch_event(
-                        ScrollWheelEvent {
-                            position,
-                            delta: ScrollDelta::Pixels(point(px(0.), -delta)),
-                            ..Default::default()
-                        }
-                        .to_platform_input(),
-                        cx,
-                    );
-                });
+        } else {
+            self.auto_scroll.geometry = geometry;
+            self.auto_scroll.stalled = Duration::ZERO;
+        }
+        let frames = elapsed.as_secs_f32().min(0.032) / 0.016;
+        let window = window.window_handle();
+        cx.defer(move |cx| {
+            _ = window.update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    ScrollWheelEvent {
+                        position,
+                        delta: ScrollDelta::Pixels(point(px(0.), -(delta * frames))),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
             });
         });
+        true
     }
 
     /// Drives the anchor participant's own scrolling, measured against the
@@ -2815,19 +2819,22 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
 
     let mouse_move_state = state.downgrade();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-        if phase.bubble()
-            && let Some(state) = mouse_move_state.upgrade()
-        {
-            state.update(cx, |state, cx| {
-                // A handle drag maps the pointer through the handle's offset;
-                // the raw pointer must not fight it.
-                if state.touch.drag.is_some() {
-                    return;
-                }
-                state.update_in_window(event.position, window, cx)
-            });
-            WindowSelectionState::resolve_content_keys(&state, cx);
+        if !phase.bubble() || cx.has_active_drag() {
+            return;
         }
+        let Some(state) = mouse_move_state.upgrade() else {
+            return;
+        };
+        let selection = state.read(cx);
+        // Touch handles already apply their own pointer offset.
+        if !selection.is_selecting || selection.touch.drag.is_some() {
+            return;
+        }
+        state.update(cx, |state, cx| {
+            state.move_cursor(event.position, Some(window), cx);
+            state.update_auto_scroll(event.position, window, cx);
+        });
+        WindowSelectionState::resolve_content_keys(&state, cx);
     });
 
     let mouse_up_state = state.downgrade();
@@ -4055,8 +4062,8 @@ mod tests {
                         cx,
                     );
                     state.update_in_window(point(px(1.), px(50.)), window, cx);
-                    assert!(!state.auto_scroll.is_active());
-                    assert!(state.auto_scroll.last_drag_position.is_none());
+                    assert!(!state.auto_scroll.frames.is_active());
+                    assert!(state.auto_scroll.target.is_none());
                 });
             })
             .unwrap();
@@ -4079,7 +4086,7 @@ mod tests {
                     assert!(state.anchor.is_some());
 
                     state.update_in_window(point(px(1.), px(50.)), window, cx);
-                    assert!(!state.auto_scroll.is_active());
+                    assert!(!state.auto_scroll.frames.is_active());
                 });
             })
             .unwrap();
