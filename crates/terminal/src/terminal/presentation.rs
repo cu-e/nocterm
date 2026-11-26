@@ -124,8 +124,10 @@ impl TerminalScreen {
         cx: &mut Context<Terminal>,
     ) -> bool {
         let scrolled = scroll != 0 && self.emulator.scroll(Scroll::Lines(scroll));
-        self.emulator.update_selection(at, side);
-        self.emit_output(cx);
+        let selection_changed = self.emulator.update_selection(at, side);
+        if scrolled || selection_changed {
+            self.emit_output(cx);
+        }
         scrolled
     }
     pub(super) fn schedule_sync(&mut self, cx: &mut Context<Terminal>) {

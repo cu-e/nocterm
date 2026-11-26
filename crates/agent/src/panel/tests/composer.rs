@@ -75,6 +75,27 @@ fn implicit_markdown_images_are_disabled_and_config_labels_show_selection() {
     );
     assert_eq!(crate::thread::config_label(&option), "First");
 }
+
+#[test]
+fn streamed_markdown_disables_images_at_every_chunk_boundary() {
+    use crate::panel::widgets::{safe_markdown, safe_markdown_extension};
+    let source = "текст ![secret](file:///hidden)<img src='x'> end";
+    for (boundary, _) in source.char_indices() {
+        let prefix = safe_markdown(&source[..boundary]);
+        let streamed = safe_markdown_extension(source, boundary)
+            .map(|extension| prefix + &extension)
+            .unwrap_or_else(|| safe_markdown(source));
+        assert_eq!(
+            streamed,
+            "текст [secret](file:///hidden)&lt;img src='x'> end"
+        );
+    }
+    assert_eq!(safe_markdown_extension(source, 1), None);
+    assert_eq!(
+        safe_markdown_extension(source, source.len() - 4).as_deref(),
+        Some(" end")
+    );
+}
 #[gpui_kit::test]
 fn image_preparation_runs_once_and_renders_a_cached_small_static_preview(cx: &mut TestAppContext) {
     let codec = image_codec();

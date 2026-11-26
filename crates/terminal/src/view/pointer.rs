@@ -1,14 +1,16 @@
 //! Local selection and bounded program pointer input.
 use super::*;
+use gpui_kit::base::FrameLoop;
 
-const AUTOSCROLL_INTERVAL: Duration = Duration::from_millis(50);
+const AUTOSCROLL_STEPS_PER_SECOND: f32 = 20.;
 const MAX_AUTOSCROLL_LINES: i32 = 8;
 
 #[derive(Default)]
 pub(super) struct PointerState {
     context: Option<PointerContext>,
     selection: Option<Point<Pixels>>,
-    auto_scroll: Option<Task<()>>,
+    auto_scroll: FrameLoop,
+    edge_remainder: f32,
     reported_button: Option<nocterm_vt::MouseButton>,
     last_reported_cell: Option<CellPoint>,
     scroll_remainder: f32,
@@ -130,6 +132,7 @@ impl PointerState {
         event: &MouseMoveEvent,
         host: &PointerHost,
         hovered: bool,
+        window: &Window,
         cx: &mut Context<TerminalView>,
     ) {
         self.sync(host.terminal.read(cx), host.geometry);
@@ -142,11 +145,13 @@ impl PointerState {
                 return;
             }
             self.selection = Some(event.position);
-            self.extend_selection(host, cx);
+            self.extend_selection(host, 0, cx);
             if edge_scroll(geometry, event.position) != 0 {
-                self.start_autoscroll(cx);
+                self.auto_scroll.start(window, cx, |view, elapsed, _, cx| {
+                    view.autoscroll_tick(elapsed, cx)
+                });
             } else {
-                self.auto_scroll = None;
+                self.stop_autoscroll();
             }
             return;
         }
@@ -206,39 +211,51 @@ impl PointerState {
 
     fn stop_selection(&mut self) {
         self.selection = None;
-        self.auto_scroll = None;
+        self.stop_autoscroll();
     }
 
     /// Scroll and move the endpoint together; the emulator retains the anchor
     /// in absolute scrollback coordinates.
-    pub(super) fn extend_selection(
+    fn extend_selection(
         &mut self,
         host: &PointerHost,
+        lines: i32,
         cx: &mut Context<TerminalView>,
     ) -> bool {
         let (Some(position), Some(geometry)) = (self.selection, host.geometry) else {
             return false;
         };
-        let lines = edge_scroll(geometry, position);
         let (at, side) = geometry.cell_at(position);
         host.terminal.update(cx, |terminal, cx| {
             terminal.extend_selection(at, side, lines, cx)
         })
     }
 
-    fn start_autoscroll(&mut self, cx: &mut Context<TerminalView>) {
-        if self.auto_scroll.is_some() {
-            return;
+    pub(super) fn autoscroll(
+        &mut self,
+        host: &PointerHost,
+        elapsed: Duration,
+        cx: &mut Context<TerminalView>,
+    ) -> bool {
+        let (Some(position), Some(geometry)) = (self.selection, host.geometry) else {
+            return false;
+        };
+        let speed = edge_scroll(geometry, position) as f32 * AUTOSCROLL_STEPS_PER_SECOND;
+        if speed == 0. {
+            return false;
         }
-        self.auto_scroll = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(AUTOSCROLL_INTERVAL).await;
-                let keep_scrolling = this.update(cx, |this, cx| this.autoscroll_tick(cx));
-                if !matches!(keep_scrolling, Ok(true)) {
-                    break;
-                }
-            }
-        }));
+        if self.edge_remainder.signum() != speed.signum() {
+            self.edge_remainder = 0.;
+        }
+        let progress = self.edge_remainder + speed * elapsed.as_secs_f32().min(0.05);
+        let lines = progress.trunc() as i32;
+        self.edge_remainder = progress.fract();
+        if lines == 0 || self.extend_selection(host, lines, cx) {
+            true
+        } else {
+            self.edge_remainder = 0.;
+            false
+        }
     }
 
     pub(super) fn scroll_wheel(
@@ -324,8 +341,9 @@ impl PointerState {
     pub(super) fn dragging(&self) -> bool {
         self.selection.is_some()
     }
-    pub(super) fn stop_autoscroll(&mut self) {
-        self.auto_scroll = None;
+    fn stop_autoscroll(&mut self) {
+        self.auto_scroll.stop();
+        self.edge_remainder = 0.;
     }
 }
 

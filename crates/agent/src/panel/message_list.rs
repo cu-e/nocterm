@@ -225,8 +225,8 @@ impl MessageList {
     pub(super) fn revealed_slice<'a>(&self, row: usize, text: &'a str) -> &'a str {
         self.reveal.slice(row, text)
     }
-    pub(super) fn markdown_current(&self, row: usize, source_len: usize) -> bool {
-        self.markdown.current(row, source_len)
+    pub(super) fn markdown_source_len(&self, row: usize) -> Option<usize> {
+        self.markdown.source_len(row)
     }
     pub(super) fn revealing(&self) -> bool {
         self.reveal.pending()
@@ -235,11 +235,10 @@ impl MessageList {
     pub(super) fn prepare_markdown(
         &mut self,
         row: usize,
-        text: String,
-        source_len: usize,
+        update: super::message_markdown::MarkdownUpdate,
         cx: &mut Context<AgentPanel>,
     ) {
-        self.markdown.prepare(row, text, source_len, cx);
+        self.markdown.prepare(row, update, cx);
     }
     pub(super) fn markdown(&self, row: usize) -> Option<&Entity<TextViewState>> {
         self.markdown.state(row)

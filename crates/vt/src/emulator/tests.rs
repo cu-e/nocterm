@@ -15,6 +15,21 @@ mod screen {
     }
 
     #[test]
+    fn identical_selection_coordinates_are_unchanged_until_the_viewport_scrolls() {
+        let mut terminal = emulator(16, 2);
+        terminal.advance(b"first\r\nsecond\r\nthird\r\nfourth");
+        let start = CellPoint { row: 1, col: 0 };
+        let end = CellPoint { row: 0, col: 2 };
+        terminal.start_selection(SelectionKind::Cells, start, Side::Left);
+        assert!(terminal.update_selection(end, Side::Right));
+        let selected = terminal.selection_text().unwrap();
+        assert!(!terminal.update_selection(end, Side::Right));
+        assert!(terminal.scroll(Scroll::Lines(1)));
+        assert!(terminal.update_selection(end, Side::Right));
+        assert_ne!(terminal.selection_text().unwrap(), selected);
+    }
+
+    #[test]
     fn unchanged_options_preserve_generation_and_changes_update_the_cursor() {
         let mut terminal = emulator(20, 2);
         terminal.advance(b"error");
