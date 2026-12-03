@@ -40,8 +40,12 @@ impl Render for VaultView {
             Tab::Security => self.security(cx),
             Tab::Options => self.options(cx),
         };
+        let credentials_viewport = self.tab == Tab::Credentials && self.service.is_unlocked();
         v_flex()
-            .w_full()
+            .id("vault-page")
+            .size_full()
+            .min_h_0()
+            .when(!credentials_viewport, |page| page.overflow_y_scroll())
             .track_focus(&self.focus)
             .child(form::page_header(
                 "Vault",
@@ -49,7 +53,7 @@ impl Render for VaultView {
                 cx,
             ))
             .child(tabs)
-            .child(body)
+            .child(div().w_full().when(credentials_viewport, |body| body.flex_1().min_h_0()).child(body))
             .when_some(self.message.clone(), |page, (message, error)| {
                 page.child(div().id("vault-message").role(gpui_kit::Role::Alert).aria_label(message.clone()).test_support().child(if error {
                     form::error_text(message,cx)

@@ -8,7 +8,7 @@ struct Fixture {
     owner: Owner,
     calls: Arc<AtomicUsize>,
     events: Arc<std::sync::Mutex<Vec<String>>>,
-    cancel: Arc<AtomicBool>,
+    cancel: watch::Sender<bool>,
     binding: String,
     token: String,
 }
@@ -20,7 +20,7 @@ impl Fixture {
         let client = connect(&bus).await;
         let calls = Arc::new(AtomicUsize::new(0));
         let events = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel = watch::Sender::new(false);
         fake.object_server()
             .at("/net/reactivated/Fprint/Manager", Manager)
             .await
@@ -83,7 +83,13 @@ impl Fixture {
     }
     async fn verify(&self) -> fdo::Result<()> {
         self.broker
-            .verify(&self.owner, &self.binding, &self.token, self.cancel.clone())
+            .verify(
+                &self.owner,
+                &self.binding,
+                &self.token,
+                &self.cancel.subscribe(),
+                None,
+            )
             .await
     }
 }
@@ -305,7 +311,7 @@ async fn failures_survive_cancellation_faults_and_timeout_but_match_resets() {
                 .attempts_remaining,
             2
         );
-        fixture.cancel.store(false, Ordering::SeqCst);
+        fixture.cancel.send_replace(false);
         let interface = fixture
             ._fake
             .object_server()
@@ -327,4 +333,204 @@ async fn failures_survive_cancellation_faults_and_timeout_but_match_resets() {
             3
         );
     }
+}
+
+async fn publish(broker: Broker) -> (Connection, tokio::task::JoinHandle<()>) {
+    let service = broker.connection.clone();
+    let changes = connection_losses(&service).await.unwrap();
+    let store = broker.store.clone();
+    service.object_server().at(PATH, broker).await.unwrap();
+    service.request_name(NAME).await.unwrap();
+    let observer = tokio::spawn(async move {
+        observe_connections(changes, store, Duration::from_secs(30))
+            .await
+            .unwrap();
+    });
+    (service, observer)
+}
+
+async fn wait_for_scan(calls: &AtomicUsize) {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while calls.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn disconnect_releases_the_scanner_and_preserves_the_registration() {
+    let fixture = Fixture::new(
+        vec![vec![], vec![("verify-match", true)]],
+        2,
+        Duration::from_secs(15),
+    )
+    .await;
+    let (_, observer) = publish(fixture.broker).await;
+    let caller = Proxy::new(&fixture._client, NAME, PATH, NAME)
+        .await
+        .unwrap();
+    let args = (fixture.binding.as_str(), fixture.token.as_str());
+    let pending = caller.call::<_, _, Vec<u8>>("Release", &args);
+    tokio::pin!(pending);
+    tokio::select! {
+        () = wait_for_scan(&fixture.calls) => {}
+        result = &mut pending => panic!("scan finished before disconnect: {result:?}"),
+    }
+    let restarted = connect(&fixture._bus).await;
+    let replacement = Proxy::new(&restarted, NAME, PATH, NAME).await.unwrap();
+    fixture._client.clone().close().await.unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(2), pending)
+        .await
+        .unwrap();
+    assert!(result.is_err());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !fixture.events.lock().unwrap().contains(&"release".into()) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .unwrap();
+
+    // Cleanup completes before the second release can claim the same reader.
+    let key: Vec<u8> = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            match replacement.call("Release", &args).await {
+                Err(zbus::Error::MethodError(_, Some(ref text), _))
+                    if text == "Authentication is already in progress" =>
+                {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+                result => break result.unwrap(),
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(key, [42; 32]);
+    assert_eq!(
+        *fixture.events.lock().unwrap(),
+        ["start", "stop", "release", "start", "stop", "release"]
+    );
+    observer.abort();
+}
+
+async fn monitor_caller_credentials(
+    bus: &Bus,
+    service: &Connection,
+    client: &Connection,
+) -> zbus::MessageStream {
+    let monitor = connect(bus).await;
+    let rule = zbus::MatchRule::builder()
+        .msg_type(zbus::message::Type::MethodCall)
+        .sender(service.unique_name().unwrap().as_str())
+        .unwrap()
+        .interface("org.freedesktop.DBus")
+        .unwrap()
+        .member("GetConnectionUnixUser")
+        .unwrap()
+        .arg(0, client.unique_name().unwrap().as_str())
+        .unwrap()
+        .build();
+    fdo::MonitoringProxy::new(&monitor)
+        .await
+        .unwrap()
+        .become_monitor(&[rule], 0)
+        .await
+        .unwrap();
+    zbus::MessageStream::from(monitor)
+}
+
+#[tokio::test]
+async fn a_waiting_scan_does_not_poll_caller_credentials_or_cancel_for_another_peer() {
+    let fixture = Fixture::new(vec![], 2, Duration::from_secs(15)).await;
+    let (service, observer) = publish(fixture.broker).await;
+    let caller = Proxy::new(&fixture._client, NAME, PATH, NAME)
+        .await
+        .unwrap();
+    let mut monitor = monitor_caller_credentials(&fixture._bus, &service, &fixture._client).await;
+    let args = (fixture.binding.as_str(), fixture.token.as_str());
+    let pending = caller.call::<_, _, Vec<u8>>("Release", &args);
+    tokio::pin!(pending);
+    tokio::select! {
+        () = wait_for_scan(&fixture.calls) => {}
+        result = &mut pending => panic!("scan finished before cancellation: {result:?}"),
+    }
+    let initial = tokio::time::timeout(Duration::from_secs(1), monitor.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        initial.header().member().unwrap().as_str(),
+        "GetConnectionUnixUser"
+    );
+
+    connect(&fixture._bus).await.close().await.unwrap();
+    tokio::select! {
+        result = &mut pending => panic!("another peer ended the scan: {result:?}"),
+        message = monitor.next() => panic!("the broker polled caller credentials: {message:?}"),
+        () = tokio::time::sleep(Duration::from_millis(250)) => {}
+    }
+    let _: () = caller.call("Cancel", &args).await.unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(2), pending)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(error, zbus::Error::MethodError(_, Some(text), _) if text == "Authentication cancelled")
+    );
+    assert_eq!(
+        *fixture.events.lock().unwrap(),
+        ["start", "stop", "release"]
+    );
+    observer.abort();
+}
+
+#[tokio::test]
+async fn progress_goes_only_to_the_release_caller_and_reports_each_failed_scan() {
+    let fixture = Fixture::new(vec![], 1, Duration::from_secs(5)).await;
+    let service = fixture.broker.connection.clone();
+    let other = connect(&fixture._bus).await;
+    service
+        .object_server()
+        .at(PATH, fixture.broker)
+        .await
+        .unwrap();
+    service.request_name(NAME).await.unwrap();
+    // Mirror the desktop, which sends to the broker's authenticated unique name.
+    let destination = service.unique_name().unwrap().to_owned();
+    let caller = Proxy::new(&fixture._client, destination.clone(), PATH, NAME)
+        .await
+        .unwrap();
+    let observer = Proxy::new(&other, destination, PATH, NAME).await.unwrap();
+    let mut reports = caller.receive_signal("ReleaseProgress").await.unwrap();
+    let mut unrelated = observer.receive_signal("ReleaseProgress").await.unwrap();
+
+    let invalid = (fixture.binding.as_str(), "b".repeat(64), 8u64);
+    let denied: Result<Vec<u8>, _> = caller.call("ReleaseWithProgress", &invalid).await;
+    assert!(denied.is_err());
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 0);
+
+    let args = (fixture.binding.as_str(), fixture.token.as_str(), 9u64);
+    let result: Result<Vec<u8>, _> = caller.call("ReleaseWithProgress", &args).await;
+    assert!(matches!(result, Err(zbus::Error::MethodError(name, _, _))
+        if name.as_str() == "dev.nocterm.VaultBroker1.Error.Locked"));
+    for remaining in [3, 2, 1, 0] {
+        let message = tokio::time::timeout(Duration::from_secs(1), reports.next())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            message.body().deserialize::<(u64, u8)>().unwrap(),
+            (9, remaining)
+        );
+    }
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), unrelated.next())
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.calls.load(Ordering::SeqCst), 3);
 }

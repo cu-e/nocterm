@@ -4,7 +4,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 struct Bus {
@@ -148,4 +148,133 @@ async fn remote_cancel_terminates_release_while_progress_is_still_available() {
     .await
     .expect("a remote cancellation must not leave the client polling indefinitely");
     assert!(matches!(result, Err(E::Platform(error)) if error == "Authentication cancelled"));
+}
+
+struct SignalBroker {
+    cancel: Option<Arc<AtomicBool>>,
+    polls: Arc<AtomicUsize>,
+    wait: Duration,
+}
+
+#[zbus::interface(name = "dev.nocterm.VaultBroker1")]
+impl SignalBroker {
+    fn attempts_remaining(&self, _binding: &str, _token: &str) -> u8 {
+        self.polls.fetch_add(1, Ordering::Relaxed);
+        3
+    }
+
+    async fn release_with_progress(
+        &self,
+        _binding: &str,
+        _token: &str,
+        request: u64,
+        #[zbus(signal_emitter)] emitter: zbus::object_server::SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<Vec<u8>> {
+        for (id, count) in [(request, 3), (request.wrapping_add(1), 0)] {
+            Self::release_progress(&emitter, id, count)
+                .await
+                .map_err(zbus::fdo::Error::from)?;
+        }
+        if let Some(cancel) = &self.cancel {
+            while !cancel.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            return Err(zbus::fdo::Error::AccessDenied("cancelled".into()));
+        }
+        tokio::time::sleep(self.wait).await;
+        Self::release_progress(&emitter, request, 2)
+            .await
+            .map_err(zbus::fdo::Error::from)?;
+        Ok(vec![42; 32])
+    }
+
+    fn cancel(&self, _binding: &str, _token: &str) {
+        if let Some(cancel) = &self.cancel {
+            cancel.store(true, Ordering::SeqCst);
+        }
+    }
+
+    #[zbus(signal)]
+    async fn release_progress(
+        emitter: &zbus::object_server::SignalEmitter<'_>,
+        request: u64,
+        remaining: u8,
+    ) -> zbus::Result<()>;
+}
+
+async fn signal_broker(bus: &Bus, broker: SignalBroker) -> (Connection, Connection) {
+    let service = bus.connect().await;
+    let client = bus.connect().await;
+    service.object_server().at(PATH, broker).await.unwrap();
+    service.request_name(BROKER).await.unwrap();
+    (service, client)
+}
+
+#[tokio::test]
+async fn progress_is_read_from_the_matching_operation_without_polling() {
+    let bus = Bus::new();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let (service, client) = signal_broker(
+        &bus,
+        SignalBroker {
+            cancel: None,
+            polls: polls.clone(),
+            wait: Duration::from_millis(150),
+        },
+    )
+    .await;
+    let proxy = Proxy::new(
+        &client,
+        service.unique_name().unwrap().to_owned(),
+        PATH,
+        BROKER,
+    )
+    .await
+    .unwrap();
+    let reports = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let read = reports.clone();
+    let cancel = DeviceCancellation::never().with_progress(Arc::new(move |value| {
+        read.lock().unwrap().push(value);
+    }));
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        release_key(&proxy, &("binding", "token"), &cancel),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(*result, [42; 32]);
+    assert_eq!(*reports.lock().unwrap(), [3, 2]);
+    assert_eq!(polls.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn cancelling_signal_based_release_sends_cancel_without_falling_back() {
+    let bus = Bus::new();
+    let polls = Arc::new(AtomicUsize::new(0));
+    let done = Arc::new(AtomicBool::new(false));
+    let (_service, client) = signal_broker(
+        &bus,
+        SignalBroker {
+            cancel: Some(done.clone()),
+            polls: polls.clone(),
+            wait: Duration::ZERO,
+        },
+    )
+    .await;
+    let proxy = Proxy::new(&client, BROKER, PATH, BROKER).await.unwrap();
+    let epoch = Arc::new(AtomicU64::new(0));
+    let cancel =
+        DeviceCancellation::for_epoch(epoch.clone(), 0).with_progress(Arc::new(move |_| {
+            epoch.fetch_add(1, Ordering::SeqCst);
+        }));
+    let result = tokio::time::timeout(
+        Duration::from_secs(2),
+        release_key(&proxy, &("binding", "token"), &cancel),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, Err(E::Cancelled)));
+    assert!(done.load(Ordering::SeqCst));
+    assert_eq!(polls.load(Ordering::Relaxed), 0);
 }
