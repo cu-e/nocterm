@@ -24,4 +24,4 @@ under the input-based Definition of done. Do not launch an independent full
 pipeline at every handoff.
 
 Report changed files, commands/results, meaningful deviations and anything left
-undone. Commit, push or open a PR only when the user explicitly requests it.
+undone. Commit verified task changes locally by default; push or open a PR only when the user explicitly requests it.
