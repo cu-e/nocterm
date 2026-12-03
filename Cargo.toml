@@ -156,6 +156,7 @@ openssh-clients = "*"
 winresource = "0.1"
 
 [dev-dependencies]
+nocterm-plugin-host = { workspace = true, features = ["test-support"] }
 nocterm-plugin-ports = { workspace = true, features = ["test-support"] }
 nocterm-connections-store = { workspace = true, features = ["test-support"] }
 async-io.workspace = true
@@ -185,17 +186,20 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 
 [workspace]
 members = ["crates/*", "xtask"]
-exclude = ["vendor/alacritty_terminal", "vendor/gpui-component", "vendor/gpui-base", "vendor/gpui-pre", "vendor/gpui-pre-windows", "vendor/gpui-pre-wgpu", "vendor/tid-rs", "examples/plugins/focus-timer"]
+exclude = ["vendor/alacritty_terminal", "vendor/gpui-component", "vendor/gpui-base", "vendor/gpui-pre", "vendor/gpui-pre-linux", "vendor/gpui-pre-windows", "vendor/gpui-pre-wgpu", "vendor/markdown", "vendor/tid-rs", "vendor/toml_parser", "examples/plugins/focus-timer"]
 resolver = "3"
 
 [patch.crates-io]
+markdown = { path = "vendor/markdown" }
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
 gpui-component = { path = "vendor/gpui-component" }
 gpui-base = { path = "vendor/gpui-base" }
 gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 tid-rs = { path = "vendor/tid-rs" }
+toml_parser = { path = "vendor/toml_parser" }
 
 [workspace.package]
 edition = "2024"
@@ -314,6 +318,7 @@ anyhow = "1"
 async-channel = "2"
 directories = "6"
 futures = "0.3"
+memchr = "2"
 sha2 = "0.10.9"
 gpui-kit = "0.7"
 # GPUI alone, for crates that must not reach the component library.
