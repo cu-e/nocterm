@@ -8,6 +8,8 @@ from pathlib import Path
 mode = sys.argv[1]
 def update(text):
     return {'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'agent_message_chunk','content':{'type':'text','text':text}}}}
+def activity(state):
+    return {'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'s1','update':{'sessionUpdate':'session_info_update','_meta':{'codex':{'threadStatus':{'type':state}}}}}}
 pause_next_read = False
 prompts = []
 while True:
@@ -41,6 +43,14 @@ while True:
         assert isinstance(replies, list) and len(replies) == 2, replies
         assert {reply['id']: reply['error']['code'] for reply in replies} == {'first':-32601,'second':-32601}, replies
         result = {'stopReason':'end_turn'}
+    elif method == 'session/prompt' and mode == 'autonomous':
+        print(json.dumps(activity('active')), flush=True)
+        print(json.dumps(activity('idle')), flush=True)
+        print(json.dumps({'jsonrpc':'2.0','id':request['id'],'result':{'stopReason':'end_turn'}}),flush=True)
+        print(json.dumps(activity('active')), flush=True)
+        print(json.dumps(update('continuation')), flush=True)
+        print(json.dumps(activity('idle')), flush=True)
+        continue
     elif method == 'session/prompt' and mode == 'bench-text':
         assert request['params']['prompt'] == [{'type':'text','text':'latency fixture'}]
         result = {'stopReason':'end_turn'}
@@ -122,6 +132,66 @@ fn subprocess_batches_keep_update_order_and_group_replies() {
             select(
                 Box::pin(exercise),
                 Box::pin(async_io::Timer::after(Duration::from_secs(5))),
+            )
+            .await,
+            Either::Left(_)
+        ));
+    });
+}
+
+#[test]
+fn subprocess_activity_arrives_even_after_the_prompt_response() {
+    use nocterm_ai::model::session::{SessionActivity, StopReason};
+
+    let exercise = async {
+        let directory = tempfile::tempdir().unwrap();
+        let connection = connection("autonomous", directory.path()).await;
+        let session = connection
+            .commands
+            .new_session(SessionOpen {
+                working_directory: directory.path().to_path_buf(),
+                endpoints: Vec::new(),
+            })
+            .await
+            .unwrap();
+        let result = connection
+            .commands
+            .prompt(PromptRequest {
+                session: session.session.clone(),
+                content: vec![nocterm_ai::model::content::Content::text("work")],
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.stop_reason, StopReason::EndTurn);
+        for expected in [
+            Some(SessionActivity::Active),
+            Some(SessionActivity::Idle),
+            Some(SessionActivity::Active),
+            None,
+            Some(SessionActivity::Idle),
+        ] {
+            let AgentEvent::Session(event) = connection.events.recv().await.unwrap() else {
+                panic!("expected an ACP session update");
+            };
+            assert_eq!(event.session, session.session);
+            match (expected, event.update) {
+                (Some(activity), SessionUpdate::SessionInfoUpdate(info)) => {
+                    assert_eq!(info.activity, Some(activity))
+                }
+                (None, SessionUpdate::AgentMessageChunk(content)) => assert_eq!(
+                    content,
+                    nocterm_ai::model::content::Content::text("continuation")
+                ),
+                _ => panic!("unexpected update"),
+            }
+        }
+        connection.commands.shutdown_gracefully().await.unwrap();
+    };
+    futures::executor::block_on(async {
+        assert!(matches!(
+            select(
+                Box::pin(exercise),
+                Box::pin(async_io::Timer::after(Duration::from_secs(5)))
             )
             .await,
             Either::Left(_)

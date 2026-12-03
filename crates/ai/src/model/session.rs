@@ -155,9 +155,17 @@ pub enum TurnActivity {
     Ended,
 }
 
+/// A provider's explicit observation of whether the session is running work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionActivity {
+    Active,
+    Idle,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionInfo {
     pub title: Change<String>,
+    pub activity: Option<SessionActivity>,
     pub meta: Option<Extensions>,
 }
 

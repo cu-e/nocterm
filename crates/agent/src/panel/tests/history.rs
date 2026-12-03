@@ -311,6 +311,7 @@ fn history_records_only_accepted_prompts_and_keeps_model_snapshot(cx: &mut TestA
                 thread,
                 SessionUpdate::SessionInfoUpdate(nocterm_ai::model::session::SessionInfo {
                     title: nocterm_ai::model::controls::Change::Set("Updated title".into()),
+                    activity: None,
                     meta: None,
                 }),
                 cx,
