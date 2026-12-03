@@ -5,6 +5,7 @@
 //! [`crate::Window::debug_a11y_tree_json`]). In `cfg(debug_assertions)` builds,
 //! we capture extra info.
 
+// Modified by Nocterm: format accessibility timestamps using Jiff.
 // Nocterm: reuse unchanged nodes in the diagnostic snapshot.
 
 use accesskit::{Action, NodeId, TreeUpdate};
@@ -20,7 +21,8 @@ pub(crate) struct FrameDebugInfo {
 }
 
 struct CapturedFrame {
-    rendered_at: chrono::DateTime<chrono::Local>,
+    rendered_at: jiff::Timestamp,
+    rendered_offset: jiff::tz::Offset,
     frame_number: u64,
     window_title: Option<SharedString>,
     node_count: usize,
@@ -96,8 +98,10 @@ impl A11yDebug {
         self.last_gpui_focus = gpui_focus;
         self.last_active_descendant = active_descendant;
         self.frame_number += 1;
+        let rendered_at = jiff::Timestamp::now();
         self.last_frame = Some(CapturedFrame {
-            rendered_at: chrono::Local::now(),
+            rendered_at,
+            rendered_offset: jiff::tz::TimeZone::system().to_offset(rendered_at),
             frame_number: self.frame_number,
             window_title: window_title.cloned(),
             node_count: update.nodes.len(),
@@ -149,7 +153,7 @@ impl A11yDebug {
 
         let frame = self.last_frame.as_ref().map(|frame| {
             serde_json::json!({
-                "rendered_at": frame.rendered_at.to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+                "rendered_at": format!("{:.3}", frame.rendered_at.display_with_offset(frame.rendered_offset)),
                 "frame_number": frame.frame_number,
                 "window_title": frame.window_title.as_ref().map(|title| title.to_string()),
                 "node_count": frame.node_count,
@@ -408,7 +412,10 @@ mod tests {
         assert_eq!(second["frame"]["scale_factor"], 1.5);
         assert_eq!(second["gpui_focus"], "b");
         assert_eq!(second["active_descendant_focus"], "a");
-        chrono::DateTime::parse_from_rfc3339(second["frame"]["rendered_at"].as_str().unwrap())
+        second["frame"]["rendered_at"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
             .unwrap();
 
         tree.nodes[1].1.set_label("Changed");

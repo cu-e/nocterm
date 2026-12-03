@@ -186,7 +186,7 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 
 [workspace]
 members = ["crates/*", "xtask"]
-exclude = ["vendor/alacritty_terminal", "vendor/gpui-component", "vendor/gpui-base", "vendor/gpui-pre", "vendor/gpui-pre-linux", "vendor/gpui-pre-windows", "vendor/gpui-pre-wgpu", "vendor/markdown", "vendor/tid-rs", "vendor/toml_parser", "examples/plugins/focus-timer"]
+exclude = ["vendor/alacritty_terminal", "vendor/gpui-component", "vendor/gpui-base", "vendor/gpui-pre", "vendor/gpui-pre-scheduler", "vendor/gpui-pre-zlog", "vendor/gpui-pre-linux", "vendor/gpui-pre-windows", "vendor/gpui-pre-wgpu", "vendor/markdown", "vendor/tid-rs", "vendor/toml_parser", "vendor/russh-util", "examples/plugins/focus-timer"]
 resolver = "3"
 
 [patch.crates-io]
@@ -195,11 +195,14 @@ alacritty_terminal = { path = "vendor/alacritty_terminal" }
 gpui-component = { path = "vendor/gpui-component" }
 gpui-base = { path = "vendor/gpui-base" }
 gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-scheduler = { path = "vendor/gpui-pre-scheduler" }
+gpui-pre-zlog = { path = "vendor/gpui-pre-zlog" }
 gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 tid-rs = { path = "vendor/tid-rs" }
 toml_parser = { path = "vendor/toml_parser" }
+russh-util = { path = "vendor/russh-util" }
 
 [workspace.package]
 edition = "2024"
@@ -331,7 +334,7 @@ regex = "1"
 reqwest = { package = "gpui-pre-reqwest", version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 regex-syntax = "0.8"
 russh = { version = "0.65.1", default-features = false, features = ["ring", "flate2", "rsa"] }
-russh-sftp = "3"
+russh-sftp = "4"
 # Pinned to the version `russh` resolves, so key text round-trips between the two (ADR 0102).
 ssh-key = { version = "=0.7.0-rc.11", default-features = false, features = ["ed25519", "p256", "p384", "p521", "rsa", "encryption"] }
 schemars = "1"
