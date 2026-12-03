@@ -98,6 +98,13 @@ and the footer, without changing remembered docked widths.
 `ConnectionDirectory` methods take the workspace as a weak handle and are called
 outside workspace updates, because opening a connection updates the workspace.
 
+A session's explicit activity observation can start or end an autonomous turn
+without inserting a user prompt or granting a tool scope. A client-owned prompt
+still settles on its own response; the latest observed activity is reconciled
+before dispatching the next queued message. Repeated activity observations
+without a phase change do not trigger a redraw. Session replacement clears the
+observation.
+
 Saved history starts as a catalogue of at most 200 metadata rows, with transcript
 files as the source of truth. Obsolete metadata sidecars are ignored. Opening or
 editing a row loads its document in the background. A shared loading permit

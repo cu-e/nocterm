@@ -234,3 +234,30 @@ fn agent_introductions_keep_images_and_sign_in_methods() {
     assert_eq!(setup.args, ["login"]);
     assert_eq!(methods[1].label, "Setup");
 }
+
+#[test]
+fn codex_thread_status_is_a_typed_activity_without_losing_the_title() {
+    for (status, expected) in [
+        (
+            json!({"type":"active","activeFlags":[]}),
+            Some(SessionActivity::Active),
+        ),
+        (json!({"type":"idle"}), Some(SessionActivity::Idle)),
+        (json!({"type":"notLoaded"}), None),
+        (json!({"type":"future"}), None),
+        (json!("active"), None),
+        (json!(null), None),
+    ] {
+        let notice = notice(update(json!({"update":{
+            "sessionUpdate":"session_info_update",
+            "title":"Still my chat",
+            "_meta":{"codex":{"threadStatus":status}}
+        }})))
+        .unwrap();
+        let SessionUpdate::SessionInfoUpdate(info) = notice.update else {
+            panic!("session info expected");
+        };
+        assert_eq!(info.title, Change::Set("Still my chat".into()));
+        assert_eq!(info.activity, expected);
+    }
+}

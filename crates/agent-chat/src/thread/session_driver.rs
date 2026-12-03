@@ -1,7 +1,7 @@
 //! Session and lease transitions retain their original connection and operation identity.
 use super::Restore;
 use crate::runtime::SessionLease;
-use nocterm_ai::model::ids::SessionId;
+use nocterm_ai::model::{ids::SessionId, session::SessionActivity};
 use nocterm_ai::{
     AgentCommands, AgentInfo, BridgeRegistration,
     session::{SessionPhase, SessionState, Ticket},
@@ -227,6 +227,12 @@ impl SessionDriver {
     }
     pub(super) fn finish_external_turn(&mut self) -> bool {
         self.phase.finish_external_turn()
+    }
+    pub(super) fn observe_activity(&mut self, activity: SessionActivity) -> bool {
+        self.phase.observe_activity(activity)
+    }
+    pub(super) fn resume_observed_turn(&mut self) -> bool {
+        self.phase.resume_observed_turn()
     }
     pub(super) fn opened(&mut self) {
         self.phase.opened()
