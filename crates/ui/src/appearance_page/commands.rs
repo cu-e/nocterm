@@ -3,7 +3,7 @@ use crate::notice;
 use crate::{AppearanceMode, PickerOption, open_choice_picker};
 use gpui_kit::{App, Window, component::ActiveTheme as _};
 
-use super::{choices, selection};
+use super::{DEFAULT_THEME, available_theme, choices, requested_theme};
 
 #[derive(Clone)]
 enum Choice {
@@ -25,8 +25,13 @@ pub fn open_theme_picker(
     } else {
         nocterm_themes::Appearance::Light
     };
-    let selected = selection(themes, settings, appearance, cx);
-    let options = choices(themes, appearance, cx)
+    let catalog = themes.themes().catalog(cx);
+    let current = requested_theme(
+        settings.setting::<crate::AppearanceSettings>(cx),
+        appearance,
+    );
+    let selected = available_theme(current, &catalog, appearance).unwrap_or(DEFAULT_THEME);
+    let options = choices(&catalog, appearance)
         .into_iter()
         .map(|name| {
             let checked = name == selected;
@@ -83,7 +88,7 @@ fn save(
 ) {
     let task = settings.update::<crate::AppearanceSettings>(cx, move |settings| match choice {
         Choice::Theme { dark, name } => {
-            let name = (name != "Nocterm Default").then_some(name);
+            let name = (name != DEFAULT_THEME).then_some(name);
             if dark {
                 settings.dark_theme = name;
             } else {

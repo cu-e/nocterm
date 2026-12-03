@@ -399,3 +399,175 @@ async fn checked_section_publishes_sanitized_value_and_counts_sanitized_noop_onc
 }
 
 mod publication;
+
+#[gpui::test]
+#[ignore = "release profile of ordered in-memory settings edits with a large unrelated section"]
+async fn measure_unrelated_settings_publication(cx: &mut TestAppContext) {
+    use std::{io::Write as _, time::Instant};
+    let count = std::env::var("NOCTERM_PROFILE_TYPED_ROWS")
+        .map_or(Ok(512), |value| value.parse::<usize>())
+        .unwrap();
+    assert!(count <= 4096);
+    let mut local = LocalShellSettings::default();
+    for index in 0..count {
+        local.env.insert(
+            format!("PROFILE_ROW_{index:04}"),
+            format!("{}-{index}", "x".repeat(128)),
+        );
+    }
+    let settings = cx.update(|cx| {
+        SettingsConfig::in_memory(SettingsDocument::default())
+            .with(local.clone())
+            .with(SshSettings::default())
+            .install(cx)
+    });
+    let mut samples = Vec::new();
+    let mut revision = 0;
+    for _ in 0..7 {
+        let start = Instant::now();
+        for _ in 0..128 {
+            let value = 16 + (revision % 2) as u32;
+            revision += 1;
+            assert_eq!(
+                cx.update(|cx| settings.update_checked::<SshSettings>(cx, move |ssh| {
+                    ssh.connect_timeout_secs = value;
+                    Ok(())
+                }))
+                .await
+                .unwrap(),
+                revision
+            );
+        }
+        samples.push(start.elapsed());
+    }
+    cx.update(|cx| {
+        assert_eq!(settings.setting::<LocalShellSettings>(cx), &local);
+        assert_eq!(settings.revision(cx), revision);
+    });
+    samples.sort_unstable();
+    writeln!(
+        std::io::stdout().lock(),
+        "typed_rows={count} publication_p50={:?} publication_max={:?}",
+        samples[3],
+        samples[6]
+    )
+    .unwrap();
+}
+
+#[gpui::test]
+async fn retained_settings_snapshots_keep_nested_values_through_accepted_and_rejected_edits(
+    cx: &mut TestAppContext,
+) {
+    let settings = memory(cx);
+    cx.update(|cx| {
+        settings.update::<LocalShellSettings>(cx, |local| {
+            local.env.insert("PROFILE_ROW".into(), "original".into());
+        })
+    })
+    .await
+    .unwrap();
+    let before = cx.update(|cx| settings.document(cx).clone());
+    let rejected = cx
+        .update(|cx| {
+            settings.update_checked::<LocalShellSettings>(cx, |local| {
+                local.env.insert("PROFILE_ROW".into(), "rejected".into());
+                Err(StoreError::PendingWrites)
+            })
+        })
+        .await;
+    assert!(matches!(rejected, Err(StoreError::PendingWrites)));
+    cx.update(|cx| {
+        assert_eq!(
+            settings.setting::<LocalShellSettings>(cx).env["PROFILE_ROW"],
+            "original"
+        )
+    });
+    let accepted = cx
+        .update(|cx| {
+            settings.update_checked::<LocalShellSettings>(cx, |local| {
+                local.env.insert("PROFILE_ROW".into(), "accepted".into());
+                Ok(())
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(accepted, 2);
+    cx.update(|cx| {
+        assert_eq!(
+            settings.setting::<LocalShellSettings>(cx).env["PROFILE_ROW"],
+            "accepted"
+        )
+    });
+    assert_eq!(
+        before.get::<LocalShellSettings>().env["PROFILE_ROW"],
+        "original"
+    );
+}
+
+#[gpui::test]
+async fn section_observation_ignores_unrelated_and_equal_publications(cx: &mut TestAppContext) {
+    let settings = memory(cx);
+    let calls = Rc::new(Cell::new(0));
+    let observed = calls.clone();
+    let subscription = cx.update(|cx| {
+        settings
+            .observe_section::<LocalShellSettings>(cx, move |_| observed.set(observed.get() + 1))
+    });
+    cx.update(|cx| {
+        settings.edit(cx, |document| {
+            document.update::<LocalShellSettings>(|_| {});
+            document.update::<SshSettings>(|s| s.connect_timeout_secs += 1);
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(calls.get(), 0);
+    let retained = cx.update(|cx| {
+        settings
+            .document(cx)
+            .section_snapshot::<LocalShellSettings>()
+    });
+    cx.update(|cx| settings.update::<LocalShellSettings>(cx, |s| s.program = Some("new".into())))
+        .await
+        .unwrap();
+    assert_eq!(calls.get(), 1);
+    assert!(retained.program.is_none());
+    cx.update(|cx| {
+        settings.update_checked::<LocalShellSettings>(cx, |s| {
+            s.program = None;
+            Err(StoreError::PendingWrites)
+        })
+    })
+    .await
+    .unwrap_err();
+    assert_eq!(calls.get(), 1);
+    drop(subscription);
+    cx.update(|cx| settings.update::<LocalShellSettings>(cx, |s| s.program = None))
+        .await
+        .unwrap();
+    assert_eq!(calls.get(), 1);
+}
+
+#[gpui::test]
+async fn section_observation_waits_for_durable_publication(cx: &mut TestAppContext) {
+    let (writer, release, _) = gated_writer().into_parts();
+    let settings = cx.update(|cx| {
+        SettingsConfig::with_writer(SettingsDocument::default(), writer)
+            .with(LocalShellSettings::default())
+            .install(cx)
+    });
+    let calls = Rc::new(Cell::new(0));
+    let observed = calls.clone();
+    let _subscription = cx.update(|cx| {
+        settings
+            .observe_section::<LocalShellSettings>(cx, move |_| observed.set(observed.get() + 1))
+    });
+    let edit = cx
+        .update(|cx| settings.update::<LocalShellSettings>(cx, |s| s.program = Some("new".into())));
+    cx.run_until_parked();
+    assert_eq!(calls.get(), 0);
+    release.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(edit.await.unwrap(), 1);
+    assert_eq!(calls.get(), 1);
+}

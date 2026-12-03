@@ -32,8 +32,21 @@ impl ThemeUi {
         });
         let theme_projection = themes.clone();
         let settings_projection = settings.clone();
+        let mut applied = settings.setting::<crate::AppearanceSettings>(cx).clone();
         let setting_observer = settings.observe(cx, move |cx| {
-            if !resolve(&theme_projection, &settings_projection, &base, cx) {
+            let current = settings_projection.setting::<crate::AppearanceSettings>(cx);
+            let resolve_selection = applied.light_theme != current.light_theme
+                || applied.dark_theme != current.dark_theme;
+            let repaint = resolve_selection
+                || applied.mode != current.mode
+                || applied.layout != current.layout
+                || applied.card_gap != current.card_gap
+                || applied.card_radius != current.card_radius;
+            if !repaint {
+                return;
+            }
+            applied = current.clone();
+            if !resolve_selection || !resolve(&theme_projection, &settings_projection, &base, cx) {
                 apply(&settings_projection, cx);
             }
         });

@@ -763,3 +763,5 @@ fn opening_a_page_at_a_section_scrolls_the_page_to_it(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+mod diagnostics;

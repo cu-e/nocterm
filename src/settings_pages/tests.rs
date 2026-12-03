@@ -203,6 +203,16 @@ fn catalog_keeps_the_real_keymap_page_alive_without_a_booted_fixture_handle(
             window.try_find(("keymap-row", 0usize)).is_some(),
             "the actual retained keymap supplies commands after composition inputs leave scope"
         );
+        let search = window.find("keymap-search").bounds();
+        let results = window.find("keymap-results").bounds();
+        assert!(results.bottom() <= window.find("settings-view").bounds().bottom());
+        window.scroll(
+            "keymap-results",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-420.))),
+            cx,
+        );
+        assert!(window.try_find(("keymap-row", 0usize)).is_none());
+        assert_eq!(window.find("keymap-search").bounds(), search);
     })
     .unwrap();
 }

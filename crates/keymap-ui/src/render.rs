@@ -9,7 +9,7 @@ use gpui_kit::{
         kbd::Kbd,
         v_flex,
     },
-    div,
+    div, list,
     prelude::*,
     px, rems,
 };
@@ -17,7 +17,7 @@ use nocterm_keymap::Source;
 use nocterm_ui::{IconName, form};
 
 use crate::{
-    rows::{Query, Row},
+    rows::Row,
     view::{KeymapView, Recording},
 };
 
@@ -88,7 +88,7 @@ impl KeymapView {
     }
 
     #[expect(clippy::too_many_lines, reason = "predates the limit")]
-    fn row(&self, index: usize, row: Row, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, index: usize, row: &Row, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, border, accent) = (
             theme.muted_foreground,
@@ -230,38 +230,46 @@ impl KeymapView {
 
 impl Render for KeymapView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Local actions may render before deferred owner observations are delivered.
-        // Read the semantic key here; unchanged frames still reuse all prepared rows.
-        let revision = self.keymap.revision(cx);
-        if revision != self.rows_revision {
-            self.rows = std::rc::Rc::new(crate::rows::rows(&self.keymap, cx));
-            self.rows_revision = revision;
-        }
-        let query = Query::new(&self.search.read(cx).value());
-        let listed: Vec<Row> = self
-            .rows
-            .iter()
-            .filter(|row| query.matches(row))
-            .cloned()
-            .collect();
-        let count = listed.len();
+        self.listing.prepare(&self.keymap, self.search.read(cx), cx);
         let file_error = self
             .keymap
             .error(cx)
             .map(ToString::to_string)
             .or_else(|| self.keymap.publication_error(cx).map(ToString::to_string));
-        let mut table = v_flex().id("keymap-table").test_support().w_full();
-        table = table.child(Self::column_titles(cx));
-        for (index, row) in listed.into_iter().enumerate() {
-            table = table.child(self.row(index, row, cx));
-        }
-        if count == 0 {
-            table = table.child(form::note("No command matches.", cx));
-        }
+        let table = v_flex()
+            .id("keymap-table")
+            .test_support()
+            .w_full()
+            .flex_1()
+            .min_h_0()
+            .child(Self::column_titles(cx))
+            .when_else(
+                self.listing.is_empty(),
+                |table| table.child(form::note("No command matches.", cx)),
+                |table| {
+                    table.child(
+                        div()
+                            .id("keymap-results")
+                            .test_support()
+                            .flex_1()
+                            .min_h_0()
+                            .child(
+                                list(
+                                    self.listing.scroll(),
+                                    cx.processor(|this, index, _, cx| {
+                                        this.row(index, this.listing.row(index), cx)
+                                    }),
+                                )
+                                .size_full(),
+                            ),
+                    )
+                },
+            );
         v_flex()
             .id("keymap-page")
             .test_support()
-            .w_full()
+            .size_full()
+            .min_h_0()
             .gap_3()
             .track_focus(&self.focus_handle(cx))
             .child(form::page_header(

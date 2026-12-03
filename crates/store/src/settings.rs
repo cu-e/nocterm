@@ -107,6 +107,10 @@ impl SettingsHandle {
     pub fn section_errors(&self, cx: &App) -> Vec<SectionError> {
         self.document(cx).errors()
     }
+    /// A shared immutable diagnostic projection of the visible document.
+    pub fn section_error_snapshot(&self, cx: &App) -> Arc<[SectionError]> {
+        self.document(cx).error_snapshot()
+    }
     pub fn is_persistent(&self) -> bool {
         self.persistent
     }
@@ -216,6 +220,30 @@ impl SettingsHandle {
             let revision = entity.read(cx).visible().revision;
             if revision != seen {
                 seen = revision;
+                on_change(cx);
+            }
+        })
+    }
+
+    /// Observe published changes to one typed section, not unrelated revisions.
+    /// Like `observe`, this excludes admission, failures and schema hydration.
+    pub fn observe_section<S: SettingsSection>(
+        &self,
+        cx: &mut App,
+        mut on_change: impl FnMut(&mut App) + 'static,
+    ) -> Subscription {
+        let mut seen = self.revision(cx);
+        let mut previous = self.document(cx).section_snapshot::<S>();
+        cx.observe(&self.state, move |entity, cx| {
+            let snapshot = entity.read(cx).visible();
+            if snapshot.revision == seen {
+                return;
+            }
+            seen = snapshot.revision;
+            let current = snapshot.document.section_snapshot::<S>();
+            let changed = !Arc::ptr_eq(&previous, &current) && previous != current;
+            previous = current;
+            if changed {
                 on_change(cx);
             }
         })

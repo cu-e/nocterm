@@ -5,7 +5,9 @@ use gpui_kit::{
 };
 use std::rc::Rc;
 
-/// An independent settings page. Hidden and closing pages can clear sensitive drafts.
+/// An independent settings page. Observe its own settings and other inputs; the host
+/// follows shared diagnostics, not the contents of individual pages. Hidden and closing
+/// pages can clear sensitive drafts.
 pub trait SettingsPage: Render + Focusable {
     fn flush(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
     fn on_deactivate(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
@@ -61,6 +63,7 @@ pub struct SettingsPageSpec {
     /// Shown beside the title in the page list.
     pub icon: crate::IconName,
     factory: Rc<PageFactory>,
+    viewport: bool,
 }
 
 impl SettingsPageSpec {
@@ -73,6 +76,7 @@ impl SettingsPageSpec {
             id,
             title: title.into(),
             icon: crate::IconName::Wrench,
+            viewport: false,
             factory: Rc::new(move |_, window, cx| Box::new(factory(window, cx))),
         }
     }
@@ -87,6 +91,7 @@ impl SettingsPageSpec {
             id,
             title: title.into(),
             icon: crate::IconName::Wrench,
+            viewport: false,
             factory: Rc::new(move |context, window, cx| Box::new(factory(context, window, cx))),
         }
     }
@@ -101,6 +106,16 @@ impl SettingsPageSpec {
     pub fn with_icon(mut self, icon: crate::IconName) -> Self {
         self.icon = icon;
         self
+    }
+
+    /// Give the page the remaining height so it can scroll its own content.
+    pub fn with_viewport(mut self) -> Self {
+        self.viewport = true;
+        self
+    }
+
+    pub fn uses_viewport(&self) -> bool {
+        self.viewport
     }
 
     /// Shows the page first and each section below it in the host's scroll. A section is

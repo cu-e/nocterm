@@ -330,3 +330,108 @@ async fn recording_registry_handles_publish_held_progress_and_final_error(cx: &m
     assert!(created.error().is_none());
     assert_eq!(created.bytes(), 0);
 }
+
+#[gpui::test]
+fn finished_recording_releases_its_sink_after_the_last_client_leaves(cx: &mut TestAppContext) {
+    use nocterm_session::testing::Gate;
+
+    let factory = Arc::new(ScriptedOutputLogFactory::default());
+    let registry = RecordingRegistry::new(factory.clone());
+    let seal = Gate::pending();
+    let sink = Arc::new(ScriptedOutputLog::new(PathBuf::from("/recording.log")));
+    let retained = Arc::downgrade(&sink);
+    sink.enqueue_append(
+        Gate::open(),
+        AppendOutcome::new(PhysicalPrefix::new(1, 8, 0, false, false), None),
+    );
+    sink.enqueue_seal(
+        seal.clone(),
+        AppendOutcome::new(PhysicalPrefix::new(1, 8, 0, true, true), None),
+    );
+    factory.enqueue(Gate::open(), Ok(sink));
+
+    let handle = cx.update(|cx| {
+        let handle = registry.open(
+            RecordingOptions {
+                directory: None,
+                max_file_mib: 10,
+            },
+            cx,
+        );
+        handle.output(b"recorded", cx);
+        handle.stop(cx);
+        handle
+    });
+    cx.run_until_parked();
+    assert_eq!(handle.status().bytes(), 8);
+    assert!(!handle.status().finished());
+    let recording = handle.entity().downgrade();
+    drop(handle);
+    cx.run_until_parked();
+    assert_eq!(retained.upgrade().unwrap().seal_count(), 1);
+
+    seal.release();
+    cx.run_until_parked();
+    assert!(recording.upgrade().is_none());
+    // GPUI drops released entities when it flushes the next application update.
+    cx.update(|_| {});
+    assert!(retained.upgrade().is_none());
+}
+
+#[gpui::test]
+async fn shutdown_drains_recordings_with_bounded_independent_progress(cx: &mut TestAppContext) {
+    use nocterm_session::testing::Gate;
+
+    let factory = Arc::new(ScriptedOutputLogFactory::default());
+    let registry = RecordingRegistry::new(factory.clone());
+    let coordinator = crate::ShutdownCoordinator::default();
+    registry.register(&coordinator).unwrap();
+
+    let mut sinks = Vec::new();
+    let mut seals = Vec::new();
+    for index in 0..6 {
+        let sink = Arc::new(ScriptedOutputLog::new(
+            format!("/recording-{index}.log").into(),
+        ));
+        let seal = Gate::pending();
+        sink.enqueue_seal(
+            seal.clone(),
+            AppendOutcome::new(PhysicalPrefix::new(0, 0, 0, true, true), None),
+        );
+        factory.enqueue(Gate::open(), Ok(sink.clone()));
+        cx.update(|cx| {
+            registry.open(
+                RecordingOptions {
+                    directory: None,
+                    max_file_mib: 10,
+                },
+                cx,
+            );
+        });
+        sinks.push(sink);
+        seals.push(seal);
+    }
+    cx.run_until_parked();
+
+    let work = cx.update(|cx| coordinator.capture_all(cx));
+    let task = cx.background_executor.spawn(work);
+    cx.run_until_parked();
+    let started = || sinks.iter().filter(|sink| sink.seal_count() != 0).count();
+    assert_eq!(started(), 4);
+
+    let started_seal = sinks
+        .iter()
+        .position(|sink| sink.seal_count() == 1)
+        .unwrap();
+    seals[started_seal].release();
+    cx.run_until_parked();
+    assert_eq!(started(), 5);
+
+    for seal in seals {
+        seal.release();
+    }
+    let report = task.await;
+    assert!(!report.timed_out());
+    assert!(report.failures().is_empty());
+    assert!(sinks.iter().all(|sink| sink.seal_count() == 1));
+}
