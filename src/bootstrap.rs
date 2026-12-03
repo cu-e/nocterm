@@ -372,7 +372,7 @@ pub(crate) fn bootstrap(services: Services, cx: &mut App) -> Result<Booted, Boot
     let agent = install_agent(agent, terminal_auth, images, shell, hub_agents, cx);
     let files = install_files(files, &ui, &shutdown, cx);
     let keymap = install_keymap(stored, &shutdown, cx);
-    let clock: Arc<dyn WallClock> = Arc::new(nocterm_local::SystemClock);
+    let clock: Arc<dyn WallClock> = Arc::new(nocterm_local::SystemClock::default());
     let plugins = Plugins::install(&paths, &shutdown, clock.clone(), mode, ui.settings(), cx)?;
     let monitor = nocterm_monitor_ui::install(local_host.clone(), &ui, cx);
     let inputs = GuestInputs::new(&monitor, &ui, keymap.clone(), &files, &layout)

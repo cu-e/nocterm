@@ -68,15 +68,18 @@ async fn download_closes_handle_when_fstat_rejects_object_changed_after_lstat() 
         let mut handle = vec![102];
         handle.extend(request_id(&open).to_be_bytes());
         handle.extend(6u32.to_be_bytes());
-        handle.extend(b"handle");
+        let opaque_handle = b"\xff\x00file";
+        handle.extend(opaque_handle);
         send(&mut peer, &handle).await;
         let fstat = packet(&mut peer).await;
         assert_eq!(fstat[0], 8);
+        assert_eq!(&fstat[9..], opaque_handle);
         attrs[1..5].copy_from_slice(&request_id(&fstat).to_be_bytes());
         attrs[9..13].copy_from_slice(&0o040755u32.to_be_bytes());
         send(&mut peer, &attrs).await;
         let close = packet(&mut peer).await;
         assert_eq!(close[0], 4);
+        assert_eq!(&close[9..], opaque_handle);
         status(&mut peer, request_id(&close), StatusCode::Ok).await;
     });
     timeout(Duration::from_secs(3), raw.init())

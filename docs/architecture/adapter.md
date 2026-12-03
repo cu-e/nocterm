@@ -95,7 +95,9 @@ cwd and prompt markers without parsing rendered prompt text. On Linux, reads and
 backpressured writes wait for PTY readiness, session close or leader exit. Waits for
 restricted writes also recheck source authority periodically. It also implements the
 foundation `WallClock` as `SystemClock`, which reads the system time and the local time zone
-in effect at that instant ([ADR 0088](../adr/0088-wall-clock-contract-and-the-clock-plugin.md)).
+in effect at that instant using Jiff ([ADR 0088](../adr/0088-wall-clock-contract-and-the-clock-plugin.md)).
+The shared adapter refreshes Jiff’s system-zone cache once per observed wall-clock second
+when read, including after clock steps; it starts no background timer.
 
 ## User plugin packages
 

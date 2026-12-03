@@ -523,7 +523,19 @@ impl Render for FileDialog {
 fn format_time(seconds: u64) -> String {
     i64::try_from(seconds)
         .ok()
-        .and_then(|s| chrono::DateTime::from_timestamp(s, 0))
-        .map(|t| t.format("%Y-%m-%d %H:%M:%S UTC").to_string())
+        .and_then(|s| jiff::Timestamp::from_second(s).ok())
+        .map(|t| t.strftime("%Y-%m-%d %H:%M:%S UTC").to_string())
         .unwrap_or_else(|| "Date outside the supported range".into())
+}
+
+#[cfg(test)]
+mod time_tests {
+    use super::format_time;
+
+    #[test]
+    fn file_dates_use_utc_and_reject_out_of_range_values() {
+        assert_eq!(format_time(0), "1970-01-01 00:00:00 UTC");
+        assert_eq!(format_time(1_709_251_199), "2024-02-29 23:59:59 UTC");
+        assert_eq!(format_time(u64::MAX), "Date outside the supported range");
+    }
 }
