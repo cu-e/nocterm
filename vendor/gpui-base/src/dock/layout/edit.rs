@@ -1,3 +1,5 @@
+// Nocterm: keep selection and size edits local to their target node.
+
 use std::collections::HashMap;
 
 use gpui::Pixels;
@@ -79,45 +81,36 @@ impl PaneTree {
     }
 
     pub fn set_active(&mut self, node: NodeId, ix: usize) -> EditResult {
-        self.edit(|tree| {
-            let Some(path) = tree.path_of_node(node) else {
-                return false;
-            };
-            let NodeKind::Tabs { active_ix, .. } = tree.node_at_mut(&path).kind_mut() else {
-                return false;
-            };
-            if *active_ix == ix {
-                return false;
-            }
-            *active_ix = ix;
-            true
-        })
+        let Some(path) = self.path_of_node(node) else {
+            return EditResult::default();
+        };
+        let NodeKind::Tabs { panels, active_ix } = self.node_at_mut(&path).kind_mut() else {
+            return EditResult::default();
+        };
+        // The layout is canonical already. Only this index can need clamping,
+        // and a request that differs before clamping still counts as an edit.
+        let changed = *active_ix != ix;
+        *active_ix = ix.min(panels.len().saturating_sub(1));
+        EditResult { changed }
     }
 
-    /// Replace a split's slot sizes wholesale.
-    ///
-    /// A no-op, like every other operation given input it cannot resolve, if
-    /// `new_sizes.len()` does not match the split's child count: no rule in
-    /// `normalize` repairs a length mismatch, so applying it would otherwise
-    /// leave `children.len() != sizes.len()` and trip `normalize`'s
-    /// `debug_assert!`.
+    /// Replace a split's slot sizes. The vector must match its child count.
+    /// Changing size preferences preserves the already normalized tree shape.
     pub fn set_sizes(&mut self, node: NodeId, new_sizes: Vec<Option<Pixels>>) -> EditResult {
-        self.edit(|tree| {
-            let Some(path) = tree.path_of_node(node) else {
-                return false;
-            };
-            let NodeKind::Split {
-                children, sizes, ..
-            } = tree.node_at_mut(&path).kind_mut()
-            else {
-                return false;
-            };
-            if new_sizes.len() != children.len() || *sizes == new_sizes {
-                return false;
-            }
-            *sizes = new_sizes;
-            true
-        })
+        let Some(path) = self.path_of_node(node) else {
+            return EditResult::default();
+        };
+        let NodeKind::Split {
+            children, sizes, ..
+        } = self.node_at_mut(&path).kind_mut()
+        else {
+            return EditResult::default();
+        };
+        if new_sizes.len() != children.len() || *sizes == new_sizes {
+            return EditResult::default();
+        }
+        *sizes = new_sizes;
+        EditResult { changed: true }
     }
 }
 
@@ -181,7 +174,7 @@ impl PaneTree {
 
     /// Whether `panel` is anywhere in this tree.
     pub fn contains_panel(&self, panel: PanelId) -> bool {
-        self.panels().any(|candidate| candidate == panel)
+        self.find_panel_node(panel).is_some()
     }
 }
 
@@ -343,6 +336,9 @@ fn split_parent_of(path: &super::tree::NodePath) -> Option<(super::tree::NodePat
     let (&ix, parent) = path.split_last()?;
     Some((parent.iter().copied().collect(), ix))
 }
+
+#[cfg(test)]
+mod split_sizes_tests;
 
 #[cfg(test)]
 mod tests {
@@ -570,6 +566,89 @@ mod tests {
         let (mut tree, tabs) = tree_with_one_group();
         let result = tree.set_active(tabs, 0);
         assert!(!result.changed());
+    }
+
+    #[test]
+    fn selecting_clamps_the_index_and_leaves_other_groups_alone() {
+        let (mut tree, tabs) = tree_with_one_group();
+        tree.insert_panel(
+            panel(2),
+            InsertTarget::Tabs {
+                node: tabs,
+                ix: None,
+                activate: false,
+            },
+        );
+        tree.split(tabs, panel(3), Placement::Right, Some(px(90.)));
+        let other = tree.find_panel_node(panel(3)).unwrap();
+        let before = tree.clone();
+
+        assert!(tree.set_active(tabs, usize::MAX).changed());
+        assert!(tree.set_active(tabs, usize::MAX).changed());
+        assert!(!tree.set_active(tabs, 1).changed());
+        assert!(!tree.set_active(tree.root().id(), 1).changed());
+        assert!(matches!(
+            tree.find_node(tabs).unwrap().kind(),
+            PaneRef::Tabs { active_ix: 1, .. }
+        ));
+        assert_eq!(tree.find_node(other), before.find_node(other));
+        assert!(tree.set_active(tabs, 0).changed());
+        assert_eq!(tree, before);
+    }
+
+    #[test]
+    #[ignore = "manual CPU measurement of a wide pane tree"]
+    fn measure_selection_in_a_wide_pane_tree() {
+        use std::{hint::black_box, time::Instant};
+
+        let groups: usize = std::env::var("NOCTERM_PROFILE_PANE_COUNT")
+            .map(|value| value.parse().unwrap())
+            .unwrap_or(128);
+        assert!(groups >= 1);
+        let (mut tree, first) = tree_with_one_group();
+        for group in 0..groups {
+            let first_panel = panel(1 + group as u64 * 2);
+            if group > 0 {
+                assert!(
+                    tree.split(first, first_panel, Placement::Right, None)
+                        .changed()
+                );
+            }
+            let node = tree.find_panel_node(first_panel).unwrap();
+            assert!(
+                tree.insert_panel(
+                    panel(first_panel.as_u64() + 1),
+                    InsertTarget::Tabs {
+                        node,
+                        ix: None,
+                        activate: false
+                    },
+                )
+                .changed()
+            );
+        }
+
+        let mut samples = Vec::new();
+        for _ in 0..101 {
+            let start = Instant::now();
+            for selection in 0..512 {
+                let group = (selection / 2) % groups;
+                let second = 2 + group as u64 * 2;
+                let node = tree.find_panel_node(black_box(panel(second))).unwrap();
+                black_box(tree.set_active(node, 1 - selection % 2).changed());
+            }
+            samples.push(start.elapsed().as_nanos() as f64 / 512.0);
+        }
+        samples.sort_unstable_by(f64::total_cmp);
+        assert_eq!(tree.panels().count(), groups * 2);
+        assert!(matches!(
+            tree.find_node(first).unwrap().kind(),
+            PaneRef::Tabs { active_ix: 0, .. }
+        ));
+        eprintln!(
+            "groups={groups} selection_p50_ns={:.2} selection_p95_ns={:.2}",
+            samples[50], samples[95]
+        );
     }
 
     #[test]

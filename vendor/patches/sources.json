@@ -14,7 +14,18 @@
       },
       "license": "Apache-2.0",
       "patches": [
-        "vendor/patches/alacritty_terminal/0001-nocterm.patch"
+        "vendor/patches/alacritty_terminal/0001-nocterm.patch",
+        "vendor/patches/alacritty_terminal/0002-reflow-row-transfers.patch",
+        "vendor/patches/alacritty_terminal/0003-grow-scrollback-in-batches.patch",
+        "vendor/patches/alacritty_terminal/0004-skip-empty-line-metadata-scans.patch",
+        "vendor/patches/alacritty_terminal/0005-track-searchable-grid-changes.patch",
+        "vendor/patches/alacritty_terminal/0006-version-terminal-palette-overrides.patch",
+        "vendor/patches/alacritty_terminal/0007-track-history-rotation.patch",
+        "vendor/patches/alacritty_terminal/0008-expose-row-occupancy-bound.patch",
+        "vendor/patches/alacritty_terminal/0009-bound-narrowing-reflow.patch",
+        "vendor/patches/alacritty_terminal/0010-probe-selected-text-without-copying.patch",
+        "vendor/patches/alacritty_terminal/0011-bound-selected-text-prefix.patch",
+        "vendor/patches/alacritty_terminal/0012-bound-clipboard-line-length.patch"
       ],
       "omitted": [
         ".cargo_vcs_info.json",
@@ -222,7 +233,30 @@
         "vendor/patches/gpui-base/0004-cached-tab-groups.patch",
         "vendor/patches/gpui-base/0005-uncached-root-content.patch",
         "vendor/patches/gpui-base/0006-relative-wheel-geometry.patch",
-        "vendor/patches/gpui-base/0007-frame-driven-selection.patch"
+        "vendor/patches/gpui-base/0007-frame-driven-selection.patch",
+        "vendor/patches/gpui-base/0008-append-inline-highlights.patch",
+        "vendor/patches/gpui-base/0009-clip-inline-line-bounds.patch",
+        "vendor/patches/gpui-base/0010-reserve-visible-line-bounds.patch",
+        "vendor/patches/gpui-base/0011-amortize-inline-layout-sweeps.patch",
+        "vendor/patches/gpui-base/0012-move-inline-layout-without-placeholder.patch",
+        "vendor/patches/gpui-base/0013-prepaint-positioned-inline-text.patch",
+        "vendor/patches/gpui-base/0014-use-measured-paragraph-spacing.patch",
+        "vendor/patches/gpui-base/0015-draw-rectangular-input-selections.patch",
+        "vendor/patches/gpui-base/0016-refresh-input-on-alt-transition.patch",
+        "vendor/patches/gpui-base/0017-group-long-text-paragraph-layout.patch",
+        "vendor/patches/gpui-base/0018-resolve-grouped-paragraph-width.patch",
+        "vendor/patches/gpui-base/0019-limit-inline-pointer-listeners.patch",
+        "vendor/patches/gpui-base/0020-omit-clipped-inline-hitboxes.patch",
+        "vendor/patches/gpui-base/0021-window-inline-highlight-ranges.patch",
+        "vendor/patches/gpui-base/0022-group-text-with-inline-code.patch",
+        "vendor/patches/gpui-base/0023-pace-passive-scrollbar-fades.patch",
+        "vendor/patches/gpui-base/0024-stop-counting-after-second-visible-panel.patch",
+        "vendor/patches/gpui-base/0025-retain-tab-panel-subscriptions.patch",
+        "vendor/patches/gpui-base/0026-keep-tab-selection-local.patch",
+        "vendor/patches/gpui-base/0027-resize-split-sizes-in-place.patch",
+        "vendor/patches/gpui-base/0028-commit-split-sizes-locally.patch",
+        "vendor/patches/gpui-base/0029-keep-observers-on-tab-membership-edits.patch",
+        "vendor/patches/gpui-base/0030-store-button-state-styles-on-demand.patch"
       ],
       "omitted": []
     },
@@ -239,7 +273,21 @@
       },
       "license": "Apache-2.0",
       "patches": [
-        "vendor/patches/gpui-component/0001-nocterm.patch"
+        "vendor/patches/gpui-component/0001-nocterm.patch",
+        "vendor/patches/gpui-component/0002-reuse-command-row-measurements.patch",
+        "vendor/patches/gpui-component/0003-skip-zero-tooltip-slides.patch",
+        "vendor/patches/gpui-component/0004-refresh-dock-test-frames.patch",
+        "vendor/patches/gpui-component/0005-pace-repeating-shimmer.patch",
+        "vendor/patches/gpui-component/0006-pace-loading-spinner.patch",
+        "vendor/patches/gpui-component/0007-install-fixed-command-models.patch",
+        "vendor/patches/gpui-component/0008-limit-plain-picker-row-layout.patch",
+        "vendor/patches/gpui-component/0009-skip-loading-for-ready-search.patch",
+        "vendor/patches/gpui-component/0010-defer-offscreen-command-row-measurement.patch",
+        "vendor/patches/gpui-component/0011-share-tab-bar-interaction-snapshots.patch",
+        "vendor/patches/gpui-component/0012-avoid-redundant-tab-strip-work.patch",
+        "vendor/patches/gpui-component/0013-prepare-tab-styles-on-demand.patch",
+        "vendor/patches/gpui-component/0014-settle-switch-within-physical-pixel.patch",
+        "vendor/patches/gpui-component/0015-prepare-button-styles-on-demand.patch"
       ],
       "omitted": []
     },
@@ -260,7 +308,56 @@
         "vendor/patches/gpui-pre/0002-nested-view-cache.patch",
         "vendor/patches/gpui-pre/0003-content-sized-cache.patch",
         "vendor/patches/gpui-pre/0004-list-width-estimates.patch",
-        "vendor/patches/gpui-pre/0005-relative-wheel-geometry.patch"
+        "vendor/patches/gpui-pre/0005-relative-wheel-geometry.patch",
+        "vendor/patches/gpui-pre/0006-frame-glyph-tiles.patch",
+        "vendor/patches/gpui-pre/0007-count-key-presses-for-input-presentation.patch",
+        "vendor/patches/gpui-pre/0008-skip-empty-text-backgrounds.patch",
+        "vendor/patches/gpui-pre/0009-schedule-animated-image-frames.patch",
+        "vendor/patches/gpui-pre/0010-share-paced-animation-deadlines.patch",
+        "vendor/patches/gpui-pre/0011-size-line-decoration-storage.patch",
+        "vendor/patches/gpui-pre/0012-look-up-rendered-views.patch",
+        "vendor/patches/gpui-pre/0013-untracked-entity-reads.patch",
+        "vendor/patches/gpui-pre/0014-retain-content-cache-layout-dependencies.patch",
+        "vendor/patches/gpui-pre/0015-update-frame-invalidation-associations-incrementally.patch",
+        "vendor/patches/gpui-pre/0016-borrow-keyed-element-state-path.patch",
+        "vendor/patches/gpui-pre/0017-release-measurement-captures.patch",
+        "vendor/patches/gpui-pre/0018-compact-window-paint-replay.patch",
+        "vendor/patches/gpui-pre/0019-select-next-scene-batches.patch",
+        "vendor/patches/gpui-pre/0020-measure-positioned-styled-text.patch",
+        "vendor/patches/gpui-pre/0021-measure-styled-text-with-layout-style.patch",
+        "vendor/patches/gpui-pre/0022-defer-scene-build-while-device-is-lost.patch",
+        "vendor/patches/gpui-pre/0023-reuse-input-tree-during-device-loss.patch",
+        "vendor/patches/gpui-pre/0024-identify-finalized-window-draw-lists.patch",
+        "vendor/patches/gpui-pre/0025-count-shortcut-actions-for-input-presentation.patch",
+        "vendor/patches/gpui-pre/0026-sort-frame-focus-order-once.patch",
+        "vendor/patches/gpui-pre/0027-reuse-accessibility-diagnostic-nodes.patch",
+        "vendor/patches/gpui-pre/0028-reuse-frame-accessibility-node-ids.patch",
+        "vendor/patches/gpui-pre/0029-keep-cached-controls-accessible.patch",
+        "vendor/patches/gpui-pre/0030-reuse-accessible-element-id.patch",
+        "vendor/patches/gpui-pre/0031-expose-parsed-svg-intrinsic-size.patch",
+        "vendor/patches/gpui-pre/0032-consolidate-layout-coordinate-cache.patch",
+        "vendor/patches/gpui-pre/0033-remove-redundant-test-handle-clone.patch",
+        "vendor/patches/gpui-pre/0034-acquire-text-wrapper-on-demand.patch"
+      ],
+      "omitted": []
+    },
+    {
+      "name": "gpui-pre-linux",
+      "version": "0.3.7",
+      "archive_url": "https://static.crates.io/crates/gpui-pre-linux/gpui-pre-linux-0.3.7.crate",
+      "sha256": "0aac7022e347409454777701082201742710052813964a1e25160f7e22c965ad",
+      "upstream": {
+        "repository": "https://github.com/zed-industries/zed",
+        "revision": "1a28cff4b409169bac058bca40dfbfeb7621d19b",
+        "path": "crates/gpui_linux",
+        "evidence": "publisher-zed-rev"
+      },
+      "license": "Apache-2.0",
+      "patches": [
+        "vendor/patches/gpui-pre-linux/0001-keep-wayland-data-transfers-nonblocking.patch",
+        "vendor/patches/gpui-pre-linux/0002-share-outgoing-plain-text.patch",
+        "vendor/patches/gpui-pre-linux/0003-read-wayland-clipboard-asynchronously.patch",
+        "vendor/patches/gpui-pre-linux/0004-wait-for-x11-clipboard-readiness.patch"
       ],
       "omitted": []
     },
@@ -277,7 +374,23 @@
       },
       "license": "Apache-2.0",
       "patches": [
-        "vendor/patches/gpui-pre-wgpu/0001-nocterm.patch"
+        "vendor/patches/gpui-pre-wgpu/0001-nocterm.patch",
+        "vendor/patches/gpui-pre-wgpu/0002-frame-timestamps.patch",
+        "vendor/patches/gpui-pre-wgpu/0003-lazy-path-textures.patch",
+        "vendor/patches/gpui-pre-wgpu/0004-skip-ascii-bidi-lookup.patch",
+        "vendor/patches/gpui-pre-wgpu/0005-prepare-only-used-frame-resources.patch",
+        "vendor/patches/gpui-pre-wgpu/0006-collect-atlas-pages-from-sprites.patch",
+        "vendor/patches/gpui-pre-wgpu/0007-omit-unused-video-pipeline.patch",
+        "vendor/patches/gpui-pre-wgpu/0008-defer-egl-until-required.patch",
+        "vendor/patches/gpui-pre-wgpu/0009-retry-presentation-after-device-loss.patch",
+        "vendor/patches/gpui-pre-wgpu/0010-defer-failed-device-recovery-without-blocking.patch",
+        "vendor/patches/gpui-pre-wgpu/0011-measure-retained-presentation-copies.patch",
+        "vendor/patches/gpui-pre-wgpu/0012-reuse-finalized-window-presentation.patch",
+        "vendor/patches/gpui-pre-wgpu/0013-size-linux-instance-buffer-for-small-frames.patch",
+        "vendor/patches/gpui-pre-wgpu/0014-reuse-instance-bindings-on-repeat.patch",
+        "vendor/patches/gpui-pre-wgpu/0015-reuse-ordered-batches-on-repeat.patch",
+        "vendor/patches/gpui-pre-wgpu/0016-bound-path-intermediate-textures.patch",
+        "vendor/patches/gpui-pre-wgpu/0017-compact-large-polychrome-pages.patch"
       ],
       "omitted": []
     },
@@ -295,6 +408,23 @@
       "license": "Apache-2.0",
       "patches": [
         "vendor/patches/gpui-pre-windows/0001-nocterm.patch"
+      ],
+      "omitted": []
+    },
+    {
+      "name": "markdown",
+      "version": "1.0.0",
+      "archive_url": "https://static.crates.io/crates/markdown/markdown-1.0.0.crate",
+      "sha256": "a5cab8f2cadc416a82d2e783a1946388b31654d391d1c7d92cc1f03e295b1deb",
+      "upstream": {
+        "repository": "https://github.com/wooorm/markdown-rs",
+        "revision": "1506572f9b406431402928f3a8b3df0b4ae2d8f5",
+        "path": "",
+        "evidence": "cargo-vcs"
+      },
+      "license": "MIT",
+      "patches": [
+        "vendor/patches/markdown/0001-batch-tokenizer-edits.patch"
       ],
       "omitted": []
     },
@@ -328,6 +458,24 @@
           "license": "MIT"
         }
       ]
+    },
+    {
+      "name": "toml_parser",
+      "version": "1.1.3+spec-1.1.0",
+      "archive_url": "https://static.crates.io/crates/toml_parser/toml_parser-1.1.3+spec-1.1.0.crate",
+      "sha256": "1d38ac1cf9b95face32296c0a3ede1fdc270627c9d9c02a7274dd6d960dc4d56",
+      "upstream": {
+        "repository": "https://github.com/toml-rs/toml",
+        "revision": "4ec099fed591a172f82007cb2f9d605985bbecee",
+        "path": "crates/toml_parser",
+        "evidence": "cargo-vcs"
+      },
+      "license": "MIT OR Apache-2.0",
+      "patches": [
+        "vendor/patches/toml_parser/0001-vectorize-string-scans.patch",
+        "vendor/patches/toml_parser/0002-bound-initial-token-reservation.patch"
+      ],
+      "omitted": []
     }
   ]
 }

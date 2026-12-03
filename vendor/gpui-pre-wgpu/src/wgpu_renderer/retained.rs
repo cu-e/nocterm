@@ -1,7 +1,9 @@
 // Nocterm modifications, licensed under the upstream Apache-2.0 license.
 //! Linux-only persistent image. Presentation still copies every acquired frame.
 use super::*;
-use gpui::{ReusableSceneSnapshot, SceneComparisonMemo, SceneDamage, SceneDamageRect};
+use gpui::{
+    ReusableSceneSnapshot, SceneComparisonMemo, SceneDamage, SceneDamageRect, WindowSceneId,
+};
 
 mod allocation;
 #[cfg(test)]
@@ -75,6 +77,7 @@ pub(super) struct RetainedFrame {
     spare: Option<ReusableSceneSnapshot>,
     comparison: SceneComparisonMemo,
     atlas_revision: u64,
+    window_scene_id: Option<WindowSceneId>,
     premultiplied_alpha: bool,
     clear_color: Option<wgpu::Color>,
     is_bgr: bool,
@@ -91,6 +94,7 @@ impl RetainedFrame {
         self.spare = None;
         self.comparison = SceneComparisonMemo::default();
         self.clear_color = None;
+        self.window_scene_id = None;
     }
 
     pub(super) fn reset(&mut self) {
@@ -134,6 +138,19 @@ impl RetainedFrame {
         Ok(true)
     }
 
+    fn matches_render_settings(
+        &self,
+        revision: u64,
+        premultiplied: bool,
+        clear: wgpu::Color,
+        is_bgr: bool,
+    ) -> bool {
+        self.atlas_revision == revision
+            && self.premultiplied_alpha == premultiplied
+            && self.clear_color == Some(clear)
+            && self.is_bgr == is_bgr
+    }
+
     fn damage(
         &mut self,
         next: &ReusableSceneSnapshot,
@@ -142,11 +159,7 @@ impl RetainedFrame {
         clear: wgpu::Color,
         is_bgr: bool,
     ) -> SceneDamage {
-        if self.atlas_revision != revision
-            || self.premultiplied_alpha != premultiplied
-            || self.clear_color != Some(clear)
-            || self.is_bgr != is_bgr
-        {
+        if !self.matches_render_settings(revision, premultiplied, clear, is_bgr) {
             return SceneDamage::Full;
         }
         match self.snapshot.as_ref() {
@@ -266,6 +279,25 @@ impl WgpuRendererCore {
         {
             self.retained.invalidate();
         }
+        let window_scene_id = scene.window_scene_id();
+        if window_scene_id.is_some()
+            && self.retained.window_scene_id == window_scene_id
+            && self
+                .retained
+                .matches_render_settings(revision, premultiplied, clear, self.is_bgr)
+        {
+            #[cfg(test)]
+            {
+                self.retained.last_damage = Some(SceneDamage::Unchanged);
+            }
+            let submission = presentation
+                .map(|destination| self.submit_retained_copy(destination))
+                .transpose()?;
+            if !self.retained_atlas_is_current(revision) {
+                self.retained.invalidate();
+            }
+            return Ok((true, submission));
+        }
         // A local prepared buffer survives image allocation's invalidation.
         // The spare slot is empty until a successful frame commits below.
         let snapshot = ReusableSceneSnapshot::capture(scene, viewport, self.retained.spare.take());
@@ -356,20 +388,10 @@ impl WgpuRendererCore {
                 },
             );
         } else if let Some(destination) = presentation {
-            let mut encoder =
-                self.resources
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("unchanged_retained_present"),
-                    });
-            self.encode_present_copy(&mut encoder, destination)?;
-            submission = Some(self.resources.queue.submit([encoder.finish()]));
+            submission = Some(self.submit_retained_copy(destination)?);
         }
-        #[cfg(test)]
-        if std::mem::take(&mut self.retained.mutate_atlas_before_commit) {
-            self.atlas.clear();
-        }
-        if self.atlas.content_revision() == revision {
+        if self.retained_atlas_is_current(revision) {
+            self.retained.window_scene_id = window_scene_id;
             self.retained.spare = self.retained.snapshot.replace(snapshot);
             self.retained.atlas_revision = revision;
             self.retained.premultiplied_alpha = premultiplied;
@@ -379,6 +401,52 @@ impl WgpuRendererCore {
             self.retained.invalidate();
         }
         Ok((true, submission))
+    }
+
+    fn retained_atlas_is_current(&mut self, revision: u64) -> bool {
+        #[cfg(test)]
+        if std::mem::take(&mut self.retained.mutate_atlas_before_commit) {
+            self.atlas.clear();
+        }
+        self.atlas.content_revision() == revision
+    }
+
+    fn submit_retained_copy(
+        &mut self,
+        destination: &wgpu::Texture,
+    ) -> Result<wgpu::SubmissionIndex> {
+        let sample = self.resources.timings.as_mut().is_some_and(|timings| {
+            timings.begin(
+                &self.resources.device,
+                self.resources.queue.get_timestamp_period(),
+            )
+        });
+        let mut encoder =
+            self.resources
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("unchanged_retained_present"),
+                });
+        if sample {
+            let timings = self.resources.timings.as_ref().unwrap();
+            timings.mark(&mut encoder, 0);
+            timings.mark(&mut encoder, 1);
+        }
+        self.encode_present_copy(&mut encoder, destination)?;
+        if sample {
+            let timings = self.resources.timings.as_ref().unwrap();
+            timings.mark(&mut encoder, 2);
+            timings.resolve(&mut encoder);
+        }
+        let submission = self.resources.queue.submit([encoder.finish()]);
+        if sample {
+            self.resources
+                .timings
+                .as_mut()
+                .unwrap()
+                .submitted("copy-only", true);
+        }
+        Ok(submission)
     }
 
     pub(super) fn clear_damage<'a>(

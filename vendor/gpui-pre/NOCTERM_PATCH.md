@@ -14,6 +14,46 @@ patches, unifying several compatible dependency edges onto versions already
 present in the lockfile; no library package versions were upgraded. The
 Cargo-generated graph is retained and verified with `--locked` builds.
 
+Window scenes record compact primitive indices for cached and deferred paint.
+The typed draw arrays own the primitive data. A stable sort keeps the renderer's
+batch order and records changed positions for replay. Standalone scenes retain
+their original replay behavior when callers edit their public arrays.
+The window draw list gets a fresh presentation identity at finalization.
+Rebuilding a frame clears that identity. Retained renderers can use it to
+recognize subsequent presentations of the same immutable window draw list.
+
+The window layout engine owns its measurement closures for one frame. Taffy
+keeps only indices in its context slots, so clearing the layout also releases
+the text, styles, and other data captured by those closures.
+
+`StyledText::request_layout_with_style` lets an enclosing element supply its
+layout style while using the ordinary text measurement. Enclosing elements pass
+the text's content bounds to prepaint when applying padding.
+
+Keyed element state looks up the current path and state type by reference
+and takes the existing owned key on a hit. A miss still records the complete
+owned path. Both frames keep the same ownership and retention rules.
+
+`is_view_rendered` in `src/gpui.rs` looks up an entity in the latest frame's
+dispatch tree. Terminal output uses it to distinguish a grid in the frame
+from a background terminal whose metadata was read by the tab strip. The
+lookup uses the existing tree, including cached subtrees, and stores no state.
+
+`Entity::read_untracked` borrows an entity without adding the rendering window
+as its dependent or changing the current-window lookup. Agent history uses it
+for chats from other windows, which it already observes through its coalesced
+history updates. Ordinary entity reads still track their dependencies.
+
+`App::record_entities_accessed` updates notification routing for entities that entered
+or left the frame. A window that still reads an entity keeps the same invalidator even
+when it is shared with another window. The most recently drawn window is recorded for
+every accessed entity, preserving `App::with_window` routing.
+
+Animated images keep one cancellable wake in their element state for the next
+encoded frame delay. Playback follows the frame timeline across other redraws
+and pauses in inactive windows or with reduced motion. Overdue and zero-delay
+frames continue on the display frame loop.
+
 The input-presentation policy changes `src/window.rs` and adds
 `src/window/input_presentation.rs`. Windows windows cache the
 adapter's `is_software_emulated` classification when created and refresh it on
@@ -22,24 +62,35 @@ normal frame. A known software adapter skips the optional high-rate-input
 presentation tail for unchanged scenes: WARP redraws those scenes on the CPU,
 and the display-underclocking workaround offers no benefit there. The same
 policy governs whether recent input bypasses the inactive-window frame limit.
-Hardware and unknown adapters, and other platforms, retain upstream behavior.
+Hardware and unknown adapters, and other platforms, can still keep presenting
+after a burst of input. The rate tracker counts key presses (including repeats)
+and continues to count pointer and wheel events that invalidate the window.
+Key releases and native modifier-state changes retain their normal dispatch and
+redraw. The optional presentation tail counts a shortcut as one press even when
+the platform reports the held and released modifier separately.
+Only the six most recent qualifying timestamps are retained per window.
 
 Required and explicit presentations remain honored. Dirty and forced frames
-still draw and present; next-frame callbacks, animation invalidation, platform
+still draw and present when their device is available. While Linux WGPU
+reports device loss, a forced frame drives native recovery and leaves the
+dirty scene for the first usable device. Next-frame callbacks, animation invalidation, platform
 wakeups, and frame scheduling are unchanged. This patch does not rate-limit
 terminal updates or disable actual animation frames.
 
-Pure regression tests cover adapter policies, explicit presentation requests,
-and changes of renderer classification after recovery. They can run without a
-graphics session using:
+Pure regression tests cover input bursts, adapter policies, explicit
+presentation requests, and changes of renderer classification after recovery.
+Run them without a graphics session:
 
 ```sh
-rustc --edition=2024 --test vendor/gpui-pre/src/window/input_presentation.rs \
-  -o /tmp/nocterm-gpui-input-presentation-tests
-/tmp/nocterm-gpui-input-presentation-tests
+cargo test --locked --manifest-path vendor/gpui-pre/Cargo.toml \
+  --features test-support --lib window::input_presentation
 ```
 
 ## Retained scene damage
+
+The scene batch iterator finds the next stream and its nearest competitor in
+one pass. The paint-order key and atlas boundaries used by platform renderers
+stay the same.
 
 `src/scene/damage.rs` exposes an owned `SceneSnapshot` and conservative
 `SceneDamage` results for platform renderers. Snapshots compare exact primitive
@@ -161,12 +212,16 @@ Content-sized caching adds `cached_to_content` to `Entity` and `AnyView` in
 size follows its content (a composer that grows with its text, a status-bar widget)
 cannot be cached. A view cached to its content lays its content out, as an uncached
 view does, whenever it draws again; a frame that reuses it lays it out at its style
-with the size its content last took along the axes the style leaves auto. A reused
-size that the content no longer fits, because the bounds changed, lays the content
-out again the next frame. `AnyView::observe` calls back on the notifications of a view
+with the size its content last took along the axes the style leaves auto. The cache
+keeps entity dependencies from layout and prepaint, so notifications from uncached
+children can invalidate reused output. A bounds change that makes the content
+outgrow a reused size lays the content out again the next frame.
+`AnyView::observe` calls back on the notifications of a view
 held without its type, for an owner that draws part of it from a cached view of its
 own. The regression test `views_cached_to_content_keep_their_contents_size` covers
-the measured size, its reuse and a notified size change.
+the measured size, its reuse and a notified size change. The public regression
+`a_child_can_resize_a_content_cached_view_after_repeated_reuse` verifies that
+unrelated parent updates reuse the widget and a child notification resizes it.
 
 ## Virtual list height estimates
 
@@ -196,3 +251,69 @@ Bottom alignment retains its pinned-end semantics. Native events and the
 Application-level GUI regressions in `nocterm-agent` exercise cold history,
 offscreen growth, width changes, direction reversals, nested tool sections,
 continuation/idle frames and positioning cancellation through the public API.
+
+## Skip empty text background passes
+
+The text renderer returns before traversing glyphs and inserting a scene layer
+when no decoration run has a background color. Colored runs still follow the
+existing wrap, clip, and overlay order. The standalone test module exercises
+plain and colored lines, overlapping quads, and a highlighted range that wraps.
+
+```sh
+cargo test --locked --manifest-path vendor/gpui-pre/Cargo.toml \
+  --features test-support --lib nocterm_background_tests
+cargo test --locked --manifest-path vendor/gpui-pre/Cargo.toml \
+  --features test-support --lib measure_plain_and_colored_line_backgrounds \
+  -- --ignored --nocapture
+```
+
+## Shared redraw deadlines for paced repeats
+
+Repeating animations with the same redraw interval choose their next wake on a
+shared executor clock. Each running element keeps at most one pending wake. If
+another animation draws the element at or after that deadline, the draw cancels
+its old wake. Removing the element or enabling reduced motion also drops its
+wake. Timing the redraw on the shared clock leaves each animation's existing
+phase and easing independent. One-shot animations keep a relative interval.
+
+## Decoration storage for physical text lines
+
+Window text shaping reserves one decoration slot when the first input run
+covers the physical line. Empty lines reserve no decoration storage. Lines
+crossing input runs keep the multi-style reserve. These choices leave run
+merging, wrapping, font lookup and painting in their existing order.
+
+## Keyboard dispatch while restoring the Linux graphics device
+
+Views can notify observers and request paint for changes that preserve the
+rendered input tree. While the sprite atlas reports device loss, keyboard
+dispatch can use that tree without drawing the dirty scene. A normal
+invalidation or window refresh still rebuilds the tree before dispatch uses
+it. The dirty scene remains pending for the next frame.
+
+The focused regression test counts view renders and keyboard deliveries
+during paint-only updates, a routing change, and recovery.
+
+Each frame records keyboard focus handles in paint order and sorts their tab
+paths once after paint, including operations replayed by cached views. The two
+window frames retain their vector and map capacity across reuse. Tab traversal
+uses the latest painted position of a focus handle, keeping group paths, paint
+order for ties, forward and backward wrapping and disabled-stop filtering.
+
+## Layout coordinate cache
+
+The layout engine keeps a single frame-local entry for each resolved node:
+its snapped bounds and unrounded absolute outer origin. Descendant queries
+reuse the parent's entry directly rather than looking it up in a second map.
+Recomputing a subtree invalidates the same entries using Taffy's borrowed
+child iterator, without cloning each node's children. The existing pixel
+snapping arithmetic, layout identities and frame cleanup are unchanged.
+The public layout fixture covers repeated layout at changed widths, negative
+fractional origins and fractional display scales.
+
+Text measurement obtains a pooled line wrapper only when the actual
+truncation algorithm needs it. Ordinary and wrapped text, and text that
+already fits in the offered width, avoid locking and moving the glyph-width
+cache out of and back into the pool. Width checks and glyph shaping retain
+the existing rules. The measurement fixture covers both bypassed and
+actual truncation paths, including Unicode and fractional display scales.

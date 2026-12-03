@@ -5,12 +5,15 @@ use crate::animation::{Lerp, ease_in_out_cubic};
 use crate::{ActiveTheme, Icon, IconName, Selectable, Sizable, Size, StyledExt, h_flex};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    Animation, AnimationExt as _, AnyElement, App, Background, Bounds, ClickEvent, Edges,
-    ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, px, relative,
+    Animation, AnimationExt as _, AnyElement, App, Bounds, ClickEvent, ElementId, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    StatefulInteractiveElement, Styled, Window, div, px, relative,
 };
 
 mod bounds;
+mod variant;
+
+pub(super) use variant::FLOATING_BAR_PADDING;
 
 /// Tab variants.
 #[derive(Debug, Clone, Default, Copy, PartialEq, Eq, Hash)]
@@ -25,419 +28,6 @@ pub enum TabVariant {
     /// a soft fill that slides between tabs. Corners follow the card's radius
     /// when [`crate::floating::FloatingCards`] is installed.
     Floating,
-}
-
-impl TabVariant {
-    fn height(&self, size: Size) -> Pixels {
-        match size {
-            Size::XSmall => match self {
-                TabVariant::Underline => px(26.),
-                TabVariant::Floating => px(20.),
-                _ => px(20.),
-            },
-            Size::Small => match self {
-                TabVariant::Underline => px(30.),
-                TabVariant::Floating => px(22.),
-                _ => px(24.),
-            },
-            Size::Large => match self {
-                TabVariant::Underline => px(44.),
-                TabVariant::Floating => px(30.),
-                _ => px(36.),
-            },
-            _ => match self {
-                TabVariant::Underline => px(36.),
-                TabVariant::Floating => px(24.),
-                _ => px(32.),
-            },
-        }
-    }
-
-    pub(super) fn inner_height(&self, size: Size) -> Pixels {
-        match size {
-            Size::XSmall => match self {
-                TabVariant::Floating => px(20.),
-                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => px(18.),
-                TabVariant::Segmented => px(16.),
-                TabVariant::Underline => px(20.),
-            },
-            Size::Small => match self {
-                TabVariant::Floating => px(22.),
-                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => px(22.),
-                TabVariant::Segmented => px(18.),
-                TabVariant::Underline => px(22.),
-            },
-            Size::Large => match self {
-                TabVariant::Floating => px(30.),
-                TabVariant::Tab | TabVariant::Outline | TabVariant::Pill => px(36.),
-                TabVariant::Segmented => px(28.),
-                TabVariant::Underline => px(32.),
-            },
-            _ => match self {
-                TabVariant::Floating => px(24.),
-                TabVariant::Tab => px(30.),
-                TabVariant::Outline | TabVariant::Pill => px(26.),
-                TabVariant::Segmented => px(24.),
-                TabVariant::Underline => px(26.),
-            },
-        }
-    }
-
-    /// Default px(12) to match a dock tab bar's px_3
-    fn inner_paddings(&self, size: Size) -> Edges<Pixels> {
-        let mut padding_x = match size {
-            Size::XSmall => px(8.),
-            Size::Small => px(10.),
-            Size::Large => px(16.),
-            _ => px(12.),
-        };
-
-        if matches!(self, TabVariant::Underline) {
-            padding_x = px(0.);
-        }
-
-        Edges {
-            left: padding_x,
-            right: padding_x,
-            ..Default::default()
-        }
-    }
-
-    fn inner_margins(&self, size: Size) -> Edges<Pixels> {
-        match size {
-            Size::XSmall => match self {
-                TabVariant::Underline => Edges {
-                    top: px(1.),
-                    bottom: px(2.),
-                    ..Default::default()
-                },
-                _ => Edges::all(px(0.)),
-            },
-            Size::Small => match self {
-                TabVariant::Underline => Edges {
-                    top: px(2.),
-                    bottom: px(3.),
-                    ..Default::default()
-                },
-                _ => Edges::all(px(0.)),
-            },
-            Size::Large => match self {
-                TabVariant::Underline => Edges {
-                    top: px(5.),
-                    bottom: px(6.),
-                    ..Default::default()
-                },
-                _ => Edges::all(px(0.)),
-            },
-            _ => match self {
-                TabVariant::Underline => Edges {
-                    top: px(3.),
-                    bottom: px(4.),
-                    ..Default::default()
-                },
-                _ => Edges::all(px(0.)),
-            },
-        }
-    }
-
-    fn normal(&self, cx: &App) -> TabStyle {
-        match self {
-            TabVariant::Tab => TabStyle {
-                fg: cx.theme().tab_foreground,
-                bg: cx.theme().transparent.into(),
-                borders: Edges {
-                    left: px(1.),
-                    right: px(1.),
-                    ..Default::default()
-                },
-                border_color: cx.theme().transparent,
-                ..Default::default()
-            },
-            TabVariant::Outline => TabStyle {
-                fg: cx.theme().tab_foreground,
-                bg: cx.theme().transparent.into(),
-                borders: Edges::all(px(1.)),
-                border_color: cx.theme().border,
-                ..Default::default()
-            },
-            TabVariant::Pill => TabStyle {
-                fg: cx.theme().foreground,
-                bg: cx.theme().transparent.into(),
-                ..Default::default()
-            },
-            TabVariant::Floating => TabStyle {
-                fg: cx.theme().tab_foreground,
-                bg: cx.theme().transparent.into(),
-                ..Default::default()
-            },
-            TabVariant::Segmented => TabStyle {
-                fg: cx.theme().tab_foreground,
-                bg: cx.theme().transparent.into(),
-                ..Default::default()
-            },
-            TabVariant::Underline => TabStyle {
-                fg: cx.theme().tab_foreground,
-                bg: cx.theme().transparent.into(),
-                inner_bg: cx.theme().transparent.into(),
-                borders: Edges {
-                    bottom: px(2.),
-                    ..Default::default()
-                },
-                border_color: cx.theme().transparent,
-                ..Default::default()
-            },
-        }
-    }
-
-    fn hovered(&self, selected: bool, cx: &App) -> TabStyle {
-        match self {
-            TabVariant::Tab => TabStyle {
-                fg: cx.theme().tab_active_foreground,
-                bg: cx.theme().transparent.into(),
-                borders: Edges {
-                    left: px(1.),
-                    right: px(1.),
-                    ..Default::default()
-                },
-                border_color: cx.theme().transparent,
-                ..Default::default()
-            },
-            TabVariant::Outline => TabStyle {
-                fg: cx.theme().secondary_foreground,
-                bg: cx.theme().tokens.secondary_hover.into(),
-                borders: Edges::all(px(1.)),
-                border_color: cx.theme().border,
-                ..Default::default()
-            },
-            TabVariant::Pill => TabStyle {
-                fg: cx.theme().secondary_foreground,
-                bg: cx.theme().tokens.secondary.into(),
-                ..Default::default()
-            },
-            TabVariant::Floating => TabStyle {
-                fg: cx.theme().tab_active_foreground,
-                bg: cx.theme().secondary.opacity(0.5).into(),
-                ..Default::default()
-            },
-            TabVariant::Segmented => TabStyle {
-                fg: cx.theme().tab_active_foreground,
-                bg: cx.theme().transparent.into(),
-                inner_bg: if selected {
-                    cx.theme().tokens.background.into()
-                } else {
-                    cx.theme().transparent.into()
-                },
-                ..Default::default()
-            },
-            TabVariant::Underline => TabStyle {
-                fg: cx.theme().tab_active_foreground,
-                bg: cx.theme().transparent.into(),
-                inner_bg: cx.theme().transparent.into(),
-                borders: Edges {
-                    bottom: px(2.),
-                    ..Default::default()
-                },
-                border_color: cx.theme().transparent,
-                ..Default::default()
-            },
-        }
-    }
-
-    fn selected(&self, cx: &App) -> TabStyle {
-        match self {
-            TabVariant::Tab => TabStyle {
-                fg: cx.theme().tab_active_foreground,
-                bg: cx.theme().tokens.tab_active.into(),
-                borders: Edges {
-                    left: px(1.),
-                    right: px(1.),
-                    ..Default::default()
-                },
-                border_color: cx.theme().border,
-                ..Default::default()
-            },
-            TabVariant::Outline => TabStyle {
-                fg: cx.theme().primary,
-                bg: cx.theme().transparent.into(),
-                borders: Edges::all(px(1.)),
-                border_color: cx.theme().primary,
-                ..Default::default()
-            },
-            TabVariant::Pill => TabStyle {
-                fg: cx.theme().primary_foreground,
-                bg: cx.theme().tokens.primary.into(),
-                ..Default::default()
-            },
-            TabVariant::Floating => TabStyle {
-                fg: cx.theme().tab_active_foreground,
-                bg: cx.theme().tokens.secondary.into(),
-                ..Default::default()
-            },
-            TabVariant::Segmented => TabStyle {
-                fg: cx.theme().tab_active_foreground,
-                bg: cx.theme().transparent.into(),
-                inner_bg: cx.theme().tokens.background.into(),
-                shadow: true,
-                ..Default::default()
-            },
-            TabVariant::Underline => TabStyle {
-                fg: cx.theme().tab_active_foreground,
-                bg: cx.theme().transparent.into(),
-                borders: Edges {
-                    bottom: px(2.),
-                    ..Default::default()
-                },
-                border_color: cx.theme().primary,
-                ..Default::default()
-            },
-        }
-    }
-
-    fn disabled(&self, selected: bool, cx: &App) -> TabStyle {
-        match self {
-            TabVariant::Tab => TabStyle {
-                fg: cx.theme().muted_foreground,
-                bg: cx.theme().transparent.into(),
-                border_color: if selected {
-                    cx.theme().border
-                } else {
-                    cx.theme().transparent
-                },
-                borders: Edges {
-                    left: px(1.),
-                    right: px(1.),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-            TabVariant::Outline => TabStyle {
-                fg: cx.theme().muted_foreground,
-                bg: cx.theme().transparent.into(),
-                borders: Edges::all(px(1.)),
-                border_color: if selected {
-                    cx.theme().primary
-                } else {
-                    cx.theme().border
-                },
-                ..Default::default()
-            },
-            TabVariant::Pill => TabStyle {
-                fg: if selected {
-                    cx.theme().primary_foreground.opacity(0.5)
-                } else {
-                    cx.theme().muted_foreground
-                },
-                bg: if selected {
-                    cx.theme().primary.opacity(0.5).into()
-                } else {
-                    cx.theme().transparent.into()
-                },
-                ..Default::default()
-            },
-            TabVariant::Floating => TabStyle {
-                fg: cx.theme().muted_foreground,
-                bg: if selected {
-                    cx.theme().secondary.opacity(0.5).into()
-                } else {
-                    cx.theme().transparent.into()
-                },
-                ..Default::default()
-            },
-            TabVariant::Segmented => TabStyle {
-                fg: cx.theme().muted_foreground,
-                bg: cx.theme().tokens.tab_bar.into(),
-                inner_bg: if selected {
-                    cx.theme().tokens.background.into()
-                } else {
-                    cx.theme().transparent.into()
-                },
-                ..Default::default()
-            },
-            TabVariant::Underline => TabStyle {
-                fg: cx.theme().muted_foreground,
-                bg: cx.theme().transparent.into(),
-                border_color: if selected {
-                    cx.theme().border
-                } else {
-                    cx.theme().transparent
-                },
-                borders: Edges {
-                    bottom: px(2.),
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        }
-    }
-
-    pub(super) fn tab_bar_radius(&self, size: Size, cx: &App) -> Pixels {
-        if *self != TabVariant::Segmented {
-            return px(0.);
-        }
-
-        match size {
-            Size::XSmall | Size::Small => cx.theme().radius,
-            Size::Large => cx.theme().radius_lg,
-            _ => cx.theme().radius_lg,
-        }
-    }
-
-    pub(super) fn radius(&self, size: Size, cx: &App) -> Pixels {
-        match self {
-            TabVariant::Outline | TabVariant::Pill => cx.theme().radius_full(),
-            // Concentric with the card the bar sits on: the bar's padding and
-            // the card's outline lie between the two curves.
-            TabVariant::Floating => crate::floating::FloatingCards::get(cx)
-                .map(|cards| cards.inner_radius(FLOATING_BAR_PADDING + px(1.), px(4.)))
-                .unwrap_or(cx.theme().radius),
-            TabVariant::Segmented => match size {
-                Size::XSmall | Size::Small => cx.theme().radius,
-                Size::Large => cx.theme().radius_lg,
-                _ => cx.theme().radius_lg,
-            },
-            _ => px(0.),
-        }
-    }
-
-    pub(super) fn inner_radius(&self, size: Size, cx: &App) -> Pixels {
-        match self {
-            // The inset the active pill sits at, taken off the bar's own radius
-            // so the two curves stay concentric. Floored at zero: a square bar
-            // has nothing to inset from.
-            TabVariant::Segmented => match size {
-                Size::Large => (self.tab_bar_radius(size, cx) - px(3.)).max(px(0.)),
-                _ => (self.tab_bar_radius(size, cx) - px(2.)).max(px(0.)),
-            },
-            _ => px(0.),
-        }
-    }
-}
-
-/// The space a floating tab bar leaves around its tabs. With the default tab
-/// height the bar is 32px, the height of the classic tab bar.
-pub(super) const FLOATING_BAR_PADDING: Pixels = px(4.);
-
-#[allow(dead_code)]
-struct TabStyle {
-    borders: Edges<Pixels>,
-    border_color: Hsla,
-    bg: Background,
-    fg: Hsla,
-    shadow: bool,
-    inner_bg: Background,
-}
-
-impl Default for TabStyle {
-    fn default() -> Self {
-        TabStyle {
-            borders: Edges::all(px(0.)),
-            border_color: gpui::transparent_white(),
-            bg: gpui::transparent_white().into(),
-            fg: gpui::transparent_white(),
-            shadow: false,
-            inner_bg: gpui::transparent_white().into(),
-        }
-    }
 }
 
 type BoundsObserver = Box<dyn FnOnce(Bounds<Pixels>, &mut Window, &mut App)>;
@@ -695,13 +285,15 @@ impl Sizable for Tab {
 
 impl RenderOnce for Tab {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let mut normal_style = self.variant.normal(cx);
-        let mut selected_style = self.variant.selected(cx);
-        let mut disabled_style = self.variant.disabled(self.selected, cx);
-        let mut hover_style = self.variant.hovered(self.selected, cx);
-        if self.disabled {
-            hover_style = self.variant.disabled(self.selected, cx);
-        }
+        let theme = cx.theme();
+        let mut normal_style = self.variant.normal(theme);
+        let mut selected_style = self.variant.selected(theme);
+        let mut disabled_style = self.variant.disabled(self.selected, theme);
+        let mut hover_style = if self.disabled {
+            disabled_style
+        } else {
+            self.variant.hovered(self.selected, theme)
+        };
         let tab_bar_prefix = self.tab_bar_prefix.unwrap_or_default();
         if !tab_bar_prefix {
             if self.ix == 0 && self.variant == TabVariant::Tab {
@@ -732,7 +324,7 @@ impl RenderOnce for Tab {
             self.selected && segmented_indicator_active && !self.indicator_ready;
         let inline_inner_bg = tab_style.inner_bg;
         let (inner_bg, hover_inner_bg) = if segmented_indicator_active && self.indicator_ready {
-            (cx.theme().transparent.into(), cx.theme().transparent.into())
+            (theme.transparent.into(), theme.transparent.into())
         } else if has_inline_inner_bg {
             (inline_inner_bg, inline_inner_bg)
         } else {
@@ -752,14 +344,14 @@ impl RenderOnce for Tab {
         let selected_outer_bg = if suppress_active_visual
             && matches!(self.variant, TabVariant::Pill | TabVariant::Floating)
         {
-            cx.theme().transparent.into()
+            theme.transparent.into()
         } else {
             selected_style.bg
         };
         // Underline paints its active state via the bottom `border_color`.
         let selected_outer_border_color =
             if suppress_active_visual && self.variant == TabVariant::Underline {
-                cx.theme().transparent
+                theme.transparent
             } else {
                 selected_style.border_color
             };
@@ -775,7 +367,7 @@ impl RenderOnce for Tab {
             && self.indicator_active
             && self.indicator_ready
             && self.indicator_epoch > 0;
-        let fg_from = self.variant.normal(cx).fg;
+        let fg_from = normal_style.fg;
         let fg_to = tab_style.fg;
         // Icon-only tabs are fixed-size and exempt from `max_width`.
         let max_width = self.max_width.filter(|_| self.icon.is_none());
@@ -844,9 +436,9 @@ impl RenderOnce for Tab {
             .selected(self.selected)
             .disabled(self.disabled)
             .when_some(aria_label, |this, label| this.accessibility_label(label))
-            .styles(|styles| {
-                styles
-                    .selected(|style| {
+            .when(self.selected, |tab| {
+                tab.styles(|styles| {
+                    styles.selected(|style| {
                         style
                             .text_color(selected_style.fg)
                             .bg(selected_outer_bg)
@@ -856,7 +448,11 @@ impl RenderOnce for Tab {
                             .border_b(selected_style.borders.bottom)
                             .border_color(selected_outer_border_color)
                     })
-                    .disabled(|style| {
+                })
+            })
+            .when(self.disabled, |tab| {
+                tab.styles(|styles| {
+                    styles.disabled(|style| {
                         style
                             .text_color(disabled_style.fg)
                             .bg(disabled_style.bg)
@@ -866,6 +462,7 @@ impl RenderOnce for Tab {
                             .border_b(disabled_style.borders.bottom)
                             .border_color(disabled_style.border_color)
                     })
+                })
             })
             .relative()
             .flex()

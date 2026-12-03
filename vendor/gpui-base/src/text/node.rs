@@ -12,6 +12,7 @@ use gpui::{
     img, prelude::FluentBuilder as _, px, relative, rems,
 };
 use markdown::mdast;
+use smallvec::SmallVec;
 
 use crate::{
     StyledExt, h_flex,
@@ -21,8 +22,8 @@ use crate::{
         MarkdownNode, TableActionsFn,
         document::NodeRenderOptions,
         inline::{
-            Inline, InlineHighlight, InlineState, combine_highlights, fade_highlights, text_runs,
-            text_size_ranges,
+            Inline, InlineHighlight, InlineState, append_node_highlights, fade_highlights,
+            text_runs, text_size_ranges,
         },
         inline_flow::{InlineFlow, InlineFlowItem, slice_ranges},
         range_highlight::{RangeHighlightFrame, RevealAt, RevealRequest},
@@ -1198,7 +1199,7 @@ impl Paragraph {
         for inline_node in &self.children {
             let text_len = inline_node.text.len();
             text.push_str(&inline_node.text);
-            let mut node_highlights = vec![];
+            let mut node_highlights = SmallVec::new();
             for (range, style) in &inline_node.marks {
                 let inner_range = (offset + range.start)..(offset + range.end);
                 let mut highlight = mark_highlight(style, node_cx, cx);
@@ -1212,7 +1213,7 @@ impl Paragraph {
                 }
                 node_highlights.push((inner_range, highlight));
             }
-            highlights = combine_highlights(highlights, node_highlights);
+            append_node_highlights(&mut highlights, node_highlights);
             offset += text_len;
         }
         let text = SharedString::from(text);
@@ -2105,8 +2106,8 @@ impl Paragraph {
                         mark_highlight(mark, node_cx, cx),
                     )
                 })
-                .collect::<Vec<_>>();
-            highlights = combine_highlights(highlights, node_highlights);
+                .collect();
+            append_node_highlights(&mut highlights, node_highlights);
             offset += inline_node.text.len();
         }
         highlights
@@ -2118,6 +2119,7 @@ impl Paragraph {
     fn render(
         &self,
         fade_key: Option<TextLeafKey>,
+        gap: Rems,
         node_cx: &NodeContext,
         _window: &mut Window,
         cx: &mut App,
@@ -2127,12 +2129,15 @@ impl Paragraph {
         let backgrounds = node_cx.range_backgrounds(fade_key);
 
         if self.should_render_inline_flow() {
-            return InlineFlow::new(
-                leaf_element_id(fade_key),
-                self.inline_flow_items(fade_key, fades, backgrounds, node_cx, cx),
-                node_cx.link_click_handler.clone(),
-            )
-            .into_any_element();
+            return gapped(
+                InlineFlow::new(
+                    leaf_element_id(fade_key),
+                    self.inline_flow_items(fade_key, fades, backgrounds, node_cx, cx),
+                    node_cx.link_click_handler.clone(),
+                )
+                .into_any_element(),
+                gap,
+            );
         }
 
         let has_image = children.iter().any(|child| child.image.is_some());
@@ -2141,7 +2146,7 @@ impl Paragraph {
         if !has_image {
             let (text, highlights, mut links) = self.plain_render(node_cx, cx);
             if text.is_empty() {
-                return div().into_any_element();
+                return div().pb(gap).into_any_element();
             }
             for (_, link_mark) in &mut links {
                 if let Some(identifier) = link_mark.identifier.as_ref()
@@ -2162,6 +2167,7 @@ impl Paragraph {
                 highlights,
                 node_cx.link_click_handler.clone(),
             )
+            .bottom_padding(gap)
             .range_backgrounds(backgrounds)
             .reveal(reveal)
             .into_any_element();
@@ -2249,7 +2255,7 @@ impl Paragraph {
                 highlights.clear();
                 offset = 0;
             } else {
-                let mut node_highlights = vec![];
+                let mut node_highlights = SmallVec::new();
                 for (range, style) in &inline_node.marks {
                     let inner_range = (offset + range.start)..(offset + range.end);
                     let mut highlight = mark_highlight(style, node_cx, cx);
@@ -2274,7 +2280,7 @@ impl Paragraph {
                     node_highlights.push((inner_range, highlight));
                 }
 
-                highlights = combine_highlights(highlights, node_highlights);
+                append_node_highlights(&mut highlights, node_highlights);
                 offset += text_len;
             }
         }
@@ -2299,19 +2305,15 @@ impl Paragraph {
             );
         }
 
-        // Text alone is one `Inline`, which needs no box of its own. Images
-        // keep an identified box: an image's element state is its animation,
+        // Images keep an identified box: its element state is the animation,
         // and the box scopes that state per paragraph.
-        if !has_image {
-            return child_nodes
-                .pop()
-                .unwrap_or_else(|| div().into_any_element());
-        }
-
-        div()
-            .id(leaf_element_id(fade_key))
-            .children(child_nodes)
-            .into_any_element()
+        gapped(
+            div()
+                .id(leaf_element_id(fade_key))
+                .children(child_nodes)
+                .into_any_element(),
+            gap,
+        )
     }
 
     fn should_render_inline_flow(&self) -> bool {
@@ -2437,7 +2439,7 @@ impl Paragraph {
                 highlights.clear();
                 offset = 0;
             } else {
-                let mut node_highlights = vec![];
+                let mut node_highlights = SmallVec::new();
                 for (range, style) in &inline_node.marks {
                     let inner_range = (offset + range.start)..(offset + range.end);
                     let mut highlight = mark_highlight(style, node_cx, cx);
@@ -2461,7 +2463,7 @@ impl Paragraph {
                     node_highlights.push((inner_range, highlight));
                 }
 
-                highlights = combine_highlights(highlights, node_highlights);
+                append_node_highlights(&mut highlights, node_highlights);
                 offset += text_len;
             }
         }
@@ -3129,7 +3131,10 @@ impl BlockNode {
                             this.border_r_1().border_color(style.border())
                         })
                         .refine_style(&style.table_cell())
-                        .child(cell.children.render(fade_key, node_cx, window, cx)),
+                        .child(
+                            cell.children
+                                .render(fade_key, Rems::ZERO, node_cx, window, cx),
+                        ),
                 );
             }
             rows.push(
@@ -3239,7 +3244,10 @@ impl BlockNode {
                             this.border_r_1().border_color(style.border())
                         })
                         .refine_style(&style.table_cell())
-                        .child(cell.children.render(fade_key, node_cx, window, cx)),
+                        .child(
+                            cell.children
+                                .render(fade_key, Rems::ZERO, node_cx, window, cx),
+                        ),
                 );
             }
 
@@ -3309,15 +3317,16 @@ impl BlockNode {
                     node.render_block(NodeRenderOptions { ix, ..options }, node_cx, window, cx)
                 }))
                 .into_any_element(),
-            BlockNode::Paragraph(paragraph) => gapped(
-                paragraph.render(
-                    paragraph.span.map(|span| TextLeafKey::block(span.start)),
-                    node_cx,
-                    window,
-                    cx,
-                ),
-                mb,
-            ),
+            BlockNode::Paragraph(paragraph) => {
+                // Preserve the wrapper's behavior for non-CSS padding values.
+                let (gap, wrapper) = if mb.0.is_finite() && mb.0 >= 0.0 {
+                    (mb, Rems::ZERO)
+                } else {
+                    (Rems::ZERO, mb)
+                };
+                let key = paragraph.span.map(|span| TextLeafKey::block(span.start));
+                gapped(paragraph.render(key, gap, node_cx, window, cx), wrapper)
+            }
             BlockNode::Heading {
                 level,
                 children,
@@ -3343,6 +3352,7 @@ impl BlockNode {
                     .refine_style(&node_cx.style.heading(*level))
                     .child(children.render(
                         span.map(|span| TextLeafKey::block(span.start)),
+                        Rems::ZERO,
                         node_cx,
                         window,
                         cx,

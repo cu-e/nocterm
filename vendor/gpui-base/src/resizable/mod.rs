@@ -1,8 +1,8 @@
+// Nocterm: redistribute split sizes in place during a resize.
+
 use std::ops::Range;
 
-use gpui::{
-    Along, App, Axis, Bounds, Context, ElementId, EventEmitter, IsZero, Pixels, Window, px,
-};
+use gpui::{Along, Axis, Bounds, Context, ElementId, EventEmitter, IsZero, Pixels, Window, px};
 
 mod panel;
 mod resize_handle;
@@ -263,7 +263,7 @@ impl ResizableState {
         panel.size_range.clone()
     }
 
-    fn sync_real_panel_sizes(&mut self, _: &App) {
+    fn sync_real_panel_sizes(&mut self) {
         for (i, panel) in self.panels.iter().enumerate() {
             self.sizes[i] = panel.bounds.size.along(self.axis);
         }
@@ -282,68 +282,61 @@ impl ResizableState {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let old_sizes = self.sizes.clone();
-
-        let mut ix = ix;
         // Only resize the left panels.
-        if ix >= old_sizes.len() - 1 {
+        if ix >= self.sizes.len().saturating_sub(1) {
             return;
         }
-        let container_size = self.container_size();
-        self.sync_real_panel_sizes(cx);
 
-        let move_changed = size - old_sizes[ix];
+        let old_size = self.sizes[ix];
+        let move_changed = size - old_size;
         if move_changed == px(0.) {
+            self.sync_real_panel_sizes();
             return;
         }
 
+        let container_size = self.container_size();
         let size_range = self.panel_size_range(ix);
         let new_size = size.clamp(size_range.start, size_range.end);
-        let is_expand = move_changed > px(0.);
-
         let main_ix = ix;
-        let mut new_sizes = old_sizes.clone();
+        let mut ix = ix;
+        self.sizes[ix] = new_size;
 
-        if is_expand {
-            let mut changed = new_size - old_sizes[ix];
-            new_sizes[ix] = new_size;
+        if move_changed > px(0.) {
+            let mut changed = new_size - old_size;
 
-            while changed > px(0.) && ix < old_sizes.len() - 1 {
+            while changed > px(0.) && ix < self.sizes.len() - 1 {
                 ix += 1;
                 let size_range = self.panel_size_range(ix);
-                let available_size = (new_sizes[ix] - size_range.start).max(px(0.));
+                let available_size = (self.sizes[ix] - size_range.start).max(px(0.));
                 let to_reduce = changed.min(available_size);
-                new_sizes[ix] -= to_reduce;
+                self.sizes[ix] -= to_reduce;
                 changed -= to_reduce;
             }
         } else {
             let mut changed = new_size - size;
-            new_sizes[ix] = new_size;
 
             while changed > px(0.) && ix > 0 {
                 ix -= 1;
                 let size_range = self.panel_size_range(ix);
-                let available_size = (new_sizes[ix] - size_range.start).max(px(0.));
+                let available_size = (self.sizes[ix] - size_range.start).max(px(0.));
                 let to_reduce = changed.min(available_size);
                 changed -= to_reduce;
-                new_sizes[ix] -= to_reduce;
+                self.sizes[ix] -= to_reduce;
             }
 
-            new_sizes[main_ix + 1] += old_sizes[main_ix] - size - changed;
+            self.sizes[main_ix + 1] += old_size - size - changed;
         }
 
         // If total size exceeds container size, adjust the main panel
-        let total_size: Pixels = new_sizes.iter().map(|s| s.as_f32()).sum::<f32>().into();
+        let total_size: Pixels = self.sizes.iter().map(|s| s.as_f32()).sum::<f32>().into();
         if total_size > container_size {
             let overflow = total_size - container_size;
-            new_sizes[main_ix] = (new_sizes[main_ix] - overflow).max(size_range.start);
+            self.sizes[main_ix] = (self.sizes[main_ix] - overflow).max(size_range.start);
         }
 
-        for (i, _) in old_sizes.iter().enumerate() {
-            let size = new_sizes[i];
-            self.panels[i].size = Some(size);
+        for (panel, &size) in self.panels.iter_mut().zip(&self.sizes) {
+            panel.size = Some(size);
         }
-        self.sizes = new_sizes;
         cx.notify();
     }
 
@@ -396,6 +389,8 @@ pub(crate) struct ResizablePanelState {
 
 #[cfg(test)]
 mod tests {
+    mod drag_work;
+
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,

@@ -222,6 +222,14 @@ impl<'a, T: 'static> Context<'a, T> {
         self.app.notify(self.entity_state.entity_id);
     }
 
+    /// Notify observers and schedule a redraw for a visual change that leaves
+    /// key contexts, focus, input handlers and action availability intact.
+    /// While recovering the graphics device, keyboard dispatch can keep using
+    /// the last rendered input tree until the next draw.
+    pub fn notify_paint(&mut self) {
+        self.app.notify_entity(self.entity_state.entity_id, true);
+    }
+
     /// Spawn the future returned by the given function.
     /// The function is provided a weak handle to the entity owned by this context and a context that can be held across await points.
     /// The returned task must be held or detached.

@@ -108,23 +108,21 @@ impl CommandItem {
         self.disabled
     }
 
-    /// Whether this item matches the search query, ignoring case.
+    /// Whether this item matches an already lowercased search query.
     ///
     /// An empty query matches everything.
-    pub(crate) fn matches(&self, query: &str) -> bool {
+    pub(crate) fn matches_lowercase(&self, query: &str) -> bool {
         if query.is_empty() {
             return true;
         }
 
-        let query = query.to_lowercase();
-
         self.label
             .as_ref()
-            .is_some_and(|label| label.to_lowercase().contains(&query))
+            .is_some_and(|label| label.to_lowercase().contains(query))
             || self
                 .keywords
                 .iter()
-                .any(|keyword| keyword.to_lowercase().contains(&query))
+                .any(|keyword| keyword.to_lowercase().contains(query))
     }
 
     pub(crate) fn label_text(&self) -> Option<&SharedString> {
@@ -346,9 +344,9 @@ mod tests {
             .label("Profile")
             .keywords(["account", "user"]);
 
-        assert!(item.matches(""));
-        assert!(item.matches("PRO"));
-        assert!(item.matches("Account"));
-        assert!(!item.matches("billing"));
+        assert!(item.matches_lowercase(""));
+        assert!(item.matches_lowercase("pro"));
+        assert!(item.matches_lowercase("account"));
+        assert!(!item.matches_lowercase("billing"));
     }
 }

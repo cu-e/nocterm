@@ -17,7 +17,7 @@ impl TabGroup {
     /// be rearranged around. Only visible panels count, so a hidden panel does
     /// not keep the last visible one draggable and leave the dock empty.
     pub(super) fn is_last_panel(&self, cx: &App) -> bool {
-        self.constraints.is_alone() && self.visible_panels(cx).count() <= 1
+        self.constraints.is_alone() && self.visible_panels(cx).nth(1).is_none()
     }
 
     pub(super) fn draggable(&self, cx: &App) -> bool {

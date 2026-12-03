@@ -1216,27 +1216,29 @@ impl App {
         invalidator: WindowInvalidator,
         entities: &FxHashSet<EntityId>,
     ) {
-        let mut tracked_entities =
-            std::mem::take(self.tracked_entities.entry(window_handle.id).or_default());
-        for entity in tracked_entities.iter() {
-            self.window_invalidators_by_entity
-                .entry(*entity)
-                .and_modify(|windows| {
-                    windows.remove(&window_handle.id);
-                });
+        let window = window_handle.id;
+        let tracked = self.tracked_entities.entry(window).or_default();
+        let invalidators = &mut self.window_invalidators_by_entity;
+        // The inverse associations for entities still present already point at this window.
+        tracked.retain(|entity| {
+            if entities.contains(entity) {
+                return true;
+            }
+            if let Some(windows) = invalidators.get_mut(entity) {
+                windows.remove(&window);
+            }
+            false
+        });
+        for &entity in entities {
+            if tracked.insert(entity) {
+                invalidators
+                    .entry(entity)
+                    .or_default()
+                    .insert(window, invalidator.clone());
+            }
+            // An entity shared by windows still resolves to the window that rendered last.
+            self.current_window_by_entity.insert(entity, window);
         }
-        for entity in entities.iter() {
-            self.window_invalidators_by_entity
-                .entry(*entity)
-                .or_default()
-                .insert(window_handle.id, invalidator.clone());
-            self.current_window_by_entity
-                .insert(*entity, window_handle.id);
-        }
-        tracked_entities.clear();
-        tracked_entities.extend(entities.iter().copied());
-        self.tracked_entities
-            .insert(window_handle.id, tracked_entities);
     }
 
     pub(crate) fn new_observer(&mut self, key: EntityId, value: Handler) -> Subscription {
@@ -2792,6 +2794,10 @@ impl App {
 
     /// Tell GPUI that an entity has changed and observers of it should be notified.
     pub fn notify(&mut self, entity_id: EntityId) {
+        self.notify_entity(entity_id, false);
+    }
+
+    pub(crate) fn notify_entity(&mut self, entity_id: EntityId, paint_only: bool) {
         let window_invalidators = mem::take(
             self.window_invalidators_by_entity
                 .entry(entity_id)
@@ -2819,7 +2825,7 @@ impl App {
             }
         } else {
             for invalidator in &live_invalidators {
-                invalidator.invalidate_view(entity_id, self);
+                invalidator.invalidate_view(entity_id, paint_only, self);
             }
         }
 
