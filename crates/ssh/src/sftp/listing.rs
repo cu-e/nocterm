@@ -74,7 +74,11 @@ pub(super) async fn read_dir(
     result
 }
 
-async fn collect_directory(sftp: &Sftp, dir: &str, handle: &str) -> Result<Vec<DirEntry>, FsError> {
+async fn collect_directory(
+    sftp: &Sftp,
+    dir: &str,
+    handle: &SftpHandle,
+) -> Result<Vec<DirEntry>, FsError> {
     let requests = || repeat_with(|| sftp.raw.readdir(handle));
     // One page and EOF can share a round trip on a small directory. Only
     // widen the window after both initial replies contained pages. Keep

@@ -92,14 +92,25 @@ impl MessageCopy {
 /// `seconds` since the epoch as local time: the clock time today, the date
 /// as well on other days.
 pub(super) fn sent_at(seconds: u64) -> String {
-    use chrono::{Local, TimeZone as _};
-    let Some(time) = Local.timestamp_opt(seconds as i64, 0).single() else {
+    sent_at_in_zone(
+        seconds,
+        jiff::Timestamp::now(),
+        &jiff::tz::TimeZone::system(),
+    )
+}
+
+fn sent_at_in_zone(seconds: u64, now: jiff::Timestamp, zone: &jiff::tz::TimeZone) -> String {
+    let Some(time) = i64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+    else {
         return String::new();
     };
-    if time.date_naive() == Local::now().date_naive() {
-        time.format("%H:%M").to_string()
+    let time = zone.to_datetime(time);
+    if time.date() == zone.to_datetime(now).date() {
+        time.strftime("%H:%M").to_string()
     } else {
-        time.format("%-d %b %Y, %H:%M").to_string()
+        time.strftime("%-d %b %Y, %H:%M").to_string()
     }
 }
 
@@ -187,7 +198,42 @@ impl MessageRowActions {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_markdown;
+    use super::{escape_markdown, sent_at_in_zone};
+
+    #[test]
+    fn message_dates_follow_the_local_day_and_historical_offset() {
+        let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let now = "2024-03-10T12:00:00Z".parse().unwrap();
+        let before: jiff::Timestamp = "2024-03-10T06:59:00Z".parse().unwrap();
+        let after: jiff::Timestamp = "2024-03-10T07:01:00Z".parse().unwrap();
+        let yesterday: jiff::Timestamp = "2024-03-10T04:59:00Z".parse().unwrap();
+        assert_eq!(
+            sent_at_in_zone(before.as_second() as u64, now, &zone),
+            "01:59"
+        );
+        assert_eq!(
+            sent_at_in_zone(after.as_second() as u64, now, &zone),
+            "03:01"
+        );
+        assert_eq!(
+            sent_at_in_zone(yesterday.as_second() as u64, now, &zone),
+            "9 Mar 2024, 23:59"
+        );
+        assert_eq!(sent_at_in_zone(u64::MAX, now, &zone), "");
+    }
+
+    #[test]
+    fn message_dates_handle_repeated_local_time_after_dst() {
+        let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let now = "2024-11-03T12:00:00Z".parse().unwrap();
+        for stamp in ["2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"] {
+            let stamp: jiff::Timestamp = stamp.parse().unwrap();
+            assert_eq!(
+                sent_at_in_zone(stamp.as_second() as u64, now, &zone),
+                "01:30"
+            );
+        }
+    }
 
     #[test]
     fn escaped_text_keeps_punctuation_and_lines() {

@@ -8,7 +8,7 @@ use nocterm_session::{
 use russh::client::Handle;
 use russh_sftp::{
     client::{RawSftpSession, error::Error as SftpError},
-    protocol::{FileAttributes, FileType, OpenFlags, Packet, StatusCode},
+    protocol::{FileAttributes, FileType, OpenFlags, Packet, SftpHandle, StatusCode},
 };
 use std::{collections::HashMap, sync::Arc};
 use tokio::{
@@ -166,7 +166,7 @@ impl RemoteFs for SshFs {
 }
 struct Download {
     source: String,
-    handle: Option<String>,
+    handle: Option<SftpHandle>,
     offset: u64,
     eof: bool,
 }
@@ -175,7 +175,7 @@ type Downloads = Arc<Mutex<HashMap<Uuid, Arc<Mutex<Download>>>>>;
 struct Upload {
     temporary: String,
     destination: String,
-    handle: Option<String>,
+    handle: Option<SftpHandle>,
     offset: u64,
     mode: UploadMode,
     failed: bool,
