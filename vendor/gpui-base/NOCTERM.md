@@ -1,5 +1,8 @@
 # Nocterm's GPUI Base zoom patch
 
+Multiline inputs refresh their pointer and rectangular-selection affordances
+when Alt changes. Other modifier transitions leave the rendered input current.
+
 The input engine exposes its existing synchronous document revision through a
 read-only getter. Programmatic value replacement advances it even when Change
 events are suppressed. The existing counter wraps at u64::MAX; consumers that
@@ -31,6 +34,32 @@ Regressions in `dock_area/zoom/tests.rs` cover request bursts, cross-group inten
 explicit overrides, removed/replaced groups and callback behavior. Nocterm's
 workspace tests also retain the real native header double-click regression.
 Remove this patch when upstream offers equivalent safe request reconciliation.
+
+Text selection line boxes test vertical clipping before looking up glyph positions
+and allocate space only for the boxes returned to the viewport. Source selection,
+copying and hit testing still use their existing text layouts.
+
+Fit-content paragraphs rendered as a single text element carry their trailing
+space on the same layout node. The text bounds used for selection exclude the
+paragraph gap.
+
+Large non-scrollable documents with text-only paragraphs, including inline
+code spans, group their layout leaves into anonymous blocks of 32. This
+bounds the temporary child arrays used by each Taffy block pass. The grouped root uses the content wrapper's
+width when it is resolved. Paragraph indices, trailing spacing and paint
+order still come from the original document. Short documents, virtualized
+documents and documents with embedded inline elements use their original
+layout path.
+
+Inline text leaves wholly clipped private hitboxes out of the frame's hit
+test. Partially visible text keeps its hitbox, and only spans with links
+register link-specific handlers. Clipped text remains part of the layout
+and selection geometry.
+
+Inline flow wrapping and shaping use the sorted highlights intersecting
+each line or fragment. Font-size segmentation is clipped in document byte
+coordinates before constructing positioned text, keeping explicit line
+breaks, style boundaries and source positions.
 
 The published crate's `src/text/text_view.rs` unit test refers to the omitted
 repository root README. `tests/upstream/README.md` preserves that exact file from
@@ -77,3 +106,50 @@ geometry, so ScrollableMask does not map wheel deltas through stale absolute
 content-height estimates. Horizontal routing and axis locks keep their existing
 behavior. Remove this patch when upstream provides equivalent relative wheel
 routing for variable-height lists.
+
+The text input paints single-row rectangular selections with GPUI's solid quad
+primitive. Rectangles smaller than a device pixel keep their original path
+coverage. Multi-row selection shapes retain the original outline, and token
+gaps, masking, clipping and active-window styling use the same selection
+ranges. Common text selection can therefore avoid creating the GPU renderer's
+full-window path attachments.
+
+Scrollbars keep their visibility curves. Passive exits normally follow the
+display callback. Two consecutive samples faster than 15 ms switch the
+current exit to paced timer wakeups. At most one fade wake per scrollbar
+is pending, with a shorter final interval when needed to reach the initial
+deadline. Hover, wheel, track clicks and dragging keep their input path.
+The scrollbar keeps interaction state and geometry together and separates
+theme resolution, motion and GPUI painting.
+
+Dock last-panel guards stop checking visibility as soon as they encounter
+a second visible panel. Hidden panels only affect how far the guard scans.
+
+When a tab group's membership changes, retained view entities keep their
+observers. Each new view receives one observer, and departures detach as part
+of reconciliation. The subscription table is sized to the current group.
+
+Tab-group reconciliation retains the panel observers when the ordered view
+identities match. The group and its render snapshots share that immutable
+list for as long as it describes their panels. Active-state delivery prunes
+departed panel IDs after membership changes and move handoffs.
+
+Selecting a tab clamps the new index in its group while preserving the
+existing edit result. Structural changes still normalize the tree. Panel
+lookup stops at the last matching group in layout order, and existence
+checks reuse that lookup without collecting panel IDs.
+
+Split resizing updates the existing size vector in place. The same
+redistribution, size limits and notifications apply to pointer drags
+and programmatic resizing. A zero-distance drag still synchronizes
+the measured panel sizes.
+
+Committing split slot sizes updates the target split using the existing
+child-count check. The canonical tree shape is preserved by size-only edits.
+
+Button semantic refinements are stored only when supplied, rather than
+embedding two empty large style values in each transient button. The first
+builder moves its refinement into the owned slot; repeated builders merge
+into that slot. The same selected-then-disabled precedence still applies
+and unconfigured states add no heap allocation. Remove this patch when
+upstream avoids embedding unused button state refinements.

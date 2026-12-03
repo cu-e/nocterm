@@ -1,6 +1,8 @@
 mod app_menu;
+mod atlas;
 mod keyboard;
 mod keystroke;
+pub use atlas::PlatformAtlas;
 
 #[cfg(all(target_os = "linux", feature = "wayland"))]
 #[expect(missing_docs)]
@@ -1419,22 +1421,6 @@ impl From<RenderSvgParams> for AtlasKey {
 impl From<RenderImageParams> for AtlasKey {
     fn from(params: RenderImageParams) -> Self {
         Self::Image(params)
-    }
-}
-
-#[expect(missing_docs)]
-pub trait PlatformAtlas {
-    /// The builder runs with the atlas locked and must not re-enter the same atlas.
-    fn get_or_insert_with<'a>(
-        &self,
-        key: AtlasKey,
-        build: &mut dyn FnMut() -> Result<Option<(Size<DevicePixels>, Cow<'a, [u8]>)>>,
-    ) -> Result<Option<AtlasTile>>;
-    fn remove(&self, key: &AtlasKey);
-
-    #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
-    fn contains(&self, _key: &AtlasKey) -> bool {
-        false
     }
 }
 

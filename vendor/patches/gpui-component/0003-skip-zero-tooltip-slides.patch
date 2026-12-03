@@ -1,0 +1,23 @@
+diff --git a/NOCTERM.md b/NOCTERM.md
+index 9a736688509b6f51a23ba10df841ab4ea2faf215..773fe1623b67164da49a24ff557a61ae1d5fb4ee 100644
+GIT binary patch
+delta 192
+zcmYk0I}XA?3<V3iT!8j<bZL;_3LJw~)?}?L-pF>sr{NYHff6CnaxQ8VXsAb;nb+#Q
+ze%xmlFC{zowb~Zeac}TMu*{L*8pPPS2o8zlOM0b|%U}o+(G032Ub%AHk{T=prJo_}
+z38^Tbi+IRrNSw6Bri`SBl*4IKEU^ob4Cb6O2BT`qPg5QH!azqhXKDXl?0K7A=O6iP
+BNj(4n
+
+delta 12
+TcmexnzQ=6CI_Aw8EPdhtC*cJ}
+
+diff --git a/src/tooltip.rs b/src/tooltip.rs
+index d299f78bf582edd0651ff2d77535131e3dc81e9f..1f85885a02500d0b641604916ac52d2d27139954 100644
+GIT binary patch
+delta 52
+zcmX>RdLwj0ve@MPV)oLRX$p$PiMgrqMfv3lH8lz;6$-Yt3I!D!26~eVR7EB?iP>)c
+ICw59001e9%CjbBd
+
+delta 37
+tcmcZ+dLnc~vKUWhnu20+Vs2`DQGWU4Mpfa-7sYHRCyUu{<`X|93;-CO4e$T}
+
+# End of generated Nocterm binary patch.

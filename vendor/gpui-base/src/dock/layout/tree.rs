@@ -1,3 +1,5 @@
+// Nocterm: short-circuit panel lookup in reverse layout order.
+
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use smallvec::SmallVec;
@@ -38,10 +40,10 @@ fn next_node_id() -> NodeId {
 /// no entity handle lives in here, so a tree can be built, edited, compared
 /// and serialized with no `App` in sight.
 ///
-/// Every edit method normalizes before returning and reports what it did as
-/// an [`EditResult`](super::EditResult), so there is no window in which a
-/// caller can observe a tree with an empty container, a one-child split, or an
-/// out-of-range active index.
+/// Every edit preserves normalization and reports what it did as an
+/// [`EditResult`](super::EditResult), so a caller cannot observe an empty
+/// nested container, a nested one-child split, or an out-of-range active
+/// index.
 #[derive(Clone, PartialEq, Debug)]
 pub struct PaneTree {
     root: PaneNode,
@@ -99,19 +101,18 @@ impl PaneTree {
         self.path_of_node(id).map(|path| self.node_at(&path))
     }
 
-    /// The tab node holding `panel`.
+    /// The last tab node in layout order holding `panel`.
     pub fn find_panel_node(&self, panel: PanelId) -> Option<NodeId> {
-        let mut found = None;
-        self.root.walk(&mut |node| {
-            let holds = match node.kind() {
-                PaneRef::Tabs { panels, .. } => panels.contains(&panel),
-                PaneRef::Split { .. } => false,
-            };
-            if holds {
-                found = Some(node.id());
+        fn find(node: &PaneNode, panel: PanelId) -> Option<NodeId> {
+            match node.kind_ref() {
+                NodeKind::Tabs { panels, .. } => panels.contains(&panel).then_some(node.id()),
+                NodeKind::Split { children, .. } => {
+                    children.iter().rev().find_map(|child| find(child, panel))
+                }
             }
-        });
-        found
+        }
+
+        find(&self.root, panel)
     }
 
     pub(crate) fn path_of_node(&self, id: NodeId) -> Option<NodePath> {
@@ -299,5 +300,19 @@ mod tests {
         assert_ne!(tabs, tree.root().id());
         assert!(tree.find_node(tabs).is_some());
         assert_eq!(tree.find_panel_node(panel_id(1)), Some(tabs));
+    }
+
+    #[test]
+    fn panel_lookup_prefers_the_last_group_holding_that_panel() {
+        let mut tree = PaneTree::new(RootKind::Split);
+        let repeated = panel_id(1);
+        let first = tree.push_tabs_for_test(tree.root().id(), vec![repeated]);
+        let second = tree.push_tabs_for_test(tree.root().id(), vec![repeated]);
+        tree.normalize();
+
+        assert_eq!(tree.find_panel_node(repeated), Some(second));
+        assert_eq!(tree.find_panel_node(panel_id(2)), None);
+        tree.remove_panel(repeated);
+        assert_eq!(tree.find_panel_node(repeated), Some(first));
     }
 }

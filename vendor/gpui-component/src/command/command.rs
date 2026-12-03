@@ -1,8 +1,9 @@
+// Nocterm modifications, licensed under the upstream Apache-2.0 license.
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, DefiniteLength, Entity, IntoElement, RenderOnce, SharedString,
-    StyleRefinement, Styled, Window, rems,
+    AnyElement, App, AppContext as _, DefiniteLength, Entity, IntoElement, RenderOnce,
+    SharedString, StyleRefinement, Styled, Window, rems,
 };
 
 use crate::IndexPath;
@@ -81,6 +82,16 @@ impl Command {
             on_cancel: None,
             options: CommandOptions::default(),
         }
+    }
+
+    /// Create a palette of ungrouped items with lazy measurement of offscreen rows.
+    ///
+    /// When item padding alone fills the height cap, rows are measured as they
+    /// approach the viewport. Short lists are measured exactly. Custom item
+    /// content may vary in height. Do not add groups or separators to this palette.
+    pub fn new_with_lazy_row_measurement(window: &mut Window, cx: &mut App) -> Self {
+        let state = cx.new(|cx| CommandState::new_for_plain_choices(window, cx));
+        Self::new(&state)
     }
 
     /// Add an ungrouped command item.
@@ -229,16 +240,12 @@ impl Command {
         }));
         self
     }
-}
 
-impl Styled for Command {
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.options.style
-    }
-}
-
-impl RenderOnce for Command {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    /// Installs this model and returns the renderable state.
+    ///
+    /// Hosts with fixed entries can install the model before mounting the state.
+    /// Render a `Command` when the host rebuilds its entries or options on change.
+    pub fn install(self, cx: &mut App) -> Entity<CommandState> {
         let options = self.options;
         let model = CommandModel {
             entries: self.entries,
@@ -255,5 +262,17 @@ impl RenderOnce for Command {
         });
 
         self.state
+    }
+}
+
+impl Styled for Command {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.options.style
+    }
+}
+
+impl RenderOnce for Command {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        self.install(cx)
     }
 }

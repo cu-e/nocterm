@@ -5,6 +5,9 @@
 //! [`crate::Window::debug_a11y_tree_json`]). In `cfg(debug_assertions)` builds,
 //! we capture extra info.
 
+// Modified by Nocterm: format accessibility timestamps using Jiff.
+// Nocterm: reuse unchanged nodes in the diagnostic snapshot.
+
 use accesskit::{Action, NodeId, TreeUpdate};
 use collections::FxHashMap;
 
@@ -18,7 +21,8 @@ pub(crate) struct FrameDebugInfo {
 }
 
 struct CapturedFrame {
-    rendered_at: String,
+    rendered_at: jiff::Timestamp,
+    rendered_offset: jiff::tz::Offset,
     frame_number: u64,
     window_title: Option<SharedString>,
     node_count: usize,
@@ -76,12 +80,28 @@ impl A11yDebug {
         window_title: Option<&SharedString>,
         frame: FrameDebugInfo,
     ) {
-        self.last_tree_update = Some(update.clone());
+        match &mut self.last_tree_update {
+            Some(last) if last.nodes.len() == update.nodes.len() => {
+                for (retained, current) in last.nodes.iter_mut().zip(&update.nodes) {
+                    if retained != current {
+                        retained.clone_from(current);
+                    }
+                }
+                if last.tree != update.tree {
+                    last.tree.clone_from(&update.tree);
+                }
+                last.tree_id = update.tree_id;
+                last.focus = update.focus;
+            }
+            _ => self.last_tree_update = Some(update.clone()),
+        }
         self.last_gpui_focus = gpui_focus;
         self.last_active_descendant = active_descendant;
         self.frame_number += 1;
+        let rendered_at = jiff::Timestamp::now();
         self.last_frame = Some(CapturedFrame {
-            rendered_at: chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false),
+            rendered_at,
+            rendered_offset: jiff::tz::TimeZone::system().to_offset(rendered_at),
             frame_number: self.frame_number,
             window_title: window_title.cloned(),
             node_count: update.nodes.len(),
@@ -133,7 +153,7 @@ impl A11yDebug {
 
         let frame = self.last_frame.as_ref().map(|frame| {
             serde_json::json!({
-                "rendered_at": frame.rendered_at,
+                "rendered_at": format!("{:.3}", frame.rendered_at.display_with_offset(frame.rendered_offset)),
                 "frame_number": frame.frame_number,
                 "window_title": frame.window_title.as_ref().map(|title| title.to_string()),
                 "node_count": frame.node_count,
@@ -327,4 +347,146 @@ fn ephemeral_id(mut index: usize) -> String {
     }
     bytes.reverse();
     String::from_utf8(bytes).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use accesskit::{Node, NodeId, Role, Tree, TreeId, TreeUpdate};
+
+    use super::{A11yDebug, FrameDebugInfo};
+
+    fn button_tree(node_count: u64) -> TreeUpdate {
+        let root = NodeId(0);
+        let mut nodes: Vec<_> = (1..node_count)
+            .map(|id| {
+                let mut node = Node::new(Role::Button);
+                node.set_label(format!("Item {id}"));
+                (NodeId(id), node)
+            })
+            .collect();
+        let mut window = Node::new(Role::Window);
+        window.set_children(nodes.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+        nodes.push((root, window));
+        TreeUpdate {
+            nodes,
+            tree: Some(Tree::new(root)),
+            tree_id: TreeId::ROOT,
+            focus: root,
+        }
+    }
+
+    fn dump(debug: &A11yDebug) -> serde_json::Value {
+        serde_json::from_str(&debug.to_json().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn diagnostic_dump_tracks_current_frame_and_tree() {
+        let mut debug = A11yDebug::default();
+        assert!(debug.to_json().is_none());
+
+        let mut tree = button_tree(3);
+        debug.capture(
+            &tree,
+            Some(NodeId(1)),
+            None,
+            None,
+            FrameDebugInfo::default(),
+        );
+        let first = dump(&debug);
+
+        debug.capture(
+            &tree,
+            Some(NodeId(2)),
+            Some(NodeId(1)),
+            None,
+            FrameDebugInfo {
+                tab_stop_count: 7,
+                scale_factor: 1.5,
+                ..FrameDebugInfo::default()
+            },
+        );
+        let second = dump(&debug);
+        assert_eq!(first["nodes"], second["nodes"]);
+        assert_eq!(second["frame"]["frame_number"], 2);
+        assert_eq!(second["frame"]["tab_stop_count"], 7);
+        assert_eq!(second["frame"]["scale_factor"], 1.5);
+        assert_eq!(second["gpui_focus"], "b");
+        assert_eq!(second["active_descendant_focus"], "a");
+        second["frame"]["rendered_at"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap();
+
+        tree.nodes[1].1.set_label("Changed");
+        tree.nodes.swap(0, 1);
+        debug.capture(
+            &tree,
+            Some(NodeId(2)),
+            None,
+            None,
+            FrameDebugInfo::default(),
+        );
+        let changed = dump(&debug);
+        assert_eq!(changed["nodes"]["a"]["aria"]["label"], "Changed");
+        assert_eq!(changed["nodes"]["b"]["aria"]["label"], "Item 1");
+        assert_eq!(
+            changed["nodes"]["c"]["children"],
+            serde_json::json!(["b", "a"])
+        );
+        assert_eq!(changed["gpui_focus"], "a");
+        assert!(changed["active_descendant_focus"].is_null());
+
+        let smaller = button_tree(2);
+        debug.capture(&smaller, None, None, None, FrameDebugInfo::default());
+        let removed = dump(&debug);
+        assert!(removed["nodes"].get("c").is_none());
+        assert_eq!(removed["root"], "b");
+        assert_eq!(removed["frame"]["node_count"], 2);
+        assert_eq!(removed["frame"]["frame_number"], 4);
+    }
+
+    #[test]
+    #[ignore = "manual release timing for accessibility diagnostic capture"]
+    fn measure_a11y_diagnostic_capture() {
+        use std::{hint::black_box, time::Instant};
+
+        for node_count in [24, 256, 1024] {
+            let tree = button_tree(node_count);
+            let mut changed = tree.clone();
+            changed.nodes[node_count as usize - 2]
+                .1
+                .set_label("Changed");
+            let mut rewritten = tree.clone();
+            for (_, node) in &mut rewritten.nodes[..node_count as usize - 1] {
+                node.set_label("Changed throughout");
+            }
+            let larger = button_tree(node_count + 1);
+            for (scenario, next) in [
+                ("unchanged", &tree),
+                ("single change", &changed),
+                ("all labels changed", &rewritten),
+                ("size change", &larger),
+            ] {
+                let mut debug = A11yDebug::default();
+                debug.capture(&tree, None, None, None, FrameDebugInfo::default());
+                let iterations = 240_000 / node_count;
+                let start = Instant::now();
+                for index in 0..iterations {
+                    let update = if index % 2 == 0 { next } else { &tree };
+                    debug.capture(
+                        black_box(update),
+                        None,
+                        None,
+                        None,
+                        FrameDebugInfo::default(),
+                    );
+                }
+                let ns = start.elapsed().as_nanos() / u128::from(iterations);
+                eprintln!("{node_count} nodes, {scenario}: {ns} ns/capture");
+                let last = dump(black_box(&debug));
+                assert_eq!(last["frame"]["frame_number"], iterations + 1);
+            }
+        }
+    }
 }

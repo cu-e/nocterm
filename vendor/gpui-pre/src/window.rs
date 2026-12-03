@@ -1,5 +1,5 @@
-// Modified for Nocterm: avoid redundant input presentations on Windows software
-// renderers. Patch provenance and scope are documented in ../NOCTERM_PATCH.md.
+// Modified for Nocterm: reduce redundant input presentations and reuse frame
+// glyph rasterization. Patch provenance and scope are in ../NOCTERM_PATCH.md.
 #[cfg(feature = "profiler")]
 use crate::DebugFrameOverlayMode;
 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -66,14 +66,18 @@ use std::{
 use uuid::Uuid;
 
 pub(crate) mod a11y;
+mod element_state_key;
 mod input_presentation;
 mod prompts;
+mod raster_tiles;
 
 pub use a11y::A11ySubtreeBuilder;
 
 use self::a11y::A11y;
 #[cfg(not(target_family = "wasm"))]
 use self::a11y::ROOT_NODE_ID;
+use self::element_state_key::ElementStateKey;
+use self::input_presentation::InputRateTracker;
 use crate::util::{
     atomic_incr_if_not_zero, ceil_to_device_pixel, floor_to_device_pixel, round_half_toward_zero,
     round_half_toward_zero_f64, round_stroke_to_device_pixel, round_to_device_pixel,
@@ -125,6 +129,7 @@ struct WindowInvalidatorInner {
     #[cfg(feature = "profiler")]
     pub window_id: WindowId,
     pub dirty: bool,
+    input_dirty: bool,
     pub draw_phase: DrawPhase,
     pub dirty_views: FxHashSet<EntityId>,
     pub update_count: usize,
@@ -157,6 +162,7 @@ impl WindowInvalidator {
                 #[cfg(feature = "profiler")]
                 window_id,
                 dirty: true,
+                input_dirty: true,
                 draw_phase: DrawPhase::None,
                 dirty_views: FxHashSet::default(),
                 update_count: 0,
@@ -167,7 +173,7 @@ impl WindowInvalidator {
         }
     }
 
-    pub fn invalidate_view(&self, entity: EntityId, cx: &mut App) -> bool {
+    pub fn invalidate_view(&self, entity: EntityId, paint_only: bool, cx: &mut App) -> bool {
         let mut inner = self.inner.borrow_mut();
         inner.update_count += 1;
         inner.dirty_views.insert(entity);
@@ -176,6 +182,7 @@ impl WindowInvalidator {
             let dirty_at = Self::record_frame_dirty(&mut inner);
             let became_dirty = !inner.dirty;
             inner.dirty = true;
+            inner.input_dirty |= !paint_only;
             let waker = became_dirty.then(|| inner.platform_waker.clone()).flatten();
             #[cfg(feature = "profiler")]
             let window_id = inner.window_id;
@@ -202,6 +209,7 @@ impl WindowInvalidator {
         let mut inner = self.inner.borrow_mut();
         let became_dirty = dirty && !inner.dirty;
         inner.dirty = dirty;
+        inner.input_dirty = dirty;
         if dirty {
             inner.update_count += 1;
         }
@@ -981,8 +989,8 @@ pub(crate) struct DeferredDraw {
 pub(crate) struct Frame {
     pub(crate) focus: Option<FocusId>,
     pub(crate) window_active: bool,
-    pub(crate) element_states: FxHashMap<(GlobalElementId, TypeId), ElementStateBox>,
-    accessed_element_states: Vec<(GlobalElementId, TypeId)>,
+    element_states: FxHashMap<ElementStateKey, ElementStateBox>,
+    accessed_element_states: Vec<ElementStateKey>,
     pub(crate) mouse_listeners: Vec<Option<AnyMouseListener>>,
     pub(crate) dispatch_tree: DispatchTree,
     pub(crate) scene: Scene,
@@ -1125,7 +1133,7 @@ impl Frame {
             accessed_element_states: Vec::new(),
             mouse_listeners: Vec::new(),
             dispatch_tree,
-            scene: Scene::default(),
+            scene: Scene::for_window(),
             hitboxes: Vec::new(),
             window_control_hitboxes: Vec::new(),
             deferred_draws: Vec::new(),
@@ -1251,6 +1259,8 @@ pub struct Window {
     is_minimizable: bool,
     sprite_atlas: Arc<dyn PlatformAtlas>,
     text_system: Arc<WindowTextSystem>,
+    // Nocterm: repeated glyphs reuse the tile resolved during this draw.
+    raster_tiles: raster_tiles::RasterTiles,
     text_rendering_mode: Rc<Cell<TextRenderingMode>>,
     rem_size: Pixels,
     /// The stack of override values for the window's rem size.
@@ -1341,51 +1351,6 @@ pub struct Window {
 struct ModifierState {
     modifiers: Modifiers,
     saw_other_input: bool,
-}
-
-/// Tracks input event timestamps to determine if input is arriving at a high rate.
-/// Used for selective VRR (Variable Refresh Rate) optimization.
-#[derive(Clone, Debug)]
-pub(crate) struct InputRateTracker {
-    timestamps: Vec<Instant>,
-    window: Duration,
-    inputs_per_second: u32,
-    sustain_until: Instant,
-    sustain_duration: Duration,
-}
-
-impl Default for InputRateTracker {
-    fn default() -> Self {
-        Self {
-            timestamps: Vec::new(),
-            window: Duration::from_millis(100),
-            inputs_per_second: 60,
-            sustain_until: Instant::now(),
-            sustain_duration: Duration::from_secs(1),
-        }
-    }
-}
-
-impl InputRateTracker {
-    pub fn record_input(&mut self) {
-        let now = Instant::now();
-        self.timestamps.push(now);
-        self.prune_old_timestamps(now);
-
-        let min_events = self.inputs_per_second as u128 * self.window.as_millis() / 1000;
-        if self.timestamps.len() as u128 >= min_events {
-            self.sustain_until = now + self.sustain_duration;
-        }
-    }
-
-    pub fn is_high_rate(&self) -> bool {
-        Instant::now() < self.sustain_until
-    }
-
-    fn prune_old_timestamps(&mut self, now: Instant) {
-        self.timestamps
-            .retain(|&t| now.duration_since(t) <= self.window);
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1908,11 +1873,7 @@ impl Window {
                         .log_err();
                 }
 
-                // Keep presenting if input was recently arriving at a high rate (>= 60fps).
-                // Once high-rate input is detected, we sustain presentation for 1 second
-                // to prevent display underclocking during active input.
-                // On Windows software rendering, presenting an unchanged scene
-                // redraws it on the CPU without a display-underclocking benefit.
+                // Sustain presentation during fast input on hardware renderers.
                 let needs_present = input_presentation_policy.needs_present(
                     request_frame_options.require_presentation,
                     needs_present.get(),
@@ -1923,9 +1884,13 @@ impl Window {
                     measure("frame duration", || {
                         handle
                             .update(&mut cx, |_, window, cx| {
+                                #[cfg(target_os = "linux")]
+                                if force_render && window.sprite_atlas.device_lost() {
+                                    window.present();
+                                    return;
+                                }
                                 if force_render {
-                                    // Bypass cached view reuse so we don't replay stale
-                                    // atlas tile references after a GPU device recovery.
+                                    // Rebuild atlas references after recovery.
                                     window.refresh();
                                 }
                                 let arena_clear_needed = window.draw(cx);
@@ -2152,6 +2117,7 @@ impl Window {
             is_minimizable,
             sprite_atlas,
             text_system,
+            raster_tiles: raster_tiles::RasterTiles::default(),
             text_rendering_mode: cx.text_rendering_mode.clone(),
             rem_size: px(16.),
             rem_size_override_stack: SmallVec::new(),
@@ -3713,7 +3679,7 @@ impl Window {
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         self.paint_inspector_hitbox(cx);
-
+        self.next_frame.tab_stops.finish();
         // a11y may have been activated/deactivated halfway through the frame
         let a11y_active_start_of_frame = self.a11y.is_active();
         self.a11y.sync_active_flag();
@@ -3950,11 +3916,9 @@ impl Window {
                 .iter_mut()
                 .map(|request| request.take()),
         );
-        self.next_frame.accessed_element_states.extend(
-            self.rendered_frame.accessed_element_states[range.start.accessed_element_states_index
-                ..range.end.accessed_element_states_index]
-                .iter()
-                .map(|(id, type_id)| (id.clone(), *type_id)),
+        self.next_frame.accessed_element_states.extend_from_slice(
+            &self.rendered_frame.accessed_element_states[range.start.accessed_element_states_index
+                ..range.end.accessed_element_states_index],
         );
         self.text_system
             .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);
@@ -4030,11 +3994,9 @@ impl Window {
                 .iter_mut()
                 .map(|listener| listener.take()),
         );
-        self.next_frame.accessed_element_states.extend(
-            self.rendered_frame.accessed_element_states[range.start.accessed_element_states_index
-                ..range.end.accessed_element_states_index]
-                .iter()
-                .map(|(id, type_id)| (id.clone(), *type_id)),
+        self.next_frame.accessed_element_states.extend_from_slice(
+            &self.rendered_frame.accessed_element_states[range.start.accessed_element_states_index
+                ..range.end.accessed_element_states_index],
         );
         self.next_frame.tab_stops.replay(
             &self.rendered_frame.tab_stops.insertion_history
@@ -4287,8 +4249,8 @@ impl Window {
         init: impl FnOnce(&mut Self, &mut Context<S>) -> S,
     ) -> Entity<S> {
         let current_view = self.current_view();
-        self.with_global_id(key.into(), |global_id, window| {
-            window.with_element_state(global_id, |state: Option<Entity<S>>, window| {
+        self.with_id(key, |window| {
+            window.with_keyed_element_state(None, |state: Option<Entity<S>>, window| {
                 if let Some(state) = state {
                     (state.clone(), state)
                 } else {
@@ -4326,7 +4288,7 @@ impl Window {
         global_id: &GlobalElementId,
         update: impl FnOnce(&mut S),
     ) {
-        let key = (global_id.clone(), TypeId::of::<S>());
+        let key = ElementStateKey(global_id.clone(), TypeId::of::<S>());
         let state = match self.next_frame.element_states.get_mut(&key) {
             Some(state) => Some(state),
             None => self.rendered_frame.element_states.get_mut(&key),
@@ -4352,6 +4314,15 @@ impl Window {
     where
         S: 'static,
     {
+        self.with_keyed_element_state(Some(global_id), f)
+    }
+
+    #[inline(always)]
+    fn with_keyed_element_state<S: 'static, R>(
+        &mut self,
+        global_id: Option<&GlobalElementId>,
+        f: impl FnOnce(Option<S>, &mut Self) -> (R, S),
+    ) -> R {
         self.invalidator.debug_assert_paint_or_prepaint();
 
         let (key, state) = self.take_element_state(global_id, TypeId::of::<S>());
@@ -4822,17 +4793,14 @@ impl Window {
             dilation,
         };
 
-        let raster_bounds = self.text_system().raster_bounds(&params)?;
-        if !raster_bounds.is_zero() {
-            let tile = self
-                .sprite_atlas
-                .get_or_insert_with(params.clone().into(), &mut || {
-                    let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
-                    Ok(Some((size, Cow::Owned(bytes))))
-                })?
-                .expect("Callback above only errors or returns Some");
+        if let Some(raster_tiles::RasterTile { offset, tile }) = self.raster_tiles.resolve(
+            self.draw_generation,
+            params,
+            &self.text_system,
+            self.sprite_atlas.as_ref(),
+        )? {
             let bounds = Bounds {
-                origin: integer_origin + raster_bounds.origin.map(Into::into),
+                origin: integer_origin + offset.map(Into::into),
                 size: tile.bounds.size.map(Into::into),
             };
             let content_mask = self.snapped_content_mask();
@@ -4912,18 +4880,14 @@ impl Window {
             dilation: 0,
         };
 
-        let raster_bounds = self.text_system().raster_bounds(&params)?;
-        if !raster_bounds.is_zero() {
-            let tile = self
-                .sprite_atlas
-                .get_or_insert_with(params.clone().into(), &mut || {
-                    let (size, bytes) = self.text_system().rasterize_glyph(&params)?;
-                    Ok(Some((size, Cow::Owned(bytes))))
-                })?
-                .expect("Callback above only errors or returns Some");
-
+        if let Some(raster_tiles::RasterTile { offset, tile }) = self.raster_tiles.resolve(
+            self.draw_generation,
+            params,
+            &self.text_system,
+            self.sprite_atlas.as_ref(),
+        )? {
             let bounds = Bounds {
-                origin: integer_origin + raster_bounds.origin.map(Into::into),
+                origin: integer_origin + offset.map(Into::into),
                 size: tile.bounds.size.map(Into::into),
             };
             let content_mask = self.snapped_content_mask();
@@ -5711,7 +5675,7 @@ impl Window {
 
         let caused_invalidation = self.invalidator.update_count() > update_count_before;
         if caused_invalidation {
-            self.input_rate_tracker.borrow_mut().record_input();
+            self.input_rate_tracker.borrow_mut().record_input(&event);
         }
         #[cfg(feature = "profiler")]
         self.window_profiler.end_input(caused_invalidation);
@@ -5948,7 +5912,14 @@ impl Window {
     }
 
     fn dispatch_key_event(&mut self, event: &dyn Any, cx: &mut App) {
-        if self.invalidator.is_dirty() {
+        let needs_draw = {
+            let invalidation = self.invalidator.inner.borrow();
+            invalidation.dirty
+                && (invalidation.input_dirty
+                    || !cfg!(target_os = "linux")
+                    || !self.sprite_atlas.device_lost())
+        };
+        if needs_draw {
             self.draw(cx).clear(cx);
         }
 
@@ -7249,23 +7220,34 @@ impl Window {
     #[inline(never)]
     fn take_element_state(
         &mut self,
-        global_id: &GlobalElementId,
+        global_id: Option<&GlobalElementId>,
         state_type: TypeId,
-    ) -> ((GlobalElementId, TypeId), Option<ElementStateBox>) {
-        let key = (global_id.clone(), state_type);
+    ) -> (ElementStateKey, Option<ElementStateBox>) {
+        let (key, state) = match global_id {
+            Some(global_id) => {
+                let key = ElementStateKey(global_id.clone(), state_type);
+                let state = self
+                    .next_frame
+                    .element_states
+                    .remove(&key)
+                    .or_else(|| self.rendered_frame.element_states.remove(&key));
+                (key, state)
+            }
+            None => ElementStateKey::take_from(
+                &self.element_id_stack,
+                state_type,
+                &mut self.next_frame.element_states,
+                &mut self.rendered_frame.element_states,
+            ),
+        };
         self.next_frame.accessed_element_states.push(key.clone());
-        let state = self
-            .next_frame
-            .element_states
-            .remove(&key)
-            .or_else(|| self.rendered_frame.element_states.remove(&key));
         (key, state)
     }
 
     #[inline(never)]
     fn insert_element_state(
         &mut self,
-        key: (GlobalElementId, TypeId),
+        key: ElementStateKey,
         state: ElementStateBox,
     ) -> Option<ElementStateBox> {
         self.next_frame.element_states.insert(key, state)
@@ -7804,6 +7786,9 @@ fn with_element_arena_erased(callback: &mut dyn FnMut(&mut Arena)) -> Result<(),
         ELEMENT_ARENA.try_with(|arena| callback(&mut arena.borrow_mut()))
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+mod paint_invalidation_tests;
 
 #[cfg(test)]
 mod tests {
@@ -9518,7 +9503,7 @@ mod inspector_tests {
             )
         });
         let window = cx.add_window({
-            let (leading, sibling, nested) = (leading.clone(), sibling.clone(), nested.clone());
+            let (leading, sibling, nested) = (leading.clone(), sibling.clone(), nested);
             move |_, cx| Top {
                 leading,
                 middle: cx.new(|_| Middle { nested, sibling }),

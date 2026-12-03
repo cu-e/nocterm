@@ -6,6 +6,8 @@ mod atlas;
 mod fallback;
 mod primitives;
 mod reuse;
+#[cfg(feature = "test-support")]
+mod window_scene;
 use gpui::{ContentMask, Hsla, PlatformAtlas, Quad, SceneSnapshot, bounds, hsla, point, size};
 
 #[test]
@@ -38,6 +40,32 @@ fn retention_policy_requires_exact_opt_in_and_surface_capability() {
 
 fn viewport(w: i32, h: i32) -> Size<DevicePixels> {
     size(DevicePixels(w), DevicePixels(h))
+}
+
+fn copy_destination(
+    renderer: &WgpuHeadlessRenderer,
+    dimensions: Size<DevicePixels>,
+) -> wgpu::Texture {
+    renderer
+        .core
+        .resources
+        .device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("retained_present_destination"),
+            size: wgpu::Extent3d {
+                width: dimensions.width.0 as u32,
+                height: dimensions.height.0 as u32,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: renderer.core.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
 }
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Bounds<ScaledPixels> {
     bounds(
@@ -187,26 +215,7 @@ fn unchanged_frame_copies_the_whole_retained_image_to_poisoned_destination() -> 
     let oracle = full(&mut renderer, &scene, dimensions, false, wgpu::Color::BLACK)?;
     renderer.ensure_render_target(dimensions)?;
     // A separate destination has COPY_DST: previous contents are deliberately unrelated.
-    let texture = renderer
-        .core
-        .resources
-        .device
-        .create_texture(&wgpu::TextureDescriptor {
-            label: Some("poisoned_present_destination"),
-            size: wgpu::Extent3d {
-                width: 256,
-                height: 192,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: renderer.core.target_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::COPY_DST
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
+    let texture = copy_destination(&renderer, dimensions);
     for _ in 0..3 {
         let view = texture.create_view(&Default::default());
         let mut encoder = renderer
@@ -249,6 +258,86 @@ fn unchanged_frame_copies_the_whole_retained_image_to_poisoned_destination() -> 
         Some(SceneDamage::Unchanged)
     );
     renderer.check_gpu_errors()?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "manual GPU benchmark for unchanged presentations"]
+fn measure_unchanged_surface_presentations() -> Result<()> {
+    let _gpu = gpu_test();
+    let mut renderer = WgpuHeadlessRenderer::new()?;
+    let dimensions = viewport(2560, 1440);
+    let visible = rect(0., 0., 2560., 1440.);
+    let mut scene = Scene::default();
+    for row in 0..60 {
+        for column in 0..100 {
+            let color = hsla((column % 11) as f32 / 11., 0.65, 0.45, 0.8);
+            let cell = rect(column as f32 * 24., row as f32 * 22., 22., 20.);
+            let mut tile = quad(0, cell, color);
+            tile.content_mask = ContentMask { bounds: visible };
+            scene.quads.push(tile);
+        }
+    }
+    scene.finish();
+    measure_repeated_presentations(&mut renderer, &scene, dimensions)
+}
+
+fn measure_repeated_presentations(
+    renderer: &mut WgpuHeadlessRenderer,
+    scene: &Scene,
+    dimensions: Size<DevicePixels>,
+) -> Result<()> {
+    use std::{io::Write as _, time::Instant};
+    let clear = wgpu::Color::BLACK;
+    let oracle = full(renderer, scene, dimensions, false, clear)?;
+    let target = copy_destination(renderer, dimensions);
+    let view = target.create_view(&Default::default());
+
+    for copy in [false, true, true, false] {
+        let mut samples = Vec::with_capacity(32);
+        for iteration in 0..33 {
+            let start = Instant::now();
+            let submission = if copy {
+                renderer
+                    .core
+                    .render_retained_surface(scene, &target, dimensions, false, clear)?
+            } else {
+                renderer
+                    .core
+                    .render_frame(scene, &view, dimensions, false, clear)?
+            };
+            renderer.core.resources.device.poll(wgpu::PollType::Wait {
+                submission_index: Some(submission),
+                timeout: Some(std::time::Duration::from_secs(5)),
+            })?;
+            if iteration > 0 {
+                samples.push(start.elapsed().as_micros());
+            }
+        }
+        if copy {
+            assert_eq!(
+                renderer.core.retained.last_damage,
+                Some(SceneDamage::Unchanged)
+            );
+        }
+        let saved = renderer.render_target.replace(HeadlessRenderTarget {
+            texture: target.clone(),
+            view: view.clone(),
+        });
+        assert!(
+            renderer.read_image()?.as_raw() == oracle.as_raw(),
+            "the measured presentation changed pixels"
+        );
+        renderer.render_target = saved;
+        renderer.check_gpu_errors()?;
+        samples.sort_unstable();
+        writeln!(
+            std::io::stdout().lock(),
+            "copy={copy} p50={} µs p95={} µs",
+            samples[16],
+            samples[30]
+        )?;
+    }
     Ok(())
 }
 

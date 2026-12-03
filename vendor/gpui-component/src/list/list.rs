@@ -14,14 +14,22 @@ use crate::{Icon, IndexPath, Selectable, Sizable, StyledExt};
 use crate::{VirtualListScrollHandle, list::ListDelegate, v_virtual_list};
 use gpui::{
     App, AvailableSpace, ClickEvent, Context, DefiniteLength, EdgesRefinement, EventEmitter,
-    ListSizingBehavior, RenderOnce, Role, ScrollStrategy, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Subscription, px, size,
+    ListSizingBehavior, Role, ScrollStrategy, SharedString, StatefulInteractiveElement,
+    Subscription, px, size,
 };
 use gpui::{
     AppContext, Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     Length, MouseButton, ParentElement, Render, Styled, Task, Window, div, prelude::FluentBuilder,
 };
 use rust_i18n::t;
+
+mod element;
+#[cfg(test)]
+mod measurement_tests;
+#[cfg(test)]
+mod search_tests;
+
+pub use element::List;
 
 pub(crate) fn init(cx: &mut App) {
     let context: Option<&str> = Some("List");
@@ -72,7 +80,7 @@ pub struct ListState<D: ListDelegate> {
     pub(crate) query_input: Entity<InputState>,
     options: ListOptions,
     delegate: D,
-    last_query: Option<String>,
+    requested_query: Option<String>,
     scroll_handle: VirtualListScrollHandle,
     rows_cache: RowsCache,
     selected_index: Option<IndexPath>,
@@ -104,7 +112,7 @@ where
             delegate,
             rows_cache: RowsCache::default(),
             query_input,
-            last_query: None,
+            requested_query: None,
             selected_index: None,
             selectable: true,
             searchable: false,
@@ -278,7 +286,7 @@ where
             InputEvent::Change => {
                 let text = state.read(cx).value();
                 let text = text.trim().to_string();
-                if Some(&text) == self.last_query.as_ref() {
+                if Some(&text) == self.requested_query.as_ref() {
                     return;
                 }
 
@@ -289,8 +297,11 @@ where
     }
 
     fn start_search(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_searching(true, window, cx);
+        self._search_task = Task::ready(());
         let search = self.delegate.perform_search(&query, window, cx);
+        let pending = !search.is_ready();
+        self.requested_query = Some(query);
+        self.set_searching(pending, window, cx);
 
         if self.rows_cache.len() > 0 {
             self._set_selected_index(Some(IndexPath::default()), window, cx);
@@ -298,13 +309,15 @@ where
             self._set_selected_index(None, window, cx);
         }
 
+        if !pending {
+            self.finish_search(cx);
+            return;
+        }
+
         self._search_task = cx.spawn_in(window, async move |this, window| {
             search.await;
 
-            _ = this.update_in(window, |this, _, _| {
-                this.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
-                this.last_query = Some(query);
-            });
+            _ = this.update_in(window, |this, _, cx| this.finish_search(cx));
 
             // Always wait 100ms to avoid flicker
             window
@@ -317,9 +330,16 @@ where
         });
     }
 
+    fn finish_search(&self, cx: &mut Context<Self>) {
+        self.scroll_handle.scroll_to_item(0, ScrollStrategy::Top);
+        cx.notify();
+    }
+
     fn set_searching(&mut self, searching: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.query_input
-            .update(cx, |input, cx| input.set_loading(searching, window, cx));
+        if self.query_input.read(cx).presentation().is_loading() != searching {
+            self.query_input
+                .update(cx, |input, cx| input.set_loading(searching, window, cx));
+        }
     }
 
     /// Dispatch delegate's `load_more` method when the
@@ -714,194 +734,5 @@ where
                     })
             })
             .children(loading_view)
-    }
-}
-
-/// The List element.
-#[derive(IntoElement)]
-pub struct List<D: ListDelegate + 'static> {
-    state: Entity<ListState<D>>,
-    style: StyleRefinement,
-    options: ListOptions,
-}
-
-impl<D> List<D>
-where
-    D: ListDelegate + 'static,
-{
-    /// Create a new List element with the given ListState entity.
-    pub fn new(state: &Entity<ListState<D>>) -> Self {
-        Self {
-            state: state.clone(),
-            style: StyleRefinement::default(),
-            options: ListOptions::default(),
-        }
-    }
-
-    /// Set whether the scrollbar is visible, default is `true`.
-    pub fn scrollbar_visible(mut self, visible: bool) -> Self {
-        self.options.scrollbar_visible = visible;
-        self
-    }
-
-    /// Sets the placeholder text for the search input.
-    pub fn search_placeholder(mut self, placeholder: impl Into<SharedString>) -> Self {
-        self.options.search_placeholder = Some(placeholder.into());
-        self
-    }
-}
-
-impl<D> Styled for List<D>
-where
-    D: ListDelegate + 'static,
-{
-    fn style(&mut self) -> &mut StyleRefinement {
-        &mut self.style
-    }
-}
-
-impl<D> Sizable for List<D>
-where
-    D: ListDelegate + 'static,
-{
-    fn with_size(mut self, size: impl Into<Size>) -> Self {
-        self.options.size = size.into();
-        self
-    }
-}
-
-impl<D> RenderOnce for List<D>
-where
-    D: ListDelegate + 'static,
-{
-    fn render(mut self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        // Take paddings, max_height to options, and clear them from style,
-        // because they would be applied to the inner virtual list.
-        self.options.paddings = self.style.padding.clone();
-        self.options.max_height = self.style.max_size.height;
-        self.style.padding = EdgesRefinement::default();
-        self.style.max_size.height = None;
-
-        self.state.update(cx, |state, _| {
-            state.options = self.options;
-        });
-
-        div()
-            .id("list")
-            .size_full()
-            .refine_style(&self.style)
-            .child(self.state.clone())
-    }
-}
-
-#[cfg(test)]
-mod measurement_tests {
-    use super::*;
-    use crate::list::ListItem;
-    use gpui::{Element, TestAppContext};
-
-    struct Delegate {
-        counts: Vec<usize>,
-    }
-
-    impl ListDelegate for Delegate {
-        type Item = ListItem;
-        fn sections_count(&self, _: &App) -> usize {
-            self.counts.len()
-        }
-        fn items_count(&self, section: usize, _: &App) -> usize {
-            self.counts[section]
-        }
-        fn set_selected_index(
-            &mut self,
-            _: Option<IndexPath>,
-            _: &mut Window,
-            _: &mut Context<ListState<Self>>,
-        ) {
-        }
-        fn render_item(
-            &mut self,
-            index: IndexPath,
-            _: &mut Window,
-            _: &mut Context<ListState<Self>>,
-        ) -> Option<ListItem> {
-            (index.row < *self.counts.get(index.section)?)
-                .then(|| ListItem::new(index.row).h(px(if index.row == 0 { 36. } else { 48. })))
-        }
-    }
-
-    #[gpui::test]
-    fn measures_an_existing_row_when_the_requested_item_is_absent(cx: &mut TestAppContext) {
-        cx.update(crate::init);
-        let window = cx.add_empty_window();
-        window.draw(
-            gpui::point(px(0.), px(0.)),
-            size(px(300.), px(300.)),
-            |window, cx| {
-                let list = cx.new(|cx| ListState::new(Delegate { counts: vec![0, 2] }, window, cx));
-                list.update(cx, |list, cx| {
-                    for (requested, expected_height) in [
-                        (IndexPath::default(), 36.),
-                        (IndexPath::new(1).section(1), 48.),
-                        (IndexPath::new(99).section(1), 36.),
-                        (IndexPath::new(0).section(99), 36.),
-                    ] {
-                        list.set_item_to_measure_index(requested, window, cx);
-                        list.prepare_items_if_needed(window, cx);
-                        let position = list
-                            .rows_cache
-                            .position_of(&IndexPath::new(0).section(1))
-                            .unwrap();
-                        assert_eq!(
-                            list.rows_cache.entries_sizes[position].height,
-                            px(expected_height)
-                        );
-                        assert_eq!(list.item_to_measure_index, requested);
-                    }
-                    let requested = IndexPath::new(1).section(1);
-                    list.set_item_to_measure_index(requested, window, cx);
-                    // Filtering removes the requested row, then all rows, before restoring it.
-                    for (counts, expected_height) in [
-                        (vec![0, 2], Some(48.)),
-                        (vec![0, 1], Some(36.)),
-                        (vec![0, 0], None),
-                        (vec![0, 2], Some(48.)),
-                    ] {
-                        list.delegate.counts = counts;
-                        list.prepare_items_if_needed(window, cx);
-                        if let Some(height) = expected_height {
-                            let position = list
-                                .rows_cache
-                                .position_of(&IndexPath::new(0).section(1))
-                                .unwrap();
-                            assert_eq!(list.rows_cache.entries_sizes[position].height, px(height));
-                        } else {
-                            assert_eq!(list.rows_cache.items_count(), 0);
-                            assert!(list.rows_cache.entries_sizes.is_empty());
-                        }
-                        assert_eq!(list.item_to_measure_index, requested);
-                    }
-                });
-                div()
-            },
-        );
-    }
-
-    #[gpui::test]
-    fn list_state_has_list_role(cx: &mut TestAppContext) {
-        cx.update(crate::init);
-        let window = cx.add_empty_window();
-        window.draw(
-            gpui::point(px(0.), px(0.)),
-            size(px(300.), px(300.)),
-            |window, cx| {
-                let list = cx.new(|cx| ListState::new(Delegate { counts: vec![2] }, window, cx));
-                list.update(cx, |list, cx| {
-                    let element = list.render(window, cx).into_element();
-                    assert_eq!(element.a11y_role(), Some(Role::List));
-                });
-                div()
-            },
-        );
     }
 }

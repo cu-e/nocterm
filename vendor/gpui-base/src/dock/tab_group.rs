@@ -2,16 +2,22 @@
 //! A tab group's behavior, with no appearance of its own.
 
 use crate::TestSupportExt as _;
-use std::{rc::Rc, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui::{
-    AnyElement, AnyView, App, Bounds, Context, Div, DragMoveEvent, Empty, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
-    Render, Stateful, Styled as _, Subscription, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    App, Bounds, Context, DragMoveEvent, EntityId, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, Styled as _,
+    Subscription, WeakEntity, Window, prelude::FluentBuilder as _, px,
 };
 
 use crate::Placement;
+
+pub(crate) use rendering::BareTabGroup;
+pub use rendering::{TabGroupContext, TabGroupRenderer};
 
 use super::{
     active::ActiveTracker,
@@ -153,7 +159,7 @@ pub struct TabGroup {
     /// Handed to the callbacks in [`TabGroupContext`], which are built from a
     /// plain `&App` and so cannot ask for it.
     this: WeakEntity<Self>,
-    panels: Vec<Arc<dyn PanelView>>,
+    panels: Rc<[Arc<dyn PanelView>]>,
     active_ix: usize,
     zoomed: bool,
     zoom_revision: u64,
@@ -164,7 +170,7 @@ pub struct TabGroup {
     renderer: Rc<dyn TabGroupRenderer>,
     /// Nocterm: the area draws the group as a cached view, and the tab bar draws
     /// every panel's title, so any panel's change draws the group again.
-    _panel_changes: Vec<Subscription>,
+    panel_observations: HashMap<EntityId, Subscription>,
 }
 
 impl TabGroup {
@@ -175,7 +181,7 @@ impl TabGroup {
         Self {
             node,
             this: cx.weak_entity(),
-            panels: Vec::new(),
+            panels: Rc::default(),
             active_ix: 0,
             zoomed: false,
             zoom_revision: 0,
@@ -185,7 +191,7 @@ impl TabGroup {
             active: ActiveTracker::default(),
             drop_indicator: None,
             renderer: Rc::new(BareTabGroup),
-            _panel_changes: Vec::new(),
+            panel_observations: HashMap::new(),
         }
     }
 
@@ -281,53 +287,7 @@ impl TabGroup {
 
     /// A snapshot of everything a skin needs to draw this group.
     pub fn context(&self, cx: &App) -> TabGroupContext {
-        let group = self.this.clone();
-
-        TabGroupContext {
-            node: self.node,
-            panels: self.panels.clone(),
-            active_panel: self.active_panel(cx),
-            active_ix: self.active_ix,
-            zoomed: self.zoomed,
-            constraints: self.constraints,
-            active_panel_closable: self.is_closable(cx),
-            draggable: self.draggable(cx),
-            panel_close_allowed: self.closable_panels(cx),
-            droppable: self.droppable(),
-            // A stale indicator would otherwise outlive a drag that was
-            // cancelled while hovering this group.
-            drop_indicator: cx
-                .has_active_drag()
-                .then_some(self.drop_indicator)
-                .flatten(),
-            on_select_tab: {
-                let group = group.clone();
-                Rc::new(move |ix, window, cx| {
-                    _ = group.update(cx, |group, cx| group.select_tab(ix, window, cx));
-                })
-            },
-            on_close: {
-                let group = group.clone();
-                Rc::new(move |panel, _, cx| {
-                    _ = group.update(cx, |group, cx| group.close_panel(panel, cx));
-                })
-            },
-            on_toggle_zoom: {
-                let group = group.clone();
-                Rc::new(move |window, cx| {
-                    _ = group.update(cx, |group, cx| group.toggle_zoom(window, cx));
-                })
-            },
-            on_drop_panel: {
-                let group = group.clone();
-                Rc::new(move |drag, ix, activate, _, cx| {
-                    _ = group.update(cx, |group, cx| group.on_drop(&drag, ix, activate, cx));
-                })
-            },
-            on_drop_item: Rc::new(move |item, placement, _, cx| {
-                _ = group.update(cx, |group, cx| group.emit_drag_drop(&item, placement, cx));
-            }),
-        }
+        TabGroupContext::from_group(self, cx)
     }
 }
 
@@ -345,28 +305,54 @@ impl TabGroup {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let same_panels = panels.len() == self.panels.len()
+            && panels
+                .iter()
+                .zip(self.panels.iter())
+                .all(|(next, held)| Arc::ptr_eq(next, held));
+        if !same_panels {
+            self.replace_panels(panels, window, cx);
+        }
+        self.active_ix = active_ix.min(self.panels.len().saturating_sub(1));
+        self.schedule_active_sync(window, cx);
+        cx.notify();
+    }
+
+    fn replace_panels(
+        &mut self,
+        panels: Vec<Arc<dyn PanelView>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let group = cx.weak_entity();
-        let existing: Vec<PanelId> = self.panels.iter().map(|panel| panel.panel_id(cx)).collect();
-        for panel in panels.iter() {
+        let existing: HashSet<PanelId> =
+            self.panels.iter().map(|panel| panel.panel_id(cx)).collect();
+        for panel in &panels {
             if !existing.contains(&panel.panel_id(cx)) {
                 panel.on_added_to(group.clone(), window, cx);
             }
         }
 
-        self.panels = panels;
-        self._panel_changes = self
-            .panels
-            .iter()
-            .map(|panel| {
-                let group = group.clone();
-                panel.view().observe(cx, move |cx| {
-                    _ = group.update(cx, |_, cx| cx.notify());
+        self.panels = panels.into();
+        // A membership edit can leave most of the views in place. Move
+        // their observations into a map sized for the new membership; any
+        // remaining old subscriptions detach when this update returns.
+        let mut previous = std::mem::take(&mut self.panel_observations);
+        let mut observations = HashMap::with_capacity(self.panels.len());
+        for panel in self.panels.iter() {
+            let view = panel.view();
+            let id = view.entity_id();
+            observations.entry(id).or_insert_with(|| {
+                previous.remove(&id).unwrap_or_else(|| {
+                    let group = group.clone();
+                    view.observe(cx, move |cx| {
+                        _ = group.update(cx, |_, cx| cx.notify());
+                    })
                 })
-            })
-            .collect();
-        self.active_ix = active_ix.min(self.panels.len().saturating_sub(1));
-        self.schedule_active_sync(window, cx);
-        cx.notify();
+            });
+        }
+        self.panel_observations = observations;
+        self.active.membership_changed();
     }
 
     /// Replace everything the container knows about this group's place in the
@@ -644,8 +630,8 @@ impl Render for TabGroup {
         let context = self.context(cx);
         let renderer = self.renderer.clone();
         let focus_handle = self.focus_handle(cx);
-        let droppable = context.droppable;
-        let indicator = context.drop_indicator;
+        let droppable = context.is_droppable();
+        let indicator = context.drop_indicator();
 
         renderer
             .frame(&context, window, cx)
@@ -699,7 +685,7 @@ impl Render for TabGroup {
                                 this.emit_drag_drop(item, placement, cx);
                             }))
                     })
-                    .map(|this| match context.active_panel.as_ref() {
+                    .map(|this| match context.active_panel() {
                         Some(panel) => this.child(renderer.render_active_panel(
                             panel.view(),
                             &context,
@@ -715,1065 +701,10 @@ impl Render for TabGroup {
     }
 }
 
-type SelectTabHandler = Rc<dyn Fn(usize, &mut Window, &mut App)>;
-type ClosePanelHandler = Rc<dyn Fn(PanelId, &mut Window, &mut App)>;
-type ToggleZoomHandler = Rc<dyn Fn(&mut Window, &mut App)>;
-type DropPanelHandler = Rc<dyn Fn(DragPanel, Option<usize>, bool, &mut Window, &mut App)>;
-type DropItemHandler = Rc<dyn Fn(AnyDrag, Option<Placement>, &mut Window, &mut App)>;
-
-/// What a skin needs to draw a tab group, and the callbacks it invokes rather
-/// than reimplementing behavior.
-#[derive(Clone)]
-pub struct TabGroupContext {
-    node: NodeId,
-    panels: Vec<Arc<dyn PanelView>>,
-    active_panel: Option<Arc<dyn PanelView>>,
-    active_ix: usize,
-    zoomed: bool,
-    constraints: TabGroupConstraints,
-    draggable: bool,
-    panel_close_allowed: bool,
-    droppable: bool,
-    active_panel_closable: bool,
-    drop_indicator: Option<DropIndicator>,
-    on_select_tab: SelectTabHandler,
-    on_close: ClosePanelHandler,
-    on_toggle_zoom: ToggleZoomHandler,
-    on_drop_panel: DropPanelHandler,
-    on_drop_item: DropItemHandler,
-}
-
-impl TabGroupContext {
-    /// The `Tabs` node this group mirrors, for a skin that needs to name the
-    /// group in a drag payload or a drop target.
-    pub fn node(&self) -> NodeId {
-        self.node
-    }
-
-    /// Every panel in the group, in tab order — visible or not. A skin filters
-    /// with [`PanelView::visible`] when it draws.
-    pub fn panels(&self) -> &[Arc<dyn PanelView>] {
-        &self.panels
-    }
-
-    pub fn active_ix(&self) -> usize {
-        self.active_ix
-    }
-
-    /// The panel on screen, which is the displayed tab unless that panel has
-    /// gone invisible.
-    pub fn active_panel(&self) -> Option<&Arc<dyn PanelView>> {
-        self.active_panel.as_ref()
-    }
-
-    pub fn drop_indicator(&self) -> Option<DropIndicator> {
-        self.drop_indicator
-    }
-
-    pub fn is_zoomed(&self) -> bool {
-        self.zoomed
-    }
-
-    pub fn is_collapsed(&self) -> bool {
-        self.constraints.is_collapsed()
-    }
-
-    /// Whether the active panel can be closed.
-    pub fn is_closable(&self) -> bool {
-        self.active_panel_closable
-    }
-
-    /// Whether `panel` can be closed from this group. Uses the same constraints
-    /// as [`TabGroup::close_panel`], including the panel's own `closable` flag.
-    pub fn is_panel_closable(&self, panel: PanelId, cx: &App) -> bool {
-        self.constraints.is_closable()
-            && self.panel_close_allowed
-            && self
-                .panels
-                .iter()
-                .any(|candidate| candidate.panel_id(cx) == panel && candidate.closable(cx))
-    }
-
-    pub fn is_locked(&self) -> bool {
-        self.constraints.is_locked()
-    }
-
-    pub fn is_draggable(&self) -> bool {
-        self.draggable
-    }
-
-    pub fn is_droppable(&self) -> bool {
-        self.droppable
-    }
-
-    pub fn select_tab(&self, ix: usize, window: &mut Window, cx: &mut App) {
-        (self.on_select_tab)(ix, window, cx);
-    }
-
-    pub fn close(&self, panel: PanelId, window: &mut Window, cx: &mut App) {
-        (self.on_close)(panel, window, cx);
-    }
-
-    pub fn toggle_zoom(&self, window: &mut Window, cx: &mut App) {
-        (self.on_toggle_zoom)(window, cx);
-    }
-
-    /// The drag payload for the tab at `ix`, for a skin wiring `on_drag` onto
-    /// its tabs. `None` when `ix` names no panel.
-    pub fn drag_panel(&self, ix: usize, cx: &App) -> Option<DragPanel> {
-        self.panels
-            .get(ix)
-            .map(|panel| DragPanel::new(panel.panel_id(cx), self.node))
-    }
-
-    /// A panel dropped on the tab bar. `ix` names the slot it lands in, or
-    /// `None` to append; `activate` decides whether it becomes displayed.
-    pub fn drop_panel(
-        &self,
-        drag: DragPanel,
-        ix: Option<usize>,
-        activate: bool,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        (self.on_drop_panel)(drag, ix, activate, window, cx);
-    }
-
-    /// A host-owned drag dropped on the tab bar. `placement` is `None` to
-    /// merge into this group rather than split beside it.
-    pub fn drop_item(
-        &self,
-        item: AnyDrag,
-        placement: Option<Placement>,
-        window: &mut Window,
-        cx: &mut App,
-    ) {
-        (self.on_drop_item)(item, placement, window, cx);
-    }
-}
-
-/// Appearance for a tab group. Base draws none of it.
-///
-/// The two frame hooks return the element itself rather than wrapping one,
-/// because base attaches focus, keyboard grouping, and drop handling to the
-/// very elements the skin styles: a wrapper would put the hit area and the
-/// painted area on different elements.
-#[allow(unused_variables)]
-pub trait TabGroupRenderer: 'static {
-    /// The group's outer frame, which base tracks focus on.
-    ///
-    /// Identified rather than plain, so a skin can add a role, a tooltip, or
-    /// scroll tracking; `Stateful<Div>` does everything base needs from it.
-    /// Appearance only. The group is laid out as a column that fills its slot
-    /// around whatever this returns, because a group that does not is a strip
-    /// of tabs with no content under it.
-    /// A renderer that needs the painted group bounds can attach `on_prepaint`
-    /// here and identify the group with [`TabGroupContext::node`].
-    fn frame(&self, group: &TabGroupContext, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-        div().id("tab-group")
-    }
-
-    /// The region below the tab bar, which base installs drop handling on.
-    fn content_frame(
-        &self,
-        group: &TabGroupContext,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Stateful<Div> {
-        div().id("tab-group-content")
-    }
-
-    fn render_tab_bar(
-        &self,
-        group: &TabGroupContext,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement;
-
-    /// How the displayed panel's view is placed in the content region. The
-    /// skin receives the view rather than an element so it can decide how the
-    /// view is cached and stretched.
-    fn render_active_panel(
-        &self,
-        panel: AnyView,
-        group: &TabGroupContext,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
-        panel.into_any_element()
-    }
-
-    fn render_drop_indicator(
-        &self,
-        indicator: DropIndicator,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        None
-    }
-
-    fn render_empty(
-        &self,
-        group: &TabGroupContext,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<AnyElement> {
-        None
-    }
-}
-
-/// The renderer a group starts with: the displayed panel and nothing else.
-pub(crate) struct BareTabGroup;
-
-impl TabGroupRenderer for BareTabGroup {
-    fn render_tab_bar(&self, _: &TabGroupContext, _: &mut Window, _: &mut App) -> AnyElement {
-        Empty.into_any_element()
-    }
-}
+mod rendering;
 
 #[cfg(test)]
-mod tests {
-    use std::cell::RefCell;
-
-    use gpui::{
-        AppContext as _, Entity, Modifiers, MouseButton, StatefulInteractiveElement as _,
-        TestAppContext, VisualTestContext, point, px, size,
-    };
-
-    use super::*;
-    use crate::dock::test_support::{
-        PanelSignal, build_group, drain, drain_active, log_of, panel_id,
-    };
-
-    /// The node `build_group` gives its group.
-    fn group_node() -> NodeId {
-        NodeId::from_u64(1)
-    }
-
-    fn elsewhere() -> NodeId {
-        NodeId::from_u64(7)
-    }
-
-    fn content_bounds() -> Bounds<Pixels> {
-        Bounds {
-            origin: point(px(0.), px(0.)),
-            size: size(px(400.), px(300.)),
-        }
-    }
-
-    /// Collect the group's outgoing intents as readable strings, so an
-    /// assertion reads as the sentence the event means.
-    fn record_events(
-        group: &Entity<TabGroup>,
-        cx: &mut VisualTestContext,
-    ) -> Rc<RefCell<Vec<String>>> {
-        let events: Rc<RefCell<Vec<String>>> = Rc::default();
-        let sink = events.clone();
-        cx.update(|_, cx| {
-            cx.subscribe(group, move |_, event: &TabGroupEvent, _| {
-                sink.borrow_mut().push(describe(event));
-            })
-            .detach();
-        });
-        events
-    }
-
-    fn describe(event: &TabGroupEvent) -> String {
-        match event {
-            TabGroupEvent::Drop {
-                panel,
-                source,
-                target,
-            } => match target {
-                InsertTarget::Tabs { node, ix, activate } => format!(
-                    "drop panel {} from {} into tabs {} at {:?} activate={}",
-                    panel.as_u64(),
-                    source.as_u64(),
-                    node.as_u64(),
-                    ix,
-                    activate
-                ),
-                InsertTarget::Split {
-                    node, placement, ..
-                } => format!(
-                    "drop panel {} from {} split {} {}",
-                    panel.as_u64(),
-                    source.as_u64(),
-                    node.as_u64(),
-                    placement
-                ),
-            },
-            TabGroupEvent::DragDrop { target, .. } => format!(
-                "item onto {} at {:?}",
-                target.node().as_u64(),
-                target.placement()
-            ),
-            TabGroupEvent::ClosePanel { panel } => format!("close {}", panel.as_u64()),
-            TabGroupEvent::ActiveChanged { ix } => format!("active {ix}"),
-            TabGroupEvent::ZoomIn { .. } => "zoom in".into(),
-            TabGroupEvent::ZoomOut { .. } => "zoom out".into(),
-        }
-    }
-
-    #[gpui::test]
-    fn a_group_announces_its_first_panel_active(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a"], cx);
-        cx.run_until_parked();
-
-        assert_eq!(drain_active(&log), vec![("a", true)]);
-        let _ = (group, panels);
-    }
-
-    #[gpui::test]
-    fn selecting_another_tab_deactivates_then_activates(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
-        cx.run_until_parked();
-        drain_active(&log);
-
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| group.select_tab(1, window, cx));
-        });
-        cx.run_until_parked();
-
-        assert_eq!(drain_active(&log), vec![("a", false), ("b", true)]);
-    }
-
-    #[gpui::test]
-    fn the_context_snapshots_the_group_state(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
-
-        let seen = cx.update(|_, cx| {
-            group.update(cx, |group, cx| {
-                let context = group.context(cx);
-                (
-                    context.panels().len(),
-                    context.active_ix(),
-                    context.is_zoomed(),
-                )
-            })
-        });
-
-        assert_eq!(seen, (2, 0, false));
-    }
-
-    /// A panel hidden while it holds the displayed slot is still the panel
-    /// told it is active; only what gets drawn falls back to a visible one.
-    #[gpui::test]
-    fn a_hidden_displayed_panel_is_still_the_active_one(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
-        cx.update(|_, cx| {
-            panels[0].update(cx, |panel, cx| panel.set_visible(false, cx));
-        });
-        cx.run_until_parked();
-
-        assert_eq!(drain_active(&log), vec![("a", true)]);
-        assert_eq!(
-            cx.update(|_, cx| group.read(cx).active_panel(cx).unwrap().panel_name(cx)),
-            "b",
-            "rendering falls back to the first visible panel"
-        );
-    }
-
-    /// `on_removed` is a departing panel's deactivation signal, so the group
-    /// must not also announce `false` to it.
-    #[gpui::test]
-    fn a_panel_dropped_from_the_group_is_never_told_it_went_inactive(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
-        cx.run_until_parked();
-        drain(&log);
-
-        cx.update(|window, cx| {
-            let remaining: Vec<Arc<dyn PanelView>> = vec![Arc::new(panels[1].clone())];
-            group.update(cx, |group, cx| {
-                group.sync_from_tree(remaining, 0, window, cx)
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(drain_active(&log), vec![("b", true)]);
-    }
-
-    #[gpui::test]
-    fn selecting_a_tab_that_is_not_there_changes_nothing(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
-        cx.run_until_parked();
-        drain_active(&log);
-        let events = record_events(&group, cx);
-
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| group.select_tab(5, window, cx));
-        });
-        cx.run_until_parked();
-
-        assert_eq!(cx.update(|_, cx| group.read(cx).active_ix()), 0);
-        assert!(events.borrow().is_empty());
-        assert!(drain_active(&log).is_empty());
-    }
-
-    #[gpui::test]
-    fn a_locked_group_can_be_neither_dragged_nor_dropped_into(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
-
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| {
-                group.set_constraints(TabGroupConstraints::in_split(false), window, cx)
-            })
-        });
-        let unlocked = cx.update(|_, cx| {
-            let context = group.read(cx).context(cx);
-            (context.is_draggable(), context.is_droppable())
-        });
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| {
-                group.set_constraints(
-                    TabGroupConstraints::in_split(false).dock_locked(true),
-                    window,
-                    cx,
-                )
-            })
-        });
-        let locked = cx.update(|_, cx| {
-            let context = group.read(cx).context(cx);
-            (context.is_draggable(), context.is_droppable())
-        });
-
-        assert_eq!(unlocked, (true, true));
-        assert_eq!(locked, (false, false));
-    }
-
-    /// Zoom retains the same native reorder and drop affordances.
-    #[gpui::test]
-    fn a_zoomed_group_keeps_tab_drag_and_drop(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
-
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| {
-                group.set_constraints(TabGroupConstraints::in_split(false), window, cx);
-                group.set_zoomed(true, window, cx);
-            })
-        });
-
-        assert!(cx.update(|_, cx| group.read(cx).context(cx).is_droppable()));
-        assert!(cx.update(|_, cx| group.read(cx).context(cx).is_draggable()));
-        assert!(!cx.update(|_, cx| group.read(cx).context(cx).is_locked()));
-    }
-
-    /// Dragging the last visible panel out of the only group would leave the
-    /// dock empty and undroppable, so it is refused.
-    #[gpui::test]
-    fn the_only_groups_last_visible_panel_cannot_be_dragged_out(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| {
-                group.set_constraints(TabGroupConstraints::in_split(true), window, cx)
-            })
-        });
-        let alone = cx.update(|_, cx| group.read(cx).context(cx).is_draggable());
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| {
-                group.set_constraints(TabGroupConstraints::in_split(false), window, cx)
-            })
-        });
-        let beside_others = cx.update(|_, cx| group.read(cx).context(cx).is_draggable());
-
-        assert!(!alone);
-        assert!(beside_others);
-    }
-
-    #[gpui::test]
-    fn a_panel_from_another_group_lands_as_one_move(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
-
-        let drag = DragPanel::new(PanelId::from_u64(99), elsewhere());
-        cx.update(|_, cx| {
-            group.update(cx, |group, cx| group.on_drop(&drag, None, true, cx));
-        });
-        cx.run_until_parked();
-
-        assert_eq!(
-            *events.borrow(),
-            vec!["drop panel 99 from 7 into tabs 1 at None activate=true"]
-        );
-    }
-
-    #[gpui::test]
-    fn dropping_a_panel_back_onto_its_own_group_is_ignored(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
-        let events = record_events(&group, cx);
-
-        let panel = panel_id(&panels[0], cx);
-        let drag = DragPanel::new(panel, group_node());
-        cx.update(|_, cx| {
-            group.update(cx, |group, cx| group.on_drop(&drag, None, true, cx));
-        });
-        cx.run_until_parked();
-
-        assert!(events.borrow().is_empty());
-    }
-
-    #[gpui::test]
-    fn a_hovering_split_turns_a_drop_into_a_split(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
-
-        let drag = DragPanel::new(PanelId::from_u64(99), elsewhere());
-        cx.update(|_, cx| {
-            group.update(cx, |group, cx| {
-                group.sync_drop_placeholder(
-                    content_bounds(),
-                    Some(Placement::Right),
-                    drag.drag_session_id(),
-                    DropPlaceholderBounds::for_placement(content_bounds(), None),
-                    cx,
-                );
-                group.on_drop(&drag, None, true, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(*events.borrow(), vec!["drop panel 99 from 7 split 1 Right"]);
-    }
-
-    /// The tab bar reports the slot a drop landed on, and a slot always means
-    /// "into these tabs" however the content area had resolved the cursor.
-    #[gpui::test]
-    fn a_tab_slot_overrides_the_hovering_split(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
-
-        let drag = DragPanel::new(PanelId::from_u64(99), elsewhere());
-        cx.update(|_, cx| {
-            group.update(cx, |group, cx| {
-                group.sync_drop_placeholder(
-                    content_bounds(),
-                    Some(Placement::Right),
-                    drag.drag_session_id(),
-                    DropPlaceholderBounds::for_placement(content_bounds(), None),
-                    cx,
-                );
-                group.on_drop(&drag, Some(0), true, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(
-            *events.borrow(),
-            vec!["drop panel 99 from 7 into tabs 1 at Some(0) activate=true"]
-        );
-    }
-
-    /// A lone panel splitting out of its own group would empty that group and
-    /// refill it, which is no move at all.
-    #[gpui::test]
-    fn a_lone_panel_cannot_split_out_of_its_own_group(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
-
-        let drag = DragPanel::new(panel_id(&panels[0], cx), group_node());
-        cx.update(|_, cx| {
-            group.update(cx, |group, cx| {
-                group.sync_drop_placeholder(
-                    content_bounds(),
-                    Some(Placement::Right),
-                    drag.drag_session_id(),
-                    DropPlaceholderBounds::for_placement(content_bounds(), None),
-                    cx,
-                );
-                group.on_drop(&drag, None, true, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        assert!(events.borrow().is_empty());
-    }
-
-    #[gpui::test]
-    fn the_placeholder_replays_only_when_the_target_moves(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-        let bounds = content_bounds();
-        let source = DropPlaceholderBounds::new(point(px(10.), px(10.)), size(px(96.), px(30.)));
-
-        let sync = |placement: Option<Placement>, cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                group.update(cx, |group, cx| {
-                    group.sync_drop_placeholder(bounds, placement, 42, source, cx);
-                    group.drop_indicator.unwrap()
-                })
-            })
-        };
-
-        let first = sync(Some(Placement::Left), cx);
-        let again = sync(Some(Placement::Left), cx);
-        let moved = sync(Some(Placement::Right), cx);
-
-        assert_eq!(first.epoch(), 0);
-        assert_eq!(first.from(), source, "the first run flies in from the drag");
-        assert_eq!(again.epoch(), 0, "an unchanged target keeps animating");
-        assert_eq!(again.from(), source);
-        assert_eq!(moved.epoch(), 1, "a moved target replays from where it was");
-        assert_eq!(moved.from(), first.to());
-        assert_eq!(
-            moved.to(),
-            DropPlaceholderBounds::for_placement(bounds, Some(Placement::Right))
-        );
-    }
-
-    /// The indicator is hit state, not a latch: a drag cancelled while
-    /// hovering must not leave the placeholder painted.
-    #[gpui::test]
-    fn the_indicator_is_withheld_when_no_drag_is_in_flight(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-
-        let (stored, published) = cx.update(|_, cx| {
-            group.update(cx, |group, cx| {
-                group.sync_drop_placeholder(
-                    content_bounds(),
-                    Some(Placement::Top),
-                    42,
-                    DropPlaceholderBounds::for_placement(content_bounds(), None),
-                    cx,
-                );
-                (
-                    group.drop_indicator.is_some(),
-                    group.context(cx).drop_indicator().is_some(),
-                )
-            })
-        });
-
-        assert!(stored);
-        assert!(!published);
-    }
-
-    #[gpui::test]
-    fn a_host_drag_reports_the_group_and_the_edge_it_resolved(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
-
-        cx.update(|_, cx| {
-            group.update(cx, |group, cx| {
-                group.emit_drag_drop(&AnyDrag::new(7u32), Some(Placement::Bottom), cx)
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(*events.borrow(), vec!["item onto 1 at Some(Bottom)"]);
-    }
-
-    #[gpui::test]
-    fn closing_asks_the_container_rather_than_editing_the_group(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
-        let events = record_events(&group, cx);
-        let panel = panel_id(&panels[1], cx);
-
-        cx.update(|_, cx| {
-            group.update(cx, |group, cx| {
-                group.close_panel(panel, cx);
-                // A panel that is not a member is not this group's to close.
-                group.close_panel(PanelId::from_u64(4242), cx);
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(*events.borrow(), vec![format!("close {}", panel.as_u64())]);
-        assert_eq!(
-            cx.update(|_, cx| group.read(cx).panels().len()),
-            2,
-            "the group still holds both panels until the container edits the tree"
-        );
-    }
-
-    #[gpui::test]
-    fn zooming_toggles_and_tells_the_displayed_panel(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-        let events = record_events(&group, cx);
-
-        cx.update(|window, cx| group.update(cx, |group, cx| group.toggle_zoom(window, cx)));
-        cx.run_until_parked();
-        cx.update(|window, cx| group.update(cx, |group, cx| group.toggle_zoom(window, cx)));
-        cx.run_until_parked();
-
-        assert_eq!(*events.borrow(), vec!["zoom in", "zoom out"]);
-        assert!(!cx.update(|_, cx| group.read(cx).is_zoomed()));
-        assert_eq!(
-            drain(&log)
-                .into_iter()
-                .filter(|(_, signal)| matches!(signal, PanelSignal::Zoomed(_)))
-                .collect::<Vec<_>>(),
-            vec![
-                ("a", PanelSignal::Zoomed(true)),
-                ("a", PanelSignal::Zoomed(false))
-            ],
-            "the old TabPanel sent this to itself, where the default no-op swallowed it"
-        );
-    }
-
-    /// A real drag over a locked group must resolve nothing: base installs no
-    /// drop handling on one, so the placement is never computed and the layout
-    /// tree is never asked to move anything.
-    #[gpui::test]
-    fn a_drag_over_a_locked_group_resolves_nothing(cx: &mut TestAppContext) {
-        let (group, _calls, cx) = build_skinned_group(&["a", "b"], cx);
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| {
-                group.set_constraints(
-                    TabGroupConstraints::in_split(false).dock_locked(true),
-                    window,
-                    cx,
-                )
-            })
-        });
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        drag_from_the_tab_into_the_content(cx);
-
-        assert!(
-            cx.update(|_, cx| group.read(cx).drop_indicator.is_none()),
-            "a locked group installs no drag-move listener, so nothing resolved"
-        );
-    }
-
-    /// `Dock::new` marks a dock's last group unclosable so the dock cannot be
-    /// emptied out from under itself.
-    #[gpui::test]
-    fn a_group_the_container_sealed_shut_refuses_to_close(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, panels, cx) = build_group(&log, &["a", "b"], cx);
-        let events = record_events(&group, cx);
-        let panel = panel_id(&panels[0], cx);
-
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| {
-                group.set_constraints(
-                    TabGroupConstraints::in_split(false).closable(false),
-                    window,
-                    cx,
-                );
-                group.close_panel(panel, cx);
-            })
-        });
-        cx.run_until_parked();
-
-        assert!(!cx.update(|_, cx| group.read(cx).context(cx).is_closable()));
-        assert!(events.borrow().is_empty());
-    }
-
-    /// The last visible panel of the only group has nowhere to go, so it is
-    /// not closable either — closing it would empty the region out from under
-    /// itself. Placing a sibling beside the group makes the same panel
-    /// closable again, which is what pins the reason to `alone` rather than to
-    /// something else the sealed default also forbids.
-    #[gpui::test]
-    fn the_only_groups_last_panel_is_not_closable(cx: &mut TestAppContext) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a"], cx);
-
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| {
-                group.set_constraints(TabGroupConstraints::in_split(true), window, cx)
-            })
-        });
-        let alone = cx.update(|_, cx| group.read(cx).context(cx).is_closable());
-
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| {
-                group.set_constraints(TabGroupConstraints::in_split(false), window, cx)
-            })
-        });
-        let beside_a_sibling = cx.update(|_, cx| group.read(cx).context(cx).is_closable());
-
-        assert!(!alone);
-        assert!(beside_a_sibling);
-    }
-
-    /// Collapsing takes the displayed panel off screen, and the active-state
-    /// contract counts that as no panel being displayed.
-    #[gpui::test]
-    fn collapsing_deactivates_the_displayed_panel_and_expanding_restores_it(
-        cx: &mut TestAppContext,
-    ) {
-        let log = log_of();
-        let (group, _panels, cx) = build_group(&log, &["a", "b"], cx);
-        cx.run_until_parked();
-        assert_eq!(drain_active(&log), vec![("a", true)]);
-
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| {
-                group.set_constraints(
-                    TabGroupConstraints::in_split(false).collapsed(true),
-                    window,
-                    cx,
-                )
-            })
-        });
-        cx.run_until_parked();
-        assert_eq!(drain_active(&log), vec![("a", false)]);
-
-        cx.update(|window, cx| {
-            group.update(cx, |group, cx| {
-                group.set_constraints(TabGroupConstraints::in_split(false), window, cx)
-            })
-        });
-        cx.run_until_parked();
-        assert_eq!(drain_active(&log), vec![("a", true)]);
-    }
-
-    // ---- the renderer seam ----
-
-    /// Where `RecordingRenderer` puts its content frame. Deliberately not the
-    /// window's own origin or size, so a listener on the outer frame would
-    /// report different bounds.
-    fn skin_content() -> Bounds<Pixels> {
-        Bounds {
-            origin: point(px(100.), px(50.)),
-            size: size(px(400.), px(300.)),
-        }
-    }
-
-    /// A skin that records which hooks base calls, and lays its two frames out
-    /// at known coordinates so a test can tell them apart by hit geometry.
-    struct RecordingRenderer {
-        calls: Rc<RefCell<Vec<&'static str>>>,
-    }
-
-    impl RecordingRenderer {
-        fn saw(&self, call: &'static str) {
-            self.calls.borrow_mut().push(call);
-        }
-    }
-
-    impl TabGroupRenderer for RecordingRenderer {
-        fn frame(&self, _: &TabGroupContext, _: &mut Window, _: &mut App) -> Stateful<Div> {
-            self.saw("frame");
-            div().id("skin-frame").relative().size_full()
-        }
-
-        fn content_frame(&self, _: &TabGroupContext, _: &mut Window, _: &mut App) -> Stateful<Div> {
-            self.saw("content_frame");
-            div()
-                .id("skin-content")
-                .absolute()
-                .left(skin_content().origin.x)
-                .top(skin_content().origin.y)
-                .w(skin_content().size.width)
-                .h(skin_content().size.height)
-        }
-
-        fn render_tab_bar(
-            &self,
-            group: &TabGroupContext,
-            _: &mut Window,
-            cx: &mut App,
-        ) -> AnyElement {
-            self.saw("tab_bar");
-            div()
-                .id("skin-tab")
-                .absolute()
-                .left(px(0.))
-                .top(px(0.))
-                .w(px(80.))
-                .h(px(24.))
-                .when_some(group.drag_panel(0, cx), |this, drag| {
-                    this.on_drag(drag, |drag, offset, _, cx| {
-                        drag.set_drag_offset(offset);
-                        cx.new(|_| drag.clone())
-                    })
-                })
-                .into_any_element()
-        }
-
-        fn render_active_panel(
-            &self,
-            panel: AnyView,
-            _: &TabGroupContext,
-            _: &mut Window,
-            _: &mut App,
-        ) -> AnyElement {
-            self.saw("active_panel");
-            panel.into_any_element()
-        }
-
-        fn render_empty(
-            &self,
-            _: &TabGroupContext,
-            _: &mut Window,
-            _: &mut App,
-        ) -> Option<AnyElement> {
-            self.saw("empty");
-            None
-        }
-
-        fn render_drop_indicator(
-            &self,
-            _: DropIndicator,
-            _: &mut Window,
-            _: &mut App,
-        ) -> Option<AnyElement> {
-            self.saw("drop_indicator");
-            None
-        }
-    }
-
-    fn build_skinned_group<'a>(
-        names: &[&'static str],
-        cx: &'a mut TestAppContext,
-    ) -> (
-        Entity<TabGroup>,
-        Rc<RefCell<Vec<&'static str>>>,
-        &'a mut VisualTestContext,
-    ) {
-        let calls: Rc<RefCell<Vec<&'static str>>> = Rc::default();
-        let renderer = Rc::new(RecordingRenderer {
-            calls: calls.clone(),
-        });
-        let (group, cx) = cx.add_window_view(|window, cx| {
-            TabGroup::new(NodeId::from_u64(1), window, cx).with_renderer(renderer)
-        });
-
-        let names = names.to_vec();
-        let log = log_of();
-        cx.update(|window, cx| {
-            let views: Vec<Arc<dyn PanelView>> = names
-                .iter()
-                .map(|name| {
-                    Arc::new(crate::dock::test_support::TestPanel::logging(
-                        name, &log, cx,
-                    )) as _
-                })
-                .collect();
-            group.update(cx, |group, cx| {
-                group.set_constraints(TabGroupConstraints::in_split(false), window, cx);
-                group.sync_from_tree(views, 0, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        calls.borrow_mut().clear();
-
-        (group, calls, cx)
-    }
-
-    /// Press on the skin's tab, start the drag, and move into the right-hand
-    /// third of `skin_content()`.
-    fn drag_from_the_tab_into_the_content(cx: &mut VisualTestContext) {
-        cx.simulate_mouse_down(
-            point(px(20.), px(10.)),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-        cx.simulate_mouse_move(
-            point(px(30.), px(14.)),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-        cx.simulate_mouse_move(
-            point(px(450.), px(200.)),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-    }
-
-    /// The composition contract every later renderer copies: which hooks base
-    /// calls, and in what order.
-    #[gpui::test]
-    fn the_renderer_composes_frame_then_tab_bar_then_content(cx: &mut TestAppContext) {
-        let (_group, calls, cx) = build_skinned_group(&["a"], cx);
-
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        assert_eq!(
-            *calls.borrow(),
-            vec!["frame", "tab_bar", "content_frame", "active_panel"],
-            "the tab bar is a sibling of the content, not a child of it"
-        );
-    }
-
-    /// With nothing to display base asks for the empty element instead of the
-    /// active panel, and never for both.
-    #[gpui::test]
-    fn an_empty_group_asks_the_renderer_for_its_empty_state(cx: &mut TestAppContext) {
-        let (_group, calls, cx) = build_skinned_group(&[], cx);
-
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        assert_eq!(
-            *calls.borrow(),
-            vec!["frame", "tab_bar", "content_frame", "empty"]
-        );
-    }
-
-    /// The drop listeners must sit on the content frame, not the outer frame:
-    /// a drag over the group resolves against the content frame's own bounds,
-    /// which the skin — not base — decides.
-    #[gpui::test]
-    fn the_content_frame_is_what_a_drag_is_measured_against(cx: &mut TestAppContext) {
-        let (group, calls, cx) = build_skinned_group(&["a", "b"], cx);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        drag_from_the_tab_into_the_content(cx);
-
-        let indicator = cx
-            .update(|_, cx| group.read(cx).drop_indicator)
-            .expect("the content frame's drag-move listener ran");
-
-        assert_eq!(
-            indicator.bounds(),
-            skin_content(),
-            "measured against the content frame, not the full-size outer frame"
-        );
-        assert_eq!(indicator.placement(), Some(Placement::Right));
-
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        assert!(
-            calls.borrow().contains(&"drop_indicator"),
-            "a published indicator is handed to the renderer to draw"
-        );
-    }
-
-    /// A drop landing on the content frame reports a move the container can
-    /// apply, and clears the hover state behind it.
-    #[gpui::test]
-    fn dropping_on_the_content_frame_reports_the_move(cx: &mut TestAppContext) {
-        let (group, _calls, cx) = build_skinned_group(&["a", "b"], cx);
-        let events = record_events(&group, cx);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-
-        drag_from_the_tab_into_the_content(cx);
-        cx.simulate_mouse_up(
-            point(px(450.), px(200.)),
-            MouseButton::Left,
-            Modifiers::none(),
-        );
-        cx.run_until_parked();
-
-        assert_eq!(events.borrow().len(), 1, "got {:?}", events.borrow());
-        assert!(
-            events.borrow()[0].ends_with("split 1 Right"),
-            "got {:?}",
-            events.borrow()
-        );
-        assert!(cx.update(|_, cx| group.read(cx).drop_indicator.is_none()));
-    }
-}
+mod tests;
 
 mod zoom;
 

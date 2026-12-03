@@ -1,12 +1,13 @@
+// Modified by Nocterm: use Jiff civil dates and times.
 use std::rc::Rc;
 
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime, Weekday};
 use gpui::{
     App, AppContext, Bounds, ClickEvent, Context, ElementId, Empty, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, MouseButton,
     ParentElement as _, Pixels, Render, RenderOnce, SharedString, StatefulInteractiveElement as _,
     StyleRefinement, Styled, Subscription, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
+use jiff::civil::{Date as CivilDate, DateTime as CivilDateTime, Time, Weekday};
 use rust_i18n::t;
 
 use crate::ThemeStyled as _;
@@ -50,18 +51,18 @@ pub enum DatePickerEvent {
 /// [`DatePickerState::default_time`], `00:00` unless configured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateTime {
-    Single(Option<NaiveDateTime>),
-    Range(Option<NaiveDateTime>, Option<NaiveDateTime>),
+    Single(Option<CivilDateTime>),
+    Range(Option<CivilDateTime>, Option<CivilDateTime>),
 }
 
-impl From<NaiveDateTime> for DateTime {
-    fn from(value: NaiveDateTime) -> Self {
+impl From<CivilDateTime> for DateTime {
+    fn from(value: CivilDateTime) -> Self {
         Self::Single(Some(value))
     }
 }
 
-impl From<(NaiveDateTime, NaiveDateTime)> for DateTime {
-    fn from((start, end): (NaiveDateTime, NaiveDateTime)) -> Self {
+impl From<(CivilDateTime, CivilDateTime)> for DateTime {
+    fn from((start, end): (CivilDateTime, CivilDateTime)) -> Self {
         Self::Range(Some(start), Some(end))
     }
 }
@@ -75,13 +76,13 @@ impl DateTime {
         self.date().is_complete()
     }
 
-    pub fn start(&self) -> Option<NaiveDateTime> {
+    pub fn start(&self) -> Option<CivilDateTime> {
         match self {
             Self::Single(v) | Self::Range(v, _) => *v,
         }
     }
 
-    pub fn end(&self) -> Option<NaiveDateTime> {
+    pub fn end(&self) -> Option<CivilDateTime> {
         match self {
             Self::Range(_, v) => *v,
             Self::Single(_) => None,
@@ -99,9 +100,9 @@ impl DateTime {
     /// Format a complete value, joining a range with ` - `.
     pub fn format(&self, format: &str) -> Option<SharedString> {
         match self {
-            Self::Single(Some(v)) => Some(v.format(format).to_string().into()),
+            Self::Single(Some(v)) => Some(v.strftime(format).to_string().into()),
             Self::Range(Some(a), Some(b)) => {
-                Some(format!("{} - {}", a.format(format), b.format(format)).into())
+                Some(format!("{} - {}", a.strftime(format), b.strftime(format)).into())
             }
             _ => None,
         }
@@ -111,8 +112,8 @@ impl DateTime {
 /// Preset value for DateRangePreset.
 #[derive(Clone)]
 pub enum DateRangePresetValue {
-    Single(NaiveDate),
-    Range(NaiveDate, NaiveDate),
+    Single(CivilDate),
+    Range(CivilDate, CivilDate),
     DateTime(DateTime),
 }
 
@@ -125,14 +126,14 @@ pub struct DateRangePreset {
 
 impl DateRangePreset {
     /// Creates a new DateRangePreset with a date.
-    pub fn single(label: impl Into<SharedString>, date: NaiveDate) -> Self {
+    pub fn single(label: impl Into<SharedString>, date: CivilDate) -> Self {
         DateRangePreset {
             label: label.into(),
             value: DateRangePresetValue::Single(date),
         }
     }
     /// Creates a new DateRangePreset with a range of dates.
-    pub fn range(label: impl Into<SharedString>, start: NaiveDate, end: NaiveDate) -> Self {
+    pub fn range(label: impl Into<SharedString>, start: CivilDate, end: CivilDate) -> Self {
         DateRangePreset {
             label: label.into(),
             value: DateRangePresetValue::Range(start, end),
@@ -161,11 +162,11 @@ pub struct DatePickerState {
     /// `None` edits dates only.
     time_precision: Option<TimePrecision>,
     hour_cycle: HourCycle,
-    default_time: NaiveTime,
-    start_time: NaiveTime,
+    default_time: Time,
+    start_time: Time,
     /// The time of a range's end. Only [`DatePickerState::set_date_time`]
     /// sets it, since a range picker edits dates only.
-    end_time: NaiveTime,
+    end_time: Time,
     time_field: Entity<TimeFieldState>,
     time_field_pushed: bool,
     _subscriptions: Vec<Subscription>,
@@ -238,13 +239,13 @@ impl DatePickerState {
             disabled_matcher: None,
             time_precision: None,
             hour_cycle: HourCycle::default(),
-            default_time: NaiveTime::MIN,
-            start_time: NaiveTime::MIN,
-            end_time: NaiveTime::MIN,
+            default_time: Time::MIN,
+            start_time: Time::MIN,
+            end_time: Time::MIN,
             time_field,
             time_field_pushed: false,
             _subscriptions,
-            first_day_of_week: Weekday::Sun,
+            first_day_of_week: Weekday::Sunday,
             bounds: Bounds::default(),
         }
     }
@@ -283,7 +284,7 @@ impl DatePickerState {
     }
 
     /// Set the time given to a date before the user edits it, default: `00:00`.
-    pub fn default_time(mut self, time: NaiveTime) -> Self {
+    pub fn default_time(mut self, time: Time) -> Self {
         let time = self.truncate_time(time);
         self.default_time = time;
         self.start_time = time;
@@ -312,10 +313,10 @@ impl DatePickerState {
     /// Get the value, combining the date with its time of day.
     pub fn date_time(&self) -> DateTime {
         match self.date {
-            Date::Single(date) => DateTime::Single(date.map(|d| d.and_time(self.start_time))),
+            Date::Single(date) => DateTime::Single(date.map(|d| d.to_datetime(self.start_time))),
             Date::Range(start, end) => DateTime::Range(
-                start.map(|d| d.and_time(self.start_time)),
-                end.map(|d| d.and_time(self.end_time)),
+                start.map(|d| d.to_datetime(self.start_time)),
+                end.map(|d| d.to_datetime(self.end_time)),
             ),
         }
     }
@@ -360,18 +361,12 @@ impl DatePickerState {
         self.time_precision.filter(|_| self.date.is_single())
     }
 
-    fn truncate_time(&self, time: NaiveTime) -> NaiveTime {
+    fn truncate_time(&self, time: Time) -> Time {
         self.time_precision
             .map_or(time, |precision| precision.truncate(time))
     }
 
-    fn set_times(
-        &mut self,
-        start: NaiveTime,
-        end: NaiveTime,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_times(&mut self, start: Time, end: Time, window: &mut Window, cx: &mut Context<Self>) {
         self.start_time = self.truncate_time(start);
         self.end_time = self.truncate_time(end);
         self.push_time_field(window, cx);
@@ -853,5 +848,24 @@ impl RenderOnce for DatePicker {
                     .with_priority(gpui_base::POPUP_PRIORITY),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod date_time_tests {
+    use super::*;
+
+    #[test]
+    fn date_time_range_keeps_civil_values_and_display_format() {
+        let start = CivilDate::new(2024, 2, 29).unwrap().at(9, 5, 0, 0);
+        let end = CivilDate::new(2024, 3, 1).unwrap().at(17, 30, 0, 0);
+        let range = DateTime::from((start, end));
+        assert_eq!(range.start(), Some(start));
+        assert_eq!(range.end(), Some(end));
+        assert_eq!(range.date(), Date::from((start.date(), end.date())));
+        assert_eq!(
+            range.format("%Y/%m/%d %I:%M %p").as_deref(),
+            Some("2024/02/29 09:05 AM - 2024/03/01 05:30 PM")
+        );
     }
 }

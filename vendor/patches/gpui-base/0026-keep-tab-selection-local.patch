@@ -1,0 +1,268 @@
+diff --git a/NOCTERM.md b/NOCTERM.md
+index db9387b..2096558 100644
+--- a/NOCTERM.md
++++ b/NOCTERM.md
+@@ -129,3 +129,8 @@ Tab-group reconciliation retains the panel observers when the ordered view
+ identities match. The group and its render snapshots share that immutable
+ list for as long as it describes their panels. Active-state delivery prunes
+ departed panel IDs after membership changes and move handoffs.
++
++Selecting a tab clamps the new index in its group while preserving the
++existing edit result. Structural changes still normalize the tree. Panel
++lookup stops at the last matching group in layout order, and existence
++checks reuse that lookup without collecting panel IDs.
+diff --git a/src/dock/layout/edit.rs b/src/dock/layout/edit.rs
+index 2f6d4af..5d6cc68 100644
+--- a/src/dock/layout/edit.rs
++++ b/src/dock/layout/edit.rs
+@@ -1,3 +1,5 @@
++// Nocterm: keep selection edits local to the target tab group.
++
+ use std::collections::HashMap;
+ 
+ use gpui::Pixels;
+@@ -79,19 +81,17 @@ impl PaneTree {
+     }
+ 
+     pub fn set_active(&mut self, node: NodeId, ix: usize) -> EditResult {
+-        self.edit(|tree| {
+-            let Some(path) = tree.path_of_node(node) else {
+-                return false;
+-            };
+-            let NodeKind::Tabs { active_ix, .. } = tree.node_at_mut(&path).kind_mut() else {
+-                return false;
+-            };
+-            if *active_ix == ix {
+-                return false;
+-            }
+-            *active_ix = ix;
+-            true
+-        })
++        let Some(path) = self.path_of_node(node) else {
++            return EditResult::default();
++        };
++        let NodeKind::Tabs { panels, active_ix } = self.node_at_mut(&path).kind_mut() else {
++            return EditResult::default();
++        };
++        // The layout is canonical already. Only this index can need clamping,
++        // and a request that differs before clamping still counts as an edit.
++        let changed = *active_ix != ix;
++        *active_ix = ix.min(panels.len().saturating_sub(1));
++        EditResult { changed }
+     }
+ 
+     /// Replace a split's slot sizes wholesale.
+@@ -181,7 +181,7 @@ impl PaneTree {
+ 
+     /// Whether `panel` is anywhere in this tree.
+     pub fn contains_panel(&self, panel: PanelId) -> bool {
+-        self.panels().any(|candidate| candidate == panel)
++        self.find_panel_node(panel).is_some()
+     }
+ }
+ 
+@@ -572,6 +572,89 @@ mod tests {
+         assert!(!result.changed());
+     }
+ 
++    #[test]
++    fn selecting_clamps_the_index_and_leaves_other_groups_alone() {
++        let (mut tree, tabs) = tree_with_one_group();
++        tree.insert_panel(
++            panel(2),
++            InsertTarget::Tabs {
++                node: tabs,
++                ix: None,
++                activate: false,
++            },
++        );
++        tree.split(tabs, panel(3), Placement::Right, Some(px(90.)));
++        let other = tree.find_panel_node(panel(3)).unwrap();
++        let before = tree.clone();
++
++        assert!(tree.set_active(tabs, usize::MAX).changed());
++        assert!(tree.set_active(tabs, usize::MAX).changed());
++        assert!(!tree.set_active(tabs, 1).changed());
++        assert!(!tree.set_active(tree.root().id(), 1).changed());
++        assert!(matches!(
++            tree.find_node(tabs).unwrap().kind(),
++            PaneRef::Tabs { active_ix: 1, .. }
++        ));
++        assert_eq!(tree.find_node(other), before.find_node(other));
++        assert!(tree.set_active(tabs, 0).changed());
++        assert_eq!(tree, before);
++    }
++
++    #[test]
++    #[ignore = "manual CPU measurement of a wide pane tree"]
++    fn measure_selection_in_a_wide_pane_tree() {
++        use std::{hint::black_box, time::Instant};
++
++        let groups: usize = std::env::var("NOCTERM_PROFILE_PANE_COUNT")
++            .map(|value| value.parse().unwrap())
++            .unwrap_or(128);
++        assert!(groups >= 1);
++        let (mut tree, first) = tree_with_one_group();
++        for group in 0..groups {
++            let first_panel = panel(1 + group as u64 * 2);
++            if group > 0 {
++                assert!(
++                    tree.split(first, first_panel, Placement::Right, None)
++                        .changed()
++                );
++            }
++            let node = tree.find_panel_node(first_panel).unwrap();
++            assert!(
++                tree.insert_panel(
++                    panel(first_panel.as_u64() + 1),
++                    InsertTarget::Tabs {
++                        node,
++                        ix: None,
++                        activate: false
++                    },
++                )
++                .changed()
++            );
++        }
++
++        let mut samples = Vec::new();
++        for _ in 0..101 {
++            let start = Instant::now();
++            for selection in 0..512 {
++                let group = (selection / 2) % groups;
++                let second = 2 + group as u64 * 2;
++                let node = tree.find_panel_node(black_box(panel(second))).unwrap();
++                black_box(tree.set_active(node, 1 - selection % 2).changed());
++            }
++            samples.push(start.elapsed().as_nanos() as f64 / 512.0);
++        }
++        samples.sort_unstable_by(f64::total_cmp);
++        assert_eq!(tree.panels().count(), groups * 2);
++        assert!(matches!(
++            tree.find_node(first).unwrap().kind(),
++            PaneRef::Tabs { active_ix: 0, .. }
++        ));
++        eprintln!(
++            "groups={groups} selection_p50_ns={:.2} selection_p95_ns={:.2}",
++            samples[50], samples[95]
++        );
++    }
++
+     #[test]
+     fn set_sizes_replaces_a_matching_length_vector() {
+         let (mut tree, tabs) = tree_with_one_group();
+diff --git a/src/dock/layout/mod.rs b/src/dock/layout/mod.rs
+index d0cd3de..a2bbc8e 100644
+--- a/src/dock/layout/mod.rs
++++ b/src/dock/layout/mod.rs
+@@ -1,3 +1,5 @@
++// Nocterm: document the canonical layout invariant.
++
+ mod builder;
+ mod edit;
+ mod node;
+@@ -9,8 +11,7 @@ pub use edit::{EditResult, InsertTarget};
+ 
+ // `NodeKind` stays crate-private: `dock_area` reads through it to resolve slot
+ // sizes before a dump, but nothing outside this crate may build a node without
+-// going through `PaneTree`, which is what guarantees normalization always
+-// runs.
++// going through `PaneTree`, which maintains the normalized shape.
+ pub(crate) use node::NodeKind;
+ pub use node::{NodeId, PaneNode, PaneRef, PanelId};
+ pub use tree::{PaneTree, RootKind};
+diff --git a/src/dock/layout/node.rs b/src/dock/layout/node.rs
+index d04d435..6f071ec 100644
+--- a/src/dock/layout/node.rs
++++ b/src/dock/layout/node.rs
+@@ -1,3 +1,5 @@
++// Nocterm: document the canonical layout invariant.
++
+ use gpui::{Axis, EntityId, Pixels};
+ 
+ /// Stable container identity. Survives structural edits and normalization so
+@@ -36,8 +38,8 @@ impl From<EntityId> for PanelId {
+     }
+ }
+ 
+-/// The shape of one container. Private: every mutation goes through
+-/// [`PaneTree`] so normalization always runs.
++/// The shape of one container. Private: edits go through [`PaneTree`],
++/// which maintains the normalized shape.
+ ///
+ /// [`PaneTree`]: super::PaneTree
+ #[derive(Clone, PartialEq, Debug)]
+diff --git a/src/dock/layout/tree.rs b/src/dock/layout/tree.rs
+index ad74399..b912c8d 100644
+--- a/src/dock/layout/tree.rs
++++ b/src/dock/layout/tree.rs
+@@ -1,3 +1,5 @@
++// Nocterm: short-circuit panel lookup in reverse layout order.
++
+ use std::sync::atomic::{AtomicU64, Ordering};
+ 
+ use smallvec::SmallVec;
+@@ -38,10 +40,10 @@ fn next_node_id() -> NodeId {
+ /// no entity handle lives in here, so a tree can be built, edited, compared
+ /// and serialized with no `App` in sight.
+ ///
+-/// Every edit method normalizes before returning and reports what it did as
+-/// an [`EditResult`](super::EditResult), so there is no window in which a
+-/// caller can observe a tree with an empty container, a one-child split, or an
+-/// out-of-range active index.
++/// Every edit preserves normalization and reports what it did as an
++/// [`EditResult`](super::EditResult), so a caller cannot observe an empty
++/// nested container, a nested one-child split, or an out-of-range active
++/// index.
+ #[derive(Clone, PartialEq, Debug)]
+ pub struct PaneTree {
+     root: PaneNode,
+@@ -99,19 +101,18 @@ impl PaneTree {
+         self.path_of_node(id).map(|path| self.node_at(&path))
+     }
+ 
+-    /// The tab node holding `panel`.
++    /// The last tab node in layout order holding `panel`.
+     pub fn find_panel_node(&self, panel: PanelId) -> Option<NodeId> {
+-        let mut found = None;
+-        self.root.walk(&mut |node| {
+-            let holds = match node.kind() {
+-                PaneRef::Tabs { panels, .. } => panels.contains(&panel),
+-                PaneRef::Split { .. } => false,
+-            };
+-            if holds {
+-                found = Some(node.id());
++        fn find(node: &PaneNode, panel: PanelId) -> Option<NodeId> {
++            match node.kind_ref() {
++                NodeKind::Tabs { panels, .. } => panels.contains(&panel).then_some(node.id()),
++                NodeKind::Split { children, .. } => {
++                    children.iter().rev().find_map(|child| find(child, panel))
++                }
+             }
+-        });
+-        found
++        }
++
++        find(&self.root, panel)
+     }
+ 
+     pub(crate) fn path_of_node(&self, id: NodeId) -> Option<NodePath> {
+@@ -300,4 +301,18 @@ mod tests {
+         assert!(tree.find_node(tabs).is_some());
+         assert_eq!(tree.find_panel_node(panel_id(1)), Some(tabs));
+     }
++
++    #[test]
++    fn panel_lookup_prefers_the_last_group_holding_that_panel() {
++        let mut tree = PaneTree::new(RootKind::Split);
++        let repeated = panel_id(1);
++        let first = tree.push_tabs_for_test(tree.root().id(), vec![repeated]);
++        let second = tree.push_tabs_for_test(tree.root().id(), vec![repeated]);
++        tree.normalize();
++
++        assert_eq!(tree.find_panel_node(repeated), Some(second));
++        assert_eq!(tree.find_panel_node(panel_id(2)), None);
++        tree.remove_panel(repeated);
++        assert_eq!(tree.find_panel_node(repeated), Some(first));
++    }
+ }

@@ -1,4 +1,8 @@
 // Nocterm modifications, licensed under the upstream Apache-2.0 license.
+#[cfg(target_os = "linux")]
+use crate::wgpu_context::recover_native_window;
+#[cfg(not(target_family = "wasm"))]
+use crate::wgpu_context::{native_surface, open_native_window};
 use crate::{CompositorGpuHint, DeviceErrorState, WgpuAtlas, WgpuContext};
 use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
@@ -62,29 +66,8 @@ struct GlobalParams {
     viewport_size: [f32; 2],
     premultiplied_alpha: u32,
     pad: u32,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct PodBounds {
-    origin: [f32; 2],
-    size: [f32; 2],
-}
-
-impl From<Bounds<ScaledPixels>> for PodBounds {
-    fn from(bounds: Bounds<ScaledPixels>) -> Self {
-        Self {
-            origin: [bounds.origin.x.0, bounds.origin.y.0],
-            size: [bounds.size.width.0, bounds.size.height.0],
-        }
-    }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
-struct SurfaceParams {
-    bounds: PodBounds,
-    content_mask: PodBounds,
+    path_origin: [f32; 2],
+    path_extent: [f32; 2],
 }
 
 #[repr(C)]
@@ -133,8 +116,6 @@ struct WgpuPipelines {
     mono_sprites: wgpu::RenderPipeline,
     subpixel_sprites: Option<wgpu::RenderPipeline>,
     poly_sprites: wgpu::RenderPipeline,
-    #[allow(dead_code)]
-    surfaces: wgpu::RenderPipeline,
 }
 
 /// One frame allocation of instance data, ready to bind.
@@ -149,19 +130,25 @@ struct InstanceBinding {
 }
 
 struct InstanceBindings {
-    quads: InstanceBinding,
-    shadows: InstanceBinding,
-    underlines: InstanceBinding,
-    monochrome_sprites: InstanceBinding,
-    subpixel_sprites: InstanceBinding,
-    polychrome_sprites: InstanceBinding,
+    quads: Option<InstanceBinding>,
+    shadows: Option<InstanceBinding>,
+    underlines: Option<InstanceBinding>,
+    monochrome_sprites: Option<InstanceBinding>,
+    subpixel_sprites: Option<InstanceBinding>,
+    polychrome_sprites: Option<InstanceBinding>,
+}
+
+#[cfg(target_os = "linux")]
+struct SubmittedInstanceBindings {
+    scene: gpui::WindowSceneId,
+    bindings: InstanceBindings,
+    draw: frame::RepeatedDraw,
 }
 
 struct WgpuBindGroupLayouts {
     globals: wgpu::BindGroupLayout,
     instances: wgpu::BindGroupLayout,
     texture: wgpu::BindGroupLayout,
-    surfaces: wgpu::BindGroupLayout,
 }
 
 /// Shared GPU context reference, used to coordinate device recovery across multiple windows.
@@ -181,15 +168,14 @@ enum InstanceData {
 
 /// GPU resources that must be dropped together during device recovery.
 struct WgpuResources {
+    timings: Option<timing::FrameTiming>,
     device: Arc<wgpu::Device>,
     queue: Arc<wgpu::Queue>,
     pipelines: WgpuPipelines,
     bind_group_layouts: WgpuBindGroupLayouts,
     atlas_sampler: wgpu::Sampler,
     atlas_texture_bind_groups: FxHashMap<AtlasTextureId, CachedTextureBindGroup>,
-    globals_buffer: wgpu::Buffer,
-    globals_bind_group: wgpu::BindGroup,
-    path_globals_bind_group: wgpu::BindGroup,
+    uniforms: FrameUniforms,
     instance_data: InstanceData,
     path_intermediate_texture: Option<wgpu::Texture>,
     path_intermediate_view: Option<wgpu::TextureView>,
@@ -214,8 +200,6 @@ impl WgpuResources {
 struct WgpuRendererCore {
     resources: WgpuResources,
     atlas: Arc<WgpuAtlas>,
-    path_globals_offset: u64,
-    gamma_offset: u64,
     instance_data_capacity: u64,
     max_instance_data_size: u64,
     instance_data_alignment: u64,
@@ -226,6 +210,8 @@ struct WgpuRendererCore {
     adapter_info: wgpu::AdapterInfo,
     target_format: wgpu::TextureFormat,
     max_texture_size: u32,
+    #[cfg(target_os = "linux")]
+    submitted_instance_bindings: Option<SubmittedInstanceBindings>,
     #[cfg(target_os = "linux")]
     retained: retained::RetainedFrame,
 }
@@ -305,37 +291,29 @@ impl WgpuRenderer {
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
 
-        let target = wgpu::SurfaceTargetUnsafe::RawHandle {
-            // Fall back to the display handle already provided via InstanceDescriptor::display.
-            raw_display_handle: None,
-            raw_window_handle: window_handle.as_raw(),
-        };
-
-        // Use the existing context's instance if available, otherwise create a new one.
-        // The surface must be created with the same instance that will be used for
-        // adapter selection, otherwise wgpu will panic.
-        let instance = gpu_context
-            .borrow()
-            .as_ref()
-            .map(|ctx| ctx.instance.clone())
-            .unwrap_or_else(|| WgpuContext::instance(Some(Box::new(window.clone()))));
-
-        // Safety: The caller guarantees that the window handle is valid for the
-        // lifetime of this renderer. In practice, the RawWindow struct is created
-        // from the native window handles and the surface is dropped before the window.
-        let surface = unsafe {
-            instance
-                .create_surface_unsafe(target)
-                .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
-        };
-
         let mut ctx_ref = gpu_context.borrow_mut();
-        let context = match ctx_ref.as_mut() {
-            Some(context) => {
-                context.check_compatible_with_surface(&surface)?;
-                context
+        let (context, surface) = match ctx_ref.as_mut() {
+            #[cfg(target_os = "linux")]
+            Some(context) if context.device_lost() => {
+                let (context, surface) = recover_native_window(
+                    context.errors(),
+                    window,
+                    window_handle.as_raw(),
+                    compositor_gpu,
+                )?
+                .context("GPU device recovery is waiting before retrying")?;
+                (ctx_ref.insert(context), surface)
             }
-            None => ctx_ref.insert(WgpuContext::new(instance, &surface, compositor_gpu)?),
+            Some(context) => {
+                let surface = native_surface(&context.instance, window_handle.as_raw())?;
+                context.check_compatible_with_surface(&surface)?;
+                (context, surface)
+            }
+            None => {
+                let (context, surface) =
+                    open_native_window(window, window_handle.as_raw(), compositor_gpu, false)?;
+                (ctx_ref.insert(context), surface)
+            }
         };
 
         let atlas = Arc::new(WgpuAtlas::from_context(context));
@@ -491,6 +469,8 @@ impl WgpuRenderer {
 }
 
 mod frame;
+mod frame_uniforms;
+use frame_uniforms::FrameUniforms;
 #[cfg(all(
     not(target_family = "wasm"),
     any(test, feature = "bench-support", feature = "test-support")
@@ -498,11 +478,13 @@ mod frame;
 mod headless;
 mod instances;
 mod lifecycle;
+mod path_region;
 mod paths;
 mod pipelines;
 mod resources;
 #[cfg(target_os = "linux")]
 mod retained;
+pub(crate) mod timing;
 #[cfg(all(
     not(target_family = "wasm"),
     any(test, feature = "bench-support", feature = "test-support")
@@ -512,22 +494,6 @@ pub use headless::WgpuHeadlessRenderer;
 mod tests;
 fn instance_range(range: Range<usize>) -> Range<u32> {
     range.start as u32..range.end as u32
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn create_surface(
-    instance: &wgpu::Instance,
-    raw_window_handle: raw_window_handle::RawWindowHandle,
-) -> anyhow::Result<wgpu::Surface<'static>> {
-    unsafe {
-        instance
-            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
-                // Fall back to the display handle already provided via InstanceDescriptor::display.
-                raw_display_handle: None,
-                raw_window_handle,
-            })
-            .map_err(|e| anyhow::anyhow!("{e}"))
-    }
 }
 
 struct RenderingParameters {

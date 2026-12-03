@@ -2,11 +2,12 @@ use gpui_base::TestSupportExt as _;
 use std::rc::Rc;
 
 use gpui::{
-    AbsoluteLength, AnyElement, App, AppContext as _, AvailableSpace, Context, Entity, FocusHandle,
-    Focusable, FontFallbacks, FontFeatures, FontStyle, FontWeight, InteractiveElement, IntoElement,
-    KeyBinding, Keystroke, ListSizingBehavior, ParentElement, Pixels, Render, Role, ScrollStrategy,
+    AbsoluteLength, AnyElement, App, AppContext as _, AvailableSpace, Context, DefiniteLength,
+    Entity, FocusHandle, Focusable, FontFallbacks, FontFeatures, FontStyle, FontWeight,
+    InteractiveElement, IntoElement, KeyBinding, Keystroke, ListAlignment, ListOffset,
+    ListSizingBehavior, ListState, ParentElement, Pixels, Render, Role, ScrollStrategy,
     SharedString, Size, StatefulInteractiveElement as _, StyleRefinement, Styled, Subscription,
-    TextOverflow, WhiteSpace, Window, div, prelude::FluentBuilder as _, px, size,
+    TextOverflow, WhiteSpace, Window, div, list, prelude::FluentBuilder as _, px, size,
 };
 use rust_i18n::t;
 
@@ -30,6 +31,7 @@ pub(crate) const CONTEXT: &str = "Command";
 /// The row a separator occupies: a one-pixel rule with a little air on
 /// either side. Fixed, so that only the item and heading rows need measuring.
 const SEPARATOR_ROW_HEIGHT: f32 = 9.;
+const CHOICE_LIST_OVERDRAW: Pixels = px(80.);
 
 pub(crate) type OnQuery = dyn Fn(&str, &mut Window, &mut App);
 pub(crate) type OnIndex = dyn Fn(IndexPath, &mut Window, &mut App);
@@ -103,7 +105,7 @@ struct ListMeasurementKey {
 }
 
 /// An item that survived the current query, and where it landed.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct MatchedItem {
     entry_ix: usize,
     item_ix: usize,
@@ -112,14 +114,9 @@ struct MatchedItem {
     disabled: bool,
 }
 
-/// The interaction state of a [`crate::command::Command`] palette: its query,
-/// focus, scrolling, and highlighted command.
-pub struct CommandState {
-    focus_handle: FocusHandle,
-    query_input: Entity<InputState>,
+/// Owns the scroll range and the measurements used by the current list.
+struct CommandListLayout {
     scroll_handle: VirtualListScrollHandle,
-    model: CommandModel,
-    rows: Vec<CommandRow>,
     row_sizes: Rc<Vec<Size<Pixels>>>,
     list_measurement_key: Option<ListMeasurementKey>,
     needs_measure: bool,
@@ -127,6 +124,30 @@ pub struct CommandState {
     /// measured. Hints are looked up on every render, so a keymap change can
     /// resize a row while the model stays the same.
     measured_bindings: Vec<Option<Keystroke>>,
+    viewport: Option<ListState>,
+}
+
+impl Default for CommandListLayout {
+    fn default() -> Self {
+        Self {
+            scroll_handle: VirtualListScrollHandle::new(),
+            row_sizes: Rc::new(Vec::new()),
+            list_measurement_key: None,
+            needs_measure: true,
+            measured_bindings: Vec::new(),
+            viewport: None,
+        }
+    }
+}
+
+/// The interaction state of a [`crate::command::Command`] palette: its query,
+/// focus, scrolling, and highlighted command.
+pub struct CommandState {
+    focus_handle: FocusHandle,
+    query_input: Entity<InputState>,
+    layout: CommandListLayout,
+    model: CommandModel,
+    rows: Vec<CommandRow>,
     matched: Vec<MatchedItem>,
     selected_index: Option<usize>,
     preserve_no_selection: bool,
@@ -152,13 +173,9 @@ impl CommandState {
         Self {
             focus_handle: cx.focus_handle(),
             query_input,
-            scroll_handle: VirtualListScrollHandle::new(),
+            layout: CommandListLayout::default(),
             model: CommandModel::default(),
             rows: Vec::new(),
-            row_sizes: Rc::new(Vec::new()),
-            list_measurement_key: None,
-            needs_measure: true,
-            measured_bindings: Vec::new(),
             matched: Vec::new(),
             selected_index: None,
             preserve_no_selection: false,
@@ -171,10 +188,20 @@ impl CommandState {
         }
     }
 
+    /// Create a palette for plain item labels and check marks.
+    ///
+    /// Large result sets use estimated heights for rows outside the viewport.
+    /// Short results still use exact measurements to fit the palette's height.
+    pub fn new_for_plain_choices(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut state = Self::new(window, cx);
+        state.layout.viewport = Some(ListState::new(0, ListAlignment::Top, CHOICE_LIST_OVERDRAW));
+        state
+    }
+
     /// Apply the presentation of the latest [`crate::command::Command`] render.
     pub(crate) fn set_options(&mut self, options: CommandOptions) {
         if self.options.style.text != options.style.text {
-            self.needs_measure = true;
+            self.layout.needs_measure = true;
         }
         self.options = options;
     }
@@ -196,6 +223,7 @@ impl CommandState {
         self.model = model;
         if !same_layout {
             self.update_matches(cx);
+            self.layout.needs_measure = true;
         }
 
         let preserved_selection = selected_index_path.and_then(|selected_index_path| {
@@ -329,14 +357,6 @@ impl CommandState {
 
     // MARK: Matching
 
-    fn item_matches(&self, item: &CommandItem, query: &str) -> bool {
-        if !self.model.searchable || !self.model.filterable || query.is_empty() {
-            true
-        } else {
-            item.matches(query)
-        }
-    }
-
     fn item_at(&self, matched_ix: usize) -> Option<&CommandItem> {
         let matched = self.matched.get(matched_ix)?;
 
@@ -351,7 +371,11 @@ impl CommandState {
     ///
     fn update_matches(&mut self, cx: &App) {
         let query = self.query(cx);
-        let query = query.trim();
+        let query = if self.model.searchable && self.model.filterable {
+            query.trim().to_lowercase()
+        } else {
+            String::new()
+        };
 
         let mut rows: Vec<CommandRow> = Vec::new();
         let mut matched: Vec<MatchedItem> = Vec::new();
@@ -372,7 +396,7 @@ impl CommandState {
                 CommandEntry::Item(item) => {
                     let item_ix = ungrouped_item_ix;
                     ungrouped_item_ix += 1;
-                    if !self.item_matches(item, query) {
+                    if !item.matches_lowercase(&query) {
                         continue;
                     }
 
@@ -398,7 +422,7 @@ impl CommandState {
                         .items
                         .iter()
                         .enumerate()
-                        .filter(|(_, item)| self.item_matches(item, query))
+                        .filter(|(_, item)| item.matches_lowercase(&query))
                         .map(|(item_ix, item)| (item_ix, item.is_disabled()))
                         .collect::<Vec<_>>();
 
@@ -430,9 +454,21 @@ impl CommandState {
             }
         }
 
+        let same_rows = self.rows == rows && self.matched == matched;
+        // Default rows have no query-dependent content. Custom children can
+        // read the query or other shared state while building their layout.
+        if same_rows
+            && !self
+                .matched
+                .iter()
+                .enumerate()
+                .any(|(ix, _)| self.item_at(ix).is_some_and(|item| item.content.is_some()))
+        {
+            return;
+        }
         self.rows = rows;
         self.matched = matched;
-        self.needs_measure = true;
+        self.layout.needs_measure = true;
         self.selected_index = self.selected_index.and_then(|selected_index| {
             (selected_index < self.matched.len()).then_some(selected_index)
         });
@@ -501,18 +537,18 @@ impl CommandState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.list_measurement_key.as_ref() == Some(&measurement_key) {
+        if self.layout.list_measurement_key.as_ref() == Some(&measurement_key) {
             return;
         }
 
-        self.list_measurement_key = Some(measurement_key);
+        self.layout.list_measurement_key = Some(measurement_key);
         self.measure_on_next_frame(window, cx);
     }
 
     /// Measure the rows again on the next frame. Called while the list is
     /// drawn, where a plain notify schedules no new frame.
     fn measure_on_next_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.needs_measure = true;
+        self.layout.needs_measure = true;
         let entity_id = cx.entity_id();
         window.on_next_frame(move |_, cx| cx.notify(entity_id));
     }
@@ -638,11 +674,71 @@ impl CommandState {
 
     // MARK: Row sizing
 
+    fn prepare_list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<ListState> {
+        let viewport = self.layout.viewport.clone().and_then(|scroll| {
+            let DefiniteLength::Absolute(max_h) = self.options.max_h else {
+                return None;
+            };
+            let rem = window.rem_size();
+            // Plain rows have 3/8 rem vertical padding on each side, regardless
+            // of their label height. The viewport therefore already fills the
+            // cap even if the labels are empty.
+            let minimum_height = rem * 0.75 * self.rows.len() as f32;
+            (minimum_height >= max_h.to_pixels(rem)).then_some((scroll, rem * 2.))
+        });
+        let pending_scroll = self.pending_scroll.take();
+        if let Some((scroll, estimate)) = &viewport {
+            if self.layout.needs_measure || scroll.item_count() != self.rows.len() {
+                let offset = scroll.logical_scroll_top();
+                scroll.reset_with_uniform_height(self.rows.len(), *estimate);
+                scroll.scroll_to(offset);
+                if !self.layout.row_sizes.is_empty() {
+                    self.layout.row_sizes = Rc::default();
+                }
+                self.layout.measured_bindings.clear();
+                self.layout.needs_measure = false;
+            }
+            if let Some(row_ix) = pending_scroll {
+                let near_viewport = scroll.bounds_for_item(row_ix).is_some_and(|row| {
+                    row.top() < scroll.viewport_bounds().bottom() + CHOICE_LIST_OVERDRAW
+                });
+                if near_viewport {
+                    scroll.scroll_to_reveal_item(row_ix);
+                } else {
+                    // A long jump can cross unmeasured rows with estimated sizes.
+                    // Start at the target and let prepaint position its real height.
+                    scroll.scroll_to(ListOffset {
+                        item_ix: row_ix,
+                        offset_in_item: px(0.),
+                    });
+                }
+            }
+        } else {
+            if let Some(scroll) = &self.layout.viewport
+                && scroll.item_count() != 0
+            {
+                scroll.reset(0);
+            }
+            if self.layout.needs_measure || self.layout.row_sizes.len() != self.rows.len() {
+                self.layout.needs_measure = false;
+                self.measure_rows(window, cx);
+            }
+            if let Some(row_ix) = pending_scroll {
+                self.layout
+                    .scroll_handle
+                    .scroll_to_item(row_ix, ScrollStrategy::Nearest);
+            }
+        }
+
+        viewport.map(|(scroll, _)| scroll)
+    }
+
     /// Measure each row before passing the sizes to the virtual list. Custom
     /// item elements can have independent intrinsic heights.
     fn measure_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let available = size(
-            self.list_measurement_key
+            self.layout
+                .list_measurement_key
                 .as_ref()
                 .map_or(AvailableSpace::MinContent, |key| {
                     AvailableSpace::Definite(key.content_width)
@@ -676,8 +772,8 @@ impl CommandState {
             })
             .collect::<Vec<_>>();
 
-        self.row_sizes = Rc::new(row_sizes);
-        self.measured_bindings = bindings;
+        self.layout.row_sizes = Rc::new(row_sizes);
+        self.layout.measured_bindings = bindings;
     }
 
     // MARK: Rendering
@@ -759,10 +855,11 @@ impl CommandState {
 
         let binding = self.item_binding(matched_ix, window, cx);
         let measured = self
+            .layout
             .measured_bindings
             .get(matched_ix)
             .and_then(Option::as_ref);
-        if !self.needs_measure && measured != binding.as_ref().map(Kbd::keystroke) {
+        if !self.layout.needs_measure && measured != binding.as_ref().map(Kbd::keystroke) {
             self.measure_on_next_frame(window, cx);
         }
 
@@ -885,18 +982,9 @@ impl Render for CommandState {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync_placeholder(window, cx);
 
-        if self.needs_measure {
-            self.needs_measure = false;
-            self.measure_rows(window, cx);
-        }
-
-        if let Some(row_ix) = self.pending_scroll.take() {
-            self.scroll_handle
-                .scroll_to_item(row_ix, ScrollStrategy::Nearest);
-        }
-
+        let viewport = self.prepare_list(window, cx);
         let rows_count = self.rows.len();
-        let row_sizes = self.row_sizes.clone();
+        let row_sizes = self.layout.row_sizes.clone();
         let command_state = cx.entity();
 
         v_flex()
@@ -942,6 +1030,7 @@ impl Render for CommandState {
             .child(
                 v_flex()
                     .id("command-list-container")
+                    .test_support()
                     .role(Role::ListBox)
                     .relative()
                     .flex_1()
@@ -992,6 +1081,22 @@ impl Render for CommandState {
                         this.child(self.render_empty(window, cx))
                     })
                     .when(rows_count > 0, |this| {
+                        if let Some(scroll) = viewport {
+                            return this
+                                .child(
+                                    list(scroll.clone(), move |row_ix, window, cx| {
+                                        let row = command_state.update(cx, |state, cx| {
+                                            state.render_row(row_ix, window, cx)
+                                        });
+                                        div().w_full().px_1().child(row).into_any_element()
+                                    })
+                                    .with_sizing_behavior(ListSizingBehavior::Auto)
+                                    .w_full()
+                                    .h(self.options.max_h)
+                                    .py_1(),
+                                )
+                                .child(Scrollbar::vertical(&scroll));
+                        }
                         this.child(
                             v_virtual_list(
                                 command_state.clone(),
@@ -1009,9 +1114,9 @@ impl Render for CommandState {
                             // list edge.
                             .p_1()
                             .with_sizing_behavior(ListSizingBehavior::Infer)
-                            .track_scroll(&self.scroll_handle),
+                            .track_scroll(&self.layout.scroll_handle),
                         )
-                        .child(Scrollbar::vertical(&self.scroll_handle))
+                        .child(Scrollbar::vertical(&self.layout.scroll_handle))
                     }),
             )
             .when_some(self.options.footer.as_ref(), |this, footer| {
@@ -1425,7 +1530,7 @@ mod tests {
                     })
                     .collect::<Vec<_>>(),
                 state.rows.clone(),
-                state.row_sizes.clone(),
+                state.layout.row_sizes.clone(),
             )
         });
 
@@ -1571,7 +1676,7 @@ mod tests {
 
             state.update(cx, |state, cx| {
                 // A host re-render rebuilds an equal model: nothing to lay out again.
-                state.needs_measure = false;
+                state.layout.needs_measure = false;
                 state.install_model(
                     CommandModel {
                         entries: suggestion_entries(),
@@ -1579,7 +1684,7 @@ mod tests {
                     },
                     cx,
                 );
-                assert!(!state.needs_measure);
+                assert!(!state.layout.needs_measure);
                 assert_eq!(state.matched_count(), 5);
 
                 // A custom child can read state outside the item, so it is
@@ -1591,12 +1696,12 @@ mod tests {
                     },
                     cx,
                 );
-                assert!(state.needs_measure);
+                assert!(state.layout.needs_measure);
                 assert_eq!(state.matched_count(), 1);
 
                 // Even when the host clones entries it built once, which
                 // keeps the same closure.
-                state.needs_measure = false;
+                state.layout.needs_measure = false;
                 let entries = state.model.entries.clone();
                 state.install_model(
                     CommandModel {
@@ -1605,7 +1710,7 @@ mod tests {
                     },
                     cx,
                 );
-                assert!(state.needs_measure);
+                assert!(state.layout.needs_measure);
 
                 // A changed label or icon style changes how the label wraps,
                 // and a changed disabled flag changes what can be highlighted.
@@ -1619,7 +1724,7 @@ mod tests {
                         item().icon(icon().ml_2()).disabled(true),
                     )],
                 ] {
-                    state.needs_measure = false;
+                    state.layout.needs_measure = false;
                     state.install_model(
                         CommandModel {
                             entries,
@@ -1627,7 +1732,7 @@ mod tests {
                         },
                         cx,
                     );
-                    assert!(state.needs_measure);
+                    assert!(state.layout.needs_measure);
                 }
                 assert_eq!(state.selected_index(), None);
             });
@@ -2193,7 +2298,7 @@ mod tests {
         let (selected_row, offset) = state.read_with(cx, |state, _| {
             (
                 state.matched[state.selected_index.unwrap()].row_ix,
-                state.scroll_handle.base_handle().offset().y,
+                state.layout.scroll_handle.base_handle().offset().y,
             )
         });
 
@@ -2327,7 +2432,7 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| _ = window.draw(cx));
 
-        let wide = cx.update(|_, cx| harness.read(cx).state.read(cx).row_sizes[0].height);
+        let wide = cx.update(|_, cx| harness.read(cx).state.read(cx).layout.row_sizes[0].height);
 
         cx.update(|_, cx| {
             harness.update(cx, |harness, cx| {
@@ -2339,7 +2444,7 @@ mod tests {
         cx.update(|window, cx| _ = window.draw(cx));
         cx.run_until_parked();
         cx.update(|window, cx| _ = window.draw(cx));
-        let narrow = cx.update(|_, cx| harness.read(cx).state.read(cx).row_sizes[0].height);
+        let narrow = cx.update(|_, cx| harness.read(cx).state.read(cx).layout.row_sizes[0].height);
 
         assert!(
             narrow > wide,
@@ -2364,7 +2469,8 @@ mod tests {
         cx.update(|window, cx| _ = window.draw(cx));
         cx.run_until_parked();
         cx.update(|window, cx| _ = window.draw(cx));
-        let smaller_rem = cx.update(|_, cx| harness.read(cx).state.read(cx).row_sizes[0].height);
+        let smaller_rem =
+            cx.update(|_, cx| harness.read(cx).state.read(cx).layout.row_sizes[0].height);
 
         cx.update(|window, cx| {
             window.set_rem_size(px(28.));
@@ -2372,7 +2478,8 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| _ = window.draw(cx));
-        let larger_rem = cx.update(|_, cx| harness.read(cx).state.read(cx).row_sizes[0].height);
+        let larger_rem =
+            cx.update(|_, cx| harness.read(cx).state.read(cx).layout.row_sizes[0].height);
 
         assert!(
             larger_rem > smaller_rem,
@@ -2394,7 +2501,8 @@ mod tests {
         cx.update(|window, cx| _ = window.draw(cx));
         cx.run_until_parked();
         cx.update(|window, cx| _ = window.draw(cx));
-        let wrapped_height = cx.update(|_, cx| harness.read(cx).state.read(cx).row_sizes[0].height);
+        let wrapped_height =
+            cx.update(|_, cx| harness.read(cx).state.read(cx).layout.row_sizes[0].height);
 
         cx.update(|window, cx| {
             harness.update(cx, |harness, cx| {
@@ -2405,7 +2513,8 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| _ = window.draw(cx));
-        let no_wrap_height = cx.update(|_, cx| harness.read(cx).state.read(cx).row_sizes[0].height);
+        let no_wrap_height =
+            cx.update(|_, cx| harness.read(cx).state.read(cx).layout.row_sizes[0].height);
         assert!(
             no_wrap_height < wrapped_height,
             "a changed inherited typography should remeasure the fixed-width row ({no_wrap_height:?} vs {wrapped_height:?})",
@@ -2424,7 +2533,7 @@ mod tests {
         cx.update(|window, cx| _ = window.draw(cx));
         cx.run_until_parked();
         cx.update(|window, cx| _ = window.draw(cx));
-        let height = cx.update(|_, cx| harness.read(cx).state.read(cx).row_sizes[0].height);
+        let height = cx.update(|_, cx| harness.read(cx).state.read(cx).layout.row_sizes[0].height);
 
         assert_eq!(height, px(44.));
     }
@@ -2457,7 +2566,7 @@ mod tests {
 
         cx.run_until_parked();
         cx.update(|window, cx| _ = window.draw(cx));
-        let row_sizes = cx.update(|_, cx| harness.read(cx).state.read(cx).row_sizes.clone());
+        let row_sizes = cx.update(|_, cx| harness.read(cx).state.read(cx).layout.row_sizes.clone());
 
         assert_eq!(row_sizes.len(), 5);
         assert!(row_sizes[0].height > px(0.));
@@ -2527,7 +2636,7 @@ mod tests {
                 (
                     state.selected_index,
                     state.selected_index(),
-                    state.row_sizes.clone(),
+                    state.layout.row_sizes.clone(),
                 )
             });
         assert_eq!(selected_matched_index, Some(1));
@@ -2596,7 +2705,12 @@ mod tests {
 
         let state = cx.update(|_, cx| harness.read(cx).state.clone());
         assert_eq!(
-            state.read_with(cx, |state, _| state.scroll_handle.base_handle().offset().y),
+            state.read_with(cx, |state, _| state
+                .layout
+                .scroll_handle
+                .base_handle()
+                .offset()
+                .y),
             px(0.),
         );
 
@@ -2616,7 +2730,13 @@ mod tests {
             Some(IndexPath::new(49).section(0))
         );
         assert!(
-            state.read_with(cx, |state, _| state.scroll_handle.base_handle().offset().y) < px(0.),
+            state.read_with(cx, |state, _| state
+                .layout
+                .scroll_handle
+                .base_handle()
+                .offset()
+                .y)
+                < px(0.),
             "selecting the last row should have scrolled the list",
         );
     }
@@ -2648,7 +2768,12 @@ mod tests {
         cx.update(|window, cx| _ = window.draw(cx));
 
         assert_eq!(
-            state.read_with(cx, |state, _| state.scroll_handle.base_handle().offset().y),
+            state.read_with(cx, |state, _| state
+                .layout
+                .scroll_handle
+                .base_handle()
+                .offset()
+                .y),
             px(0.),
             "reinstalling the model must keep the scroll position",
         );

@@ -12,6 +12,10 @@ use crate::text::{
     node::{BlockNode, NodeContext, SourceRangeSelection},
 };
 
+// Nocterm: bound the number of text leaves in each Taffy block layout pass.
+const PARAGRAPHS_PER_GROUP: usize = 32;
+const MIN_GROUPED_PARAGRAPHS: usize = 256;
+
 /// The parsed document AST.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub(crate) struct ParsedDocument {
@@ -195,7 +199,7 @@ impl ParsedDocument {
     ) -> impl IntoElement {
         let Some(list_state) = list_state else {
             let blocks_len = self.blocks.len();
-            return div().children(self.blocks.iter().enumerate().map(move |(ix, node)| {
+            let mut render_block = |ix, node: &BlockNode| {
                 let is_last = ix + 1 == blocks_len;
                 node.render_block(
                     NodeRenderOptions {
@@ -207,7 +211,26 @@ impl ParsedDocument {
                     window,
                     cx,
                 )
-            }));
+            };
+            if self.can_group_paragraphs(node_cx) {
+                // The TextView content wrapper supplies the paragraph width.
+                return div().w_full().children(
+                    self.blocks
+                        .chunks(PARAGRAPHS_PER_GROUP)
+                        .enumerate()
+                        .map(|(group, blocks)| {
+                            div().children(blocks.iter().enumerate().map(|(index, node)| {
+                                render_block(group * PARAGRAPHS_PER_GROUP + index, node)
+                            }))
+                        }),
+                );
+            }
+            return div().children(
+                self.blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, node)| render_block(ix, node)),
+            );
         };
 
         let options = NodeRenderOptions {
@@ -242,5 +265,18 @@ impl ParsedDocument {
             })
             .size_full(),
         )
+    }
+
+    fn can_group_paragraphs(&self, node_cx: &NodeContext) -> bool {
+        let gap = node_cx.style.paragraph_gap().0;
+        self.blocks.len() >= MIN_GROUPED_PARAGRAPHS
+            && gap.is_finite()
+            && gap >= 0.
+            && self.blocks.iter().all(|node| {
+                matches!(node, BlockNode::Paragraph(paragraph) if paragraph.children.iter().all(|child| {
+                    child.custom.is_none()
+                        && child.image.is_none()
+                }))
+            })
     }
 }

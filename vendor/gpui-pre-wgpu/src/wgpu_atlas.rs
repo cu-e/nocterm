@@ -38,6 +38,8 @@ struct WgpuAtlasTextures {
     pending_uploads: Vec<PendingUpload>,
     next_texture_generation: u64,
     #[cfg(target_os = "linux")]
+    device_errors: Option<Arc<crate::DeviceErrorState>>,
+    #[cfg(target_os = "linux")]
     content_revision: u64,
 }
 
@@ -63,16 +65,23 @@ impl WgpuAtlas {
             pending_uploads: Vec::new(),
             next_texture_generation: 0,
             #[cfg(target_os = "linux")]
+            device_errors: None,
+            #[cfg(target_os = "linux")]
             content_revision: 0,
         })))
     }
 
     pub fn from_context(context: &WgpuContext) -> Self {
-        Self::new(
+        let atlas = Self::new(
             context.device.clone(),
             context.queue.clone(),
             context.color_texture_format(),
-        )
+        );
+        #[cfg(target_os = "linux")]
+        {
+            atlas.0.lock().backend.device_errors = Some(Arc::clone(context.errors()));
+        }
+        atlas
     }
 
     pub fn before_frame(&self) {
@@ -92,6 +101,17 @@ impl WgpuAtlas {
     #[cfg(target_os = "linux")]
     pub(crate) fn content_revision(&self) -> u64 {
         self.0.lock().backend.content_revision
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn add_standard_color_page_for_test(&self) {
+        self.0.lock().backend.push_texture(
+            Size {
+                width: DevicePixels(1024),
+                height: DevicePixels(1024),
+            },
+            AtlasTextureKind::Polychrome,
+        );
     }
 
     #[cfg(all(test, target_os = "linux"))]
@@ -139,6 +159,7 @@ impl WgpuAtlas {
             textures.pending_uploads.clear();
             #[cfg(target_os = "linux")]
             {
+                textures.device_errors = Some(Arc::clone(context.errors()));
                 textures.content_revision = textures.content_revision.wrapping_add(1);
             }
         });
@@ -146,6 +167,16 @@ impl WgpuAtlas {
 }
 
 impl PlatformAtlas for WgpuAtlas {
+    #[cfg(target_os = "linux")]
+    fn device_lost(&self) -> bool {
+        self.0
+            .lock()
+            .backend
+            .device_errors
+            .as_ref()
+            .is_some_and(|errors| errors.device_lost())
+    }
+
     fn get_or_insert_with<'a>(
         &self,
         key: AtlasKey,
@@ -234,7 +265,23 @@ impl WgpuAtlasTextures {
             height: DevicePixels(max_texture_size),
         };
 
-        let size = min_size.min(&max_atlas_size).max(&DEFAULT_ATLAS_SIZE);
+        let mut size = min_size.min(&max_atlas_size).max(&DEFAULT_ATLAS_SIZE);
+        if cfg!(target_os = "linux")
+            && kind == AtlasTextureKind::Polychrome
+            && min_size.width.0 > DEFAULT_ATLAS_SIZE.width.0 / 2
+            && min_size.height.0 > DEFAULT_ATLAS_SIZE.height.0 / 2
+            && min_size.width.0 < DEFAULT_ATLAS_SIZE.width.0
+            && min_size.height.0 < DEFAULT_ATLAS_SIZE.height.0
+        {
+            // Another tile this large cannot fit beside this one. Keep one
+            // unused texel after each axis for the atlas's linear sampler.
+            let page = min_size.map(|axis| DevicePixels(axis.0 + 1));
+            if page.width.0 * page.height.0
+                <= DEFAULT_ATLAS_SIZE.width.0 * DEFAULT_ATLAS_SIZE.height.0 / 2
+            {
+                size = page;
+            }
+        }
         let format = match kind {
             AtlasTextureKind::Monochrome => wgpu::TextureFormat::R8Unorm,
             AtlasTextureKind::Subpixel | AtlasTextureKind::Polychrome => self.color_texture_format,

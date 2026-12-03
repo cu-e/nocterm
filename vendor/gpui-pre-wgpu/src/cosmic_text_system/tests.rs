@@ -217,11 +217,12 @@ fn adding_fonts_invalidates_cached_line_layouts() -> Result<()> {
 #[test]
 fn layout_line_with_mixed_direction_paragraphs() -> Result<()> {
     let text_system = text_system()?;
+    let ascii_prefix = "line 1234 ".repeat(64);
 
     for separator in SEPARATORS {
         for text in [
-            format!("\u{05d0}{separator}A"),
-            format!("A{separator}\u{05d0}"),
+            format!("\u{05d0}{separator}{ascii_prefix}A"),
+            format!("{ascii_prefix}A{separator}\u{05d0}"),
         ] {
             let layout = layout_text(&text_system, &text)?;
 

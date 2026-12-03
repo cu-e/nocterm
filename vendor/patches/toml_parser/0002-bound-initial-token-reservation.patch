@@ -1,0 +1,26 @@
+diff --git a/NOCTERM.md b/NOCTERM.md
+index 563c994e7338a751ec2495b36ca0249adbbe6226..729cb366b8ea043aea3f9c6ab8af57e30932f6fa 100644
+GIT binary patch
+delta 203
+zcmXZV!3n}p3<ltXAkr!R0i+;`coz@eyTG$AZG(M@B&p)bqwBbYdx_!#-}jzB7q7$Y
+zQ8fc0^h|;)wV?(hC%cj(1&VrLwOy`v8~CW<m@eo{C2AZ4z3I)7972>SSDhNNwo@Sq
+z$Bkn^QTzK|qZ!z7(n+!-1_H~TgVXpwQ?LrYNXH|2m9?;>pp4TUqe>4CW9c1gXtn&B
+Gy7~a9Gf3wE
+
+delta 7
+OcmZqYILfxcl^FmEb^=oX
+
+diff --git a/src/lexer/mod.rs b/src/lexer/mod.rs
+index 01e743629eb6a03bdf5a86d9cd3ab96802ca316d..80674bc86b49644a3df598962211e0d4cb9abc9a 100644
+GIT binary patch
+delta 246
+zcmZY3u}T9`5Cu>ITloXFw-k$PR@5S55kbhZF)2)87dE@&%iz9wvNMkm8~q2-M#Ntb
+z{EOtLLWp4DZSUo9-#$7opPlco<T*_-3gV#FvN%O4HLBn}i7Bce8a=_6vci02q___)
+zN+^qK2o@elx(E18n&K)%sbLEO3mcaWTqNDI4H;?@-F1)A;M%Y(uw+|+P4^h85XJt;
+z-2=nT;BJ<W^JzX9&8Cy$dVJeQRDL2{B0I-1vfjz*#p`==cG&eSNB{Rf>tr+B0$n;#
+A&j0`b
+
+delta 18
+acmZpe%Q$s5<A(VxlZ#k&Hg97+<pBUjHV0V%
+
+# End of generated Nocterm binary patch.

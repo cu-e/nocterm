@@ -14,7 +14,11 @@ pub(super) fn contains_paragraph_separator(text: &str) -> bool {
         return true;
     }
 
-    !text.is_ascii() && text.chars().any(is_paragraph_separator)
+    // The byte scan has covered every ASCII paragraph separator.
+    !text.is_ascii()
+        && text
+            .chars()
+            .any(|character| !character.is_ascii() && is_paragraph_separator(character))
 }
 
 pub(super) fn clip_font_runs(font_runs: &[FontRun], range: Range<usize>) -> SmallVec<[FontRun; 4]> {

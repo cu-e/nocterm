@@ -236,3 +236,9 @@ priority = -1
 [lints.rust.unexpected_cfgs]
 level = "allow"
 priority = 0
+
+# Use the same migrated GPUI graph when testing this fork standalone.
+[patch.crates-io]
+gpui-pre = { path = "../gpui-pre" }
+gpui-pre-scheduler = { path = "../gpui-pre-scheduler" }
+gpui-pre-zlog = { path = "../gpui-pre-zlog" }

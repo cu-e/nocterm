@@ -1,3 +1,4 @@
+// Modified by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
 use std::rc::Rc;
 
 use gpui::{
@@ -142,8 +143,14 @@ impl Button {
         crate::state_style::resolve_style(
             &self.style,
             [
-                self.selected.then_some(&self.semantic_styles.selected),
-                self.disabled.then_some(&self.semantic_styles.disabled),
+                self.semantic_styles
+                    .selected
+                    .as_deref()
+                    .filter(|_| self.selected),
+                self.semantic_styles
+                    .disabled
+                    .as_deref()
+                    .filter(|_| self.disabled),
             ]
             .into_iter()
             .flatten(),
@@ -164,23 +171,32 @@ impl Selectable for Button {
 /// Semantic styles supported by [`Button`].
 #[derive(Default)]
 pub struct ButtonStyles {
-    selected: StyleRefinement,
-    disabled: StyleRefinement,
+    // Most buttons supply no semantic override for the current state. Store
+    // only supplied refinements instead of copying two large empty values
+    // through every element builder.
+    selected: Option<Box<StyleRefinement>>,
+    disabled: Option<Box<StyleRefinement>>,
 }
 
 impl ButtonStyles {
     /// Refines the root style when the button is selected.
     pub fn selected(mut self, build: impl FnOnce(StateStyle) -> StateStyle) -> Self {
-        self.selected
-            .refine(&build(StateStyle::default()).into_refinement());
+        Self::refine(&mut self.selected, build(StateStyle::default()));
         self
     }
 
     /// Refines the root style when the button is disabled.
     pub fn disabled(mut self, build: impl FnOnce(StateStyle) -> StateStyle) -> Self {
-        self.disabled
-            .refine(&build(StateStyle::default()).into_refinement());
+        Self::refine(&mut self.disabled, build(StateStyle::default()));
         self
+    }
+
+    fn refine(slot: &mut Option<Box<StyleRefinement>>, style: StateStyle) {
+        let refinement = style.into_refinement();
+        match slot {
+            Some(existing) => existing.refine(&refinement),
+            None => *slot = Some(Box::new(refinement)),
+        }
     }
 }
 
@@ -493,6 +509,41 @@ mod tests {
                 .background,
             Some(disabled_color.into())
         );
+    }
+
+    #[gpui::test]
+    fn repeated_semantic_styles_preserve_earlier_painted_properties(cx: &mut TestAppContext) {
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Button::new("semantic")
+                    .size(px(40.))
+                    .selected(true)
+                    .disabled(true)
+                    .styles(|styles| styles.selected(|style| style.bg(gpui::rgb(0x123456))))
+                    .styles(|styles| {
+                        styles.selected(|style| style.border_1().border_color(gpui::rgb(0x654321)))
+                    })
+                    .styles(|styles| styles.disabled(|style| style.bg(gpui::rgb(0xabcdef))))
+            }
+        }
+
+        let (_, context) = cx.add_window_view(|_, _| Host);
+        context.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            let quads = window.painted_quads();
+            let background = quads
+                .iter()
+                .find(|quad| quad.background == gpui::rgb(0xabcdef).into())
+                .expect("disabled background");
+            assert!(
+                quads.iter().any(|quad| {
+                    quad.bounds == background.bounds
+                        && quad.border_color == gpui::rgb(0x654321).into()
+                }),
+                "earlier selected border must survive the later disabled background"
+            );
+        });
     }
 
     #[gpui::test]

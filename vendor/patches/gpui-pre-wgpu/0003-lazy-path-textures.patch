@@ -1,0 +1,25 @@
+diff --git a/src/wgpu_renderer/frame.rs b/src/wgpu_renderer/frame.rs
+index 2fc63b9c8e98650a0b234c3818b2ad698c4251a8..435457cfa3ac4fe7a2c905c7b8be8f3c40d36574 100644
+GIT binary patch
+delta 131
+zcmeCFo?f$|j5S?fU%@Xwxg@nH*GeH#p&+p&LpQA`HC3TFIW;d;AuqKowMe0~IJH=z
+zBqLQJtu!Y`w>YyZRiP-cxFoemAu%sS!8h2^QK2NUC_S~LSdU8q3Nq6a6v1Zbfy^wP
+ZWG*$?UXXQiHLJ?xMib%9D_EbH0|47BET8}Y
+
+delta 16
+XcmbPU(^I{njCJyNR?W>?Y;Vm0Ky?QN
+
+diff --git a/src/wgpu_renderer/tests.rs b/src/wgpu_renderer/tests.rs
+index 13ff7d1207ab51e8d3262abf713bc76577d8d750..886f7792e31e3d684b9ff81bbdebf66db3472333 100644
+GIT binary patch
+delta 357
+zcmZWky-EW?5bjU0(avVGHoKskGKKgI1}!a);r26GyxWblb7J5^z&DV*h~T663YI>E
+zn4BEODF){IWnQMAH*a4D({Qh9h`LP;3}ca4th!Q+=)quDC5B_<)N+OFJf1=YH$w!I
+zprpD^6-nZ9=QVcodZN~&-Q{{Zq?lb0u(6Kf(sTpfsfMJQBacj>_GVDINDUn2G7B4f
+z{!ghFB=a&v0XOhrO#-dD9&R#`{$sIw5&E$uf01In>>m$t_S+7xe!`XDSz1QcL%Y4)
+armnX8`oS1$i&asa-EEGJC-39KkJE3S$!<#k
+
+delta 16
+YcmaD7)D*Dc4fo^}5$DYlc`r)?07EbbJpcdz
+
+# End of generated Nocterm binary patch.

@@ -269,8 +269,9 @@ path = "tests/theme_compat.rs"
 [dependencies.anyhow]
 version = "1"
 
-[dependencies.chrono]
-version = "0.4.38"
+[dependencies.jiff]
+version = "1.1"
+features = ["js"]
 
 [dependencies.enum-iterator]
 version = "2.1.0"
@@ -584,3 +585,12 @@ useless_conversion = "allow"
 [lints.clippy.style]
 level = "allow"
 priority = -1
+
+[patch.crates-io]
+gpui-base = { path = "../gpui-base" }
+gpui-pre = { path = "../gpui-pre" }
+gpui-pre-linux = { path = "../gpui-pre-linux" }
+gpui-pre-scheduler = { path = "../gpui-pre-scheduler" }
+gpui-pre-wgpu = { path = "../gpui-pre-wgpu" }
+gpui-pre-windows = { path = "../gpui-pre-windows" }
+gpui-pre-zlog = { path = "../gpui-pre-zlog" }

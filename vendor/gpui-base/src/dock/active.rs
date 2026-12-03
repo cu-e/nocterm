@@ -1,4 +1,6 @@
-use std::collections::HashMap;
+// Modified by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
+
+use std::collections::{HashMap, HashSet};
 
 use super::layout::PanelId;
 
@@ -20,6 +22,7 @@ use super::layout::PanelId;
 pub(crate) struct ActiveTracker {
     notified: HashMap<PanelId, bool>,
     sync_scheduled: bool,
+    prune_pending: bool,
 }
 
 impl ActiveTracker {
@@ -48,7 +51,10 @@ impl ActiveTracker {
         displayed: Option<PanelId>,
     ) -> Vec<(PanelId, bool)> {
         // A panel that left the group is forgotten, not deactivated.
-        self.notified.retain(|panel, _| panels.contains(panel));
+        if std::mem::take(&mut self.prune_pending) && !self.notified.is_empty() {
+            let members: HashSet<_> = panels.iter().copied().collect();
+            self.notified.retain(|panel, _| members.contains(panel));
+        }
 
         let mut deactivations = Vec::new();
         let mut activation = None;
@@ -81,11 +87,18 @@ impl ActiveTracker {
         deactivations
     }
 
+    /// Reconcile departures against the final membership when the scheduled
+    /// delivery runs. Display changes within that membership need no prune.
+    pub(crate) fn membership_changed(&mut self) {
+        self.prune_pending = true;
+    }
+
     /// Record what a panel was last told, without emitting anything. Used
     /// when a panel moves between groups while displayed, so the move does
     /// not look like an edge to the destination group.
     pub(crate) fn seed(&mut self, panel: PanelId, active: bool) {
         self.notified.insert(panel, active);
+        self.membership_changed();
     }
 
     /// What this tracker last told `panel`, if anything. A pure read: it does
@@ -161,6 +174,7 @@ mod tests {
         let mut tracker = ActiveTracker::default();
         tracker.reconcile(&[panel(1), panel(2)], Some(panel(1)));
 
+        tracker.membership_changed();
         let changes = tracker.reconcile(&[panel(2)], Some(panel(2)));
 
         assert_eq!(
