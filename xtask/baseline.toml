@@ -7,11 +7,11 @@ nocterm-agent = 8
 nocterm-ai = 1
 nocterm-connections = 5
 nocterm-design = 1
-nocterm-files = 5
+nocterm-files = 4
 nocterm-keymap = 1
 nocterm-keymap-ui = 1
 nocterm-local = 2
-nocterm-monitor = 3
+nocterm-monitor = 2
 nocterm-monitor-ui = 2
 nocterm-settings-ui = 1
 nocterm-snippets-ui = 4
@@ -20,7 +20,7 @@ nocterm-terminal = 7
 nocterm-themes = 1
 nocterm-ui = 2
 nocterm-vault-broker = 1
-nocterm-vt = 5
+nocterm-vt = 2
 nocterm-workspace = 4
 
 [domain_dependencies]
