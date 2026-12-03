@@ -16,8 +16,8 @@ presenting a form error; malformed numeric text never becomes a saved override.
 `nocterm-ui` projects tokens/settings into the standard GPUI Kit theme and
 accepts an explicitly installed SettingsHandle and returns its retained UiReady witness; it provides shared icons, terminal styling, standalone drag previews and operational
 notices. One retained ThemeUi owns catalog, settings and Design paint subscriptions.
-Catalog changes resolve effective tokens; published settings resolve and paint directly
-when tokens remain unchanged. Design observation paints only, preserving the one-way
+Catalog and theme selection changes resolve effective tokens. Published changes to
+appearance mode or card geometry repaint directly. Design observation paints only, preserving the one-way
 projection. Appearance callbacks apply the same supplied settings owner. UI initialization
 paints initial supplied policy; live changes require retaining ThemeUi. Terminal styling
 and form surfaces use supplied TerminalSettings plus the current paint tokens/theme. Optional toolkit button metrics are projected from design tokens once;
@@ -115,6 +115,9 @@ comparison. Snapshots rotate only after successful submission with an unchanged
 atlas revision, and invalidation releases their storage.
 The [WGPU patch notes](../../vendor/gpui-pre-wgpu/NOCTERM_PATCH.md) record the Linux
 scope, provenance and tests. Linux scroll-copy is not enabled.
+The [Wayland platform patch](../../vendor/gpui-pre-linux/NOCTERM_PATCH.md)
+keeps clipboard and drag transfers in the platform event loop with bounded
+nonblocking writes so a slow reader cannot delay unrelated input.
 Measured retained scrolling still increased CPU per event by about 3.3–3.8%
 on the tested Radeon/Vulkan system, so it is not enabled by default.
 The shared GPUI Div scroll handler uses the same snapped and rounded bounds as
@@ -415,6 +418,9 @@ agent resolution and credential policy remain in the AI domain and Agent page.
 `SettingsPageSpec` supports the same plain lazy guest factories and contextual builtin
 factories. The latter receive only their original SettingsHandle and per-Item save
 feedback. The additive flush operation leaves existing guest lifecycle contracts intact.
+The complete factory can request the host's available height with
+`SettingsPageSpec::with_viewport` and scroll its own contents
+([ADR 0166](../adr/0166-settings-pages-can-own-a-bounded-scroll-viewport.md)).
 `SettingsPage::reveal(anchor, window, cx)` lets a page bring forward the part an anchor
 names (a plugin id on the Plugins page, `layout/<id>` for an item in the editor of Appearance); the default returns `false` and the host
 `SettingsPageHandle::reveal` forwards it to a constructed page

@@ -24,7 +24,8 @@ See [private file publication](../adr/0015-private-file-publication.md).
 `persist::RevisionedFile` retains observed top-level table fingerprints and coordinates
 configuration publication with a persistent sibling OS lock. Settings compare owned tables;
 profiles compare the whole document. External changes return a typed conflict and preserve
-the newer file. Unknown settings tables retain their current formatting and values. This
+the newer file. Unknown settings tables retain their current formatting and values. Saving
+leaves those parsed tables untouched and retains their freshly checked fingerprints. This
 coordinates Nocterm writers; a non-cooperating editor can still race the final rename.
 See [ADR0137](../adr/0137-observed-configuration-publication.md).
 `AtomicPublication::publish_new` instead refuses every existing destination and
@@ -52,6 +53,11 @@ the crate that uses it: `[ssh]`, `[local]` and `[logging]` in `nocterm-session`,
 `[vault]` in `nocterm-vault-ui`. Owners register their sections at startup and
 read them with `cx.setting::<S>()`; `cargo xtask architecture` fails if the
 settings reference does not list a section.
+Document copies share immutable original tables and registered section values;
+an edit copies only its own typed section before sanitizing and replacing it.
+Semantic comparison and broken-table ownership remain value-based. Immutable
+diagnostic projections are shared by value-only edits and rebuilt after section
+registration or repair of a broken table.
 
 `nocterm-core::bounded_io` supplies in-memory counting and byte-buffer writers with
 caller-supplied caps. Refused writes preserve the accepted prefix; consumers own
