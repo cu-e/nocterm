@@ -115,17 +115,7 @@ pub fn register(
     let observed_connections = installed.connections().downgrade();
     cx.subscribe(&cx.entity(), move |_, _, event, cx| {
         if *event == nocterm_workspace::WorkspaceEvent::ItemsChanged {
-            let (projection, facts, connections) = (
-                projection.clone(),
-                observed_facts.clone(),
-                observed_connections.clone(),
-            );
-            // App::defer escapes the subscriber lease; weak collaborators cannot retain app teardown.
-            gpui_kit::App::defer(cx, move |cx| {
-                if let (Some(connections), Some(facts)) = (connections.upgrade(), facts.upgrade()) {
-                    projection.scan(&connections, &facts, cx);
-                }
-            });
+            projection.schedule_workspace_scan(&observed_connections, &observed_facts, cx);
         }
     })
     .detach();

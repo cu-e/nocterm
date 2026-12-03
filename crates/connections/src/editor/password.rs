@@ -6,7 +6,8 @@
 //! attach.
 use crate::{SavedPassword, SavedPasswords};
 use gpui_kit::{
-    AppContext as _, Context, Entity, Subscription, Task, Window,
+    AppContext as _, Context, Entity, ScrollStrategy, Subscription, Task, UniformListScrollHandle,
+    Window,
     component::input::{InputEvent, InputState},
 };
 use nocterm_session::{CredentialId, Secret};
@@ -19,13 +20,22 @@ pub(super) struct PasswordField {
     /// The saved password the connection signs in with, until another is chosen or it is
     /// forgotten.
     chosen: Option<CredentialId>,
-    listed: Vec<SavedPassword>,
+    listed: Vec<ListedPassword>,
+    /// Positions within `listed`. With no query, every position is visible.
+    matches: Option<Vec<usize>>,
+    normalized_query: String,
+    scroll: UniformListScrollHandle,
     /// What the list is narrowed to.
     query: Entity<InputState>,
     /// Bumped by every listing, so that a superseded answer is dropped.
     epoch: u64,
     listing: Option<Task<()>>,
     _query_changed: Subscription,
+}
+
+struct ListedPassword {
+    record: SavedPassword,
+    normalized_label: String,
 }
 
 impl PasswordField {
@@ -41,9 +51,15 @@ impl PasswordField {
                 .masked(true)
         });
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search saved passwords"));
-        let query_changed = cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
+        let query_changed = cx.subscribe(&query, |this, query, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                cx.notify();
+                let normalized = query.read(cx).value().trim().to_lowercase();
+                if this.normalized_query != normalized {
+                    this.normalized_query = normalized;
+                    this.update_matches();
+                    this.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
             }
         });
         Self {
@@ -51,6 +67,9 @@ impl PasswordField {
             input,
             chosen,
             listed: Vec::new(),
+            matches: None,
+            normalized_query: String::new(),
+            scroll: UniformListScrollHandle::new(),
             query,
             epoch: 0,
             listing: None,
@@ -66,30 +85,52 @@ impl PasswordField {
         self.chosen
     }
 
-    pub(super) fn listed(&self) -> &[SavedPassword] {
-        &self.listed
+    pub(super) fn has_saved_passwords(&self) -> bool {
+        !self.listed.is_empty()
     }
 
     pub(super) fn query(&self) -> &Entity<InputState> {
         &self.query
     }
 
-    /// The listed passwords whose name has the searched text, with their place in the list.
-    pub(super) fn matching(&self, cx: &gpui_kit::App) -> Vec<(usize, &SavedPassword)> {
-        let query = self.query.read(cx).value().trim().to_lowercase();
-        self.listed
-            .iter()
-            .enumerate()
-            .filter(|(_, password)| {
-                query.is_empty() || password.label.to_lowercase().contains(&query)
-            })
-            .collect()
+    pub(super) fn scroll(&self) -> UniformListScrollHandle {
+        self.scroll.clone()
+    }
+
+    pub(super) fn matching_count(&self) -> usize {
+        self.matches.as_ref().map_or(self.listed.len(), Vec::len)
+    }
+
+    /// A filtered row with its original position for the editor's element ID.
+    pub(super) fn matching_password(&self, position: usize) -> Option<(usize, &SavedPassword)> {
+        let index = match &self.matches {
+            Some(matches) => *matches.get(position)?,
+            None => position,
+        };
+        self.listed.get(index).map(|row| (index, &row.record))
+    }
+
+    fn update_matches(&mut self) {
+        if self.normalized_query.is_empty() {
+            self.matches = None;
+            return;
+        }
+        let matches = self.matches.get_or_insert_with(Vec::new);
+        matches.clear();
+        matches.extend(self.listed.iter().enumerate().filter_map(|(index, row)| {
+            row.normalized_label
+                .contains(&self.normalized_query)
+                .then_some(index)
+        }));
     }
 
     /// The saved password the connection signs in with, as listed.
     pub(super) fn chosen_listed(&self) -> Option<&SavedPassword> {
         let chosen = self.chosen?;
-        self.listed.iter().find(|password| password.id == chosen)
+        self.listed
+            .iter()
+            .map(|row| &row.record)
+            .find(|password| password.id == chosen)
     }
 
     /// The password typed to keep, if any.
@@ -98,12 +139,12 @@ impl PasswordField {
         (!typed.is_empty()).then(|| Secret::new(typed))
     }
 
-    /// Signs in with the saved password at `index` of the list; a typed one is dropped.
-    pub(super) fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(password) = self.listed.get(index) else {
+    /// Signs in with a password from the current vault list; a typed one is dropped.
+    pub(super) fn choose(&mut self, id: CredentialId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.listed.iter().any(|row| row.record.id == id) {
             return;
-        };
-        self.chosen = Some(password.id);
+        }
+        self.chosen = Some(id);
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
@@ -124,7 +165,14 @@ impl PasswordField {
             let listed = listed.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
                 if this.epoch == epoch {
-                    this.listed = listed;
+                    this.listed = listed
+                        .into_iter()
+                        .map(|record| ListedPassword {
+                            normalized_label: record.label.to_lowercase(),
+                            record,
+                        })
+                        .collect();
+                    this.update_matches();
                     cx.notify();
                 }
             });

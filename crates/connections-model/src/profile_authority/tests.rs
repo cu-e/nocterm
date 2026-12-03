@@ -111,3 +111,63 @@ fn changing_only_the_jump_hosts_starts_a_new_endpoint() {
     assert_eq!(stamp.icon_override, 0);
     assert_eq!(stamp.country_override, 0);
 }
+
+#[test]
+#[ignore = "manual release benchmark"]
+fn measure_large_connection_catalog_operations() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+
+    let mut catalog = Profiles::default();
+    for index in 0..4096u32 {
+        let mut row = profile();
+        row.id = crate::profiles::ProfileId::from_bytes(u128::from(index).to_be_bytes());
+        row.name = format!("Synthetic connection {index:04}");
+        row.description = format!("Test host for profile {index:04}");
+        row.group = Some(format!("Group {:02}", index % 32));
+        catalog.upsert(row);
+    }
+    let mut edited = catalog.clone();
+    let mut last = catalog.iter().last().unwrap().clone();
+    last.target.host = "new-host".into();
+    let id = last.id;
+    edited.upsert(last);
+    let original = ObservationEpochs::imported(&catalog);
+    let publication = original.publication(0, &catalog);
+    let mut samples: [Vec<_>; 3] = std::array::from_fn(|_| Vec::with_capacity(17));
+    for _ in 0..17 {
+        let start = Instant::now();
+        let groups = black_box(catalog.grouped(" CONNECTION 4095 ")).1;
+        samples[0].push(start.elapsed());
+        assert_eq!(groups[0].1[0].id, id);
+
+        let start = Instant::now();
+        let retained = black_box(&publication).clone();
+        samples[1].push(start.elapsed());
+        let mut epochs = original.clone();
+        let start = Instant::now();
+        epochs.transition(&catalog, &edited, 1);
+        samples[2].push(start.elapsed());
+        assert_eq!(retained.get(id).unwrap().target.host, "host");
+        assert_eq!(
+            epochs
+                .publication(1, &edited)
+                .get(id)
+                .unwrap()
+                .stamp
+                .endpoint,
+            1
+        );
+    }
+    for (label, timings) in ["search", "retain publication", "edit endpoint"]
+        .into_iter()
+        .zip(&mut samples)
+    {
+        timings.sort_unstable();
+        writeln!(
+            std::io::stdout().lock(),
+            "4096 profiles, {label}: {:?}",
+            timings[8]
+        )
+        .unwrap();
+    }
+}

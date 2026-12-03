@@ -12,7 +12,10 @@ impl ProfileAuthority {
     }
     /// Reads the ACTUAL distinct carrier on every call, even before observers execute.
     pub(super) fn synchronize(&mut self, cx: &App) -> (ProfilePublication, Vec<ProfileId>, bool) {
-        let current = self.carrier.read(cx).current().clone();
+        let current = self.carrier.read(cx).current();
+        if current == &self.last {
+            return (current.clone(), Vec::new(), false);
+        }
         let removed = self
             .last
             .iter()
@@ -24,8 +27,7 @@ impl ProfileAuthority {
                 .then_some(id)
             })
             .collect();
-        let changed = current != self.last;
         self.last = current.clone();
-        (current, removed, changed)
+        (current.clone(), removed, true)
     }
 }

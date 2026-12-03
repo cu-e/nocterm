@@ -22,6 +22,8 @@ use nocterm_session::{RelayDialer as _, RelayError, RelayRefusal, Secret, Target
 mod account;
 #[path = "hub/chats.rs"]
 mod chats;
+#[path = "hub/replica_performance.rs"]
+mod replica_performance;
 #[path = "hub/revocation.rs"]
 mod revocation;
 

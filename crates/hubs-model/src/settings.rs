@@ -43,10 +43,12 @@ pub struct HubRecord {
 
 impl HubRecord {
     pub fn new(address: HubAddress, trust: TrustPolicy, label: impl Into<String>) -> Self {
+        let mut label = label.into();
+        sanitize_label(&mut label);
         Self {
             address,
             trust,
-            label: clean_label(&label.into()),
+            label,
             color: None,
         }
     }
@@ -72,8 +74,29 @@ impl HubRecord {
 }
 
 fn clean_label(label: &str) -> String {
-    let printable: String = label.chars().filter(|c| !c.is_control()).collect();
-    printable.trim().chars().take(MAX_LABEL_CHARS).collect()
+    let mut label = label.to_owned();
+    sanitize_label(&mut label);
+    label
+}
+
+fn sanitize_label(label: &mut String) {
+    label.retain(|c| !c.is_control());
+    let start = label.len() - label.trim_start().len();
+    let end = label.trim_end().len();
+    if start >= end {
+        label.clear();
+    } else {
+        label.truncate(end);
+        if start != 0 {
+            drop(label.drain(..start));
+        }
+        if let Some((end, _)) = label.char_indices().nth(MAX_LABEL_CHARS) {
+            label.truncate(end);
+        }
+    }
+    if label.capacity() > MAX_LABEL_CHARS * 4 {
+        label.shrink_to_fit();
+    }
 }
 
 /// The shape of one `[[hubs.servers]]` table.
@@ -255,10 +278,18 @@ impl SettingsSection for HubsSettings {
     /// Keeps the first server of each address, shortens labels and bounds the key lock.
     fn sanitize(&mut self) {
         self.key_lock_minutes = self.key_lock_minutes.min(MAX_KEY_LOCK_MINUTES);
-        let mut seen = HashSet::new();
-        self.servers.retain(|record| seen.insert(record.id()));
+        let unique = {
+            let mut seen = HashSet::with_capacity(self.servers.len());
+            self.servers
+                .iter()
+                .all(|record| seen.insert(&record.address))
+        };
+        if !unique {
+            let mut seen = HashSet::new();
+            self.servers.retain(|record| seen.insert(record.id()));
+        }
         for record in &mut self.servers {
-            record.label = clean_label(&record.label);
+            sanitize_label(&mut record.label);
         }
     }
 }

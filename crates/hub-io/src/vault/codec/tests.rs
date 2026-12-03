@@ -6,14 +6,10 @@ use super::*;
 
 fn round_trip(binding: CredentialBinding) {
     let bytes = encode("label", &binding, &Secret::new("s3cret")).unwrap();
-    match decode(&bytes) {
-        Decoded::Known(record) => {
-            assert_eq!(record.label, "label");
-            assert_eq!(record.binding, binding);
-            assert_eq!(record.secret.expose(), "s3cret");
-        }
-        Decoded::Unrecognized => panic!("a record this client wrote must read back"),
-    }
+    let record = decode(&bytes).expect("a record this client wrote must read back");
+    assert_eq!(metadata(&bytes), Some(("label".into(), binding.clone())));
+    assert_eq!(record.binding, binding);
+    assert_eq!(record.secret.expose(), "s3cret");
 }
 
 #[test]
@@ -34,19 +30,19 @@ fn every_binding_kind_round_trips() {
 #[test]
 fn a_binding_of_an_unknown_kind_is_unrecognized() {
     let text = br#"{"v":1,"label":"x","binding":{"kind":"hardware_token","slot":3},"secret":"s"}"#;
-    assert!(matches!(decode(text), Decoded::Unrecognized));
+    assert!(decode(text).is_none());
 }
 
 #[test]
 fn a_newer_format_version_is_unrecognized() {
     let text = br#"{"v":2,"label":"x","binding":{"kind":"private_key","public_key":"k"},"secret":"s","extra":1}"#;
-    assert!(matches!(decode(text), Decoded::Unrecognized));
+    assert!(decode(text).is_none());
 }
 
 #[test]
 fn text_that_is_not_a_record_is_unrecognized() {
-    assert!(matches!(decode(b"not json"), Decoded::Unrecognized));
-    assert!(matches!(decode(br#"{"v":1}"#), Decoded::Unrecognized));
+    assert!(decode(b"not json").is_none());
+    assert!(decode(br#"{"v":1}"#).is_none());
 }
 
 #[test]
@@ -69,9 +65,8 @@ fn a_password_the_web_panel_keeps_reads_here_bound_to_its_address() {
             "binding": {"kind": "password", "target": target},
             "secret": "s3cret",
         });
-        let Decoded::Known(record) = decode(plain.to_string().as_bytes()) else {
-            panic!("the web panel's record reads here");
-        };
+        let record =
+            decode(plain.to_string().as_bytes()).expect("the web panel's record reads here");
         assert_eq!(
             record.binding,
             CredentialBinding::password([Target::new("ops", "prod.example.com", port)])
@@ -91,14 +86,15 @@ fn a_key_the_web_panel_keeps_reads_here_bound_to_its_public_half() {
         "binding": {"kind": "private_key", "public_key": public_key},
         "secret": "-----BEGIN OPENSSH PRIVATE KEY-----\n…\n-----END OPENSSH PRIVATE KEY-----\n",
     });
-    let Decoded::Known(record) = decode(plain.to_string().as_bytes()) else {
-        panic!("the web panel's key reads here");
-    };
+    let record = decode(plain.to_string().as_bytes()).expect("the web panel's key reads here");
     assert_eq!(
         record.binding,
         CredentialBinding::PrivateKey {
             public_key: public_key.to_owned(),
         }
     );
-    assert_eq!(record.label, "prod");
+    assert_eq!(
+        metadata(plain.to_string().as_bytes()),
+        Some(("prod".into(), record.binding))
+    );
 }

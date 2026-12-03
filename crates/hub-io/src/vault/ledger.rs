@@ -10,11 +10,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use nocterm_hubs_model::HubError;
-use nocterm_keys::random_bytes;
+use nocterm_keys::{CollectionKey, random_bytes};
 use nocterm_session::{CredentialId, Secret};
 use nocterm_vault::{CredentialBinding, CredentialInfo, VaultError};
 
-use super::codec::{self, Decoded, KIND};
+use super::codec::{self, KIND};
 use crate::account::{OpenKeys, Slot, source::CapturedAccount};
 mod access;
 use super::snapshot_budget::{SnapshotBudget, merge_vault};
@@ -25,6 +25,8 @@ use access::LedgerAccess;
 
 /// How often a write retries after another device changed the same record.
 const WRITE_ATTEMPTS: usize = 2;
+const LIST_WORK_PER_POLL: usize = 64 * 1024;
+const MIN_RECORD_WORK: usize = 1024;
 
 pub(crate) struct Ledger {
     access: LedgerAccess,
@@ -138,22 +140,30 @@ impl Ledger {
         Ok(())
     }
 
-    /// Opens one cached object: `Ok(None)` when it is a tombstone or another kind, and an
-    /// error when it does not authenticate.
-    fn open(
+    fn key(keys: &OpenKeys, vault: &VaultCopy) -> Result<Arc<CollectionKey>, VaultError> {
+        keys.own_collection(&vault.collection_id, &vault.key_envelope)
+            .map_err(|_| VaultError::Authentication)
+    }
+
+    /// Opens one cached credential, rejecting ciphertext that does not authenticate.
+    fn open<T>(
         keys: &OpenKeys,
-        collection: &str,
-        envelope: &[u8],
+        vault: &VaultCopy,
         object_id: &str,
         object: &ObjectCopy,
-    ) -> Result<Option<Decoded>, VaultError> {
+        decode: impl FnOnce(&[u8]) -> Option<T>,
+    ) -> Result<Option<T>, VaultError> {
         if object.deleted || object.kind != KIND {
             return Ok(None);
         }
-        let key = keys
-            .own_collection(collection, envelope)
-            .map_err(|_| VaultError::Authentication)?;
-        codec::open_sealed(&key, collection, object_id, object)
+        let key = Self::key(keys, vault)?;
+        codec::open_sealed(
+            &key,
+            &vault.collection_id,
+            object_id,
+            &object.ciphertext,
+            decode,
+        )
     }
 
     fn cached(&self) -> Result<Option<Arc<VaultCopy>>, VaultError> {
@@ -162,27 +172,41 @@ impl Ledger {
     }
 
     pub(super) async fn list(&self) -> Result<Vec<CredentialInfo>, VaultError> {
+        let _listing = self.access.vault_list().await?;
         let _operation = self.access.operation().await?;
         let keys = self.keys()?;
         self.sync(&keys).await?;
         let Some(vault) = self.cached()? else {
             return Ok(Vec::new());
         };
+        let mut collection_key = None;
         let mut listed = Vec::new();
+        let mut budget = LIST_WORK_PER_POLL;
         for (object_id, object) in &vault.objects {
-            if let Some(Decoded::Known(record)) = Self::open(
-                &keys,
+            if object.deleted || object.kind != KIND {
+                continue;
+            }
+            // Charge for decoding each record as well as handling its sealed bytes.
+            // A single record's authentication stays atomic even when it exceeds the budget.
+            let work = object.ciphertext.len().max(MIN_RECORD_WORK);
+            if work > budget && budget < LIST_WORK_PER_POLL {
+                tokio::task::yield_now().await;
+                budget = LIST_WORK_PER_POLL;
+            }
+            budget = budget.saturating_sub(work);
+            let key = match &collection_key {
+                Some(key) => key,
+                None => collection_key.insert(Self::key(&keys, &vault)?),
+            };
+            if let Some((label, binding)) = codec::open_sealed(
+                key,
                 &vault.collection_id,
-                &vault.key_envelope,
                 object_id,
-                object,
+                &object.ciphertext,
+                codec::metadata,
             )? && let Ok(id) = object_id.parse::<CredentialId>()
             {
-                listed.push(CredentialInfo {
-                    id,
-                    label: record.label,
-                    binding: record.binding,
-                });
+                listed.push(CredentialInfo { id, label, binding });
             }
         }
         Ok(listed)
@@ -227,25 +251,9 @@ impl Ledger {
 
     /// The readable record `object_id` of the cached vault.
     fn record(&self, keys: &Arc<OpenKeys>, object_id: &str) -> Result<codec::Record, VaultError> {
-        let personal = self.access.read(|cache| {
-            let vault = cache?.vault.as_ref()?;
-            let object = vault
-                .objects
-                .get(object_id)
-                .filter(|object| !object.deleted)?;
-            Some((
-                vault.collection_id.clone(),
-                vault.key_envelope.clone(),
-                object.clone(),
-            ))
-        })?;
-        let Some((collection, envelope, object)) = personal else {
-            return Err(VaultError::NotFound);
-        };
-        match Self::open(keys, &collection, &envelope, object_id, &object)? {
-            Some(Decoded::Known(record)) => Ok(record),
-            Some(Decoded::Unrecognized) | None => Err(VaultError::NotFound),
-        }
+        let vault = self.cached()?.ok_or(VaultError::NotFound)?;
+        let object = vault.objects.get(object_id).ok_or(VaultError::NotFound)?;
+        Self::open(keys, &vault, object_id, object, codec::decode)?.ok_or(VaultError::NotFound)
     }
 
     pub(super) async fn put(
@@ -350,14 +358,8 @@ impl Ledger {
                 Err(VaultError::NotFound)
             };
         }
-        match Self::open(
-            keys,
-            &vault.collection_id,
-            &vault.key_envelope,
-            object_id,
-            object,
-        )? {
-            Some(Decoded::Known(_)) => Ok(object.version),
+        match Self::open(keys, &vault, object_id, object, codec::metadata)? {
+            Some(_) => Ok(object.version),
             _ if creating => Err(VaultError::Format),
             _ => Err(VaultError::NotFound),
         }

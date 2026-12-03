@@ -1,14 +1,16 @@
 //! Retained service handles, explicit policy and shared presentation/retry ownership.
 use crate::{Connections, EditorInputs, PreparedConnections};
-use gpui_kit::{App, Entity, Image, Subscription};
+use gpui_kit::{App, Entity, ImageSource, Subscription, Window};
 use nocterm_connections_model::{
     observation::CountryCode,
     profiles::{Profile, ProfileId},
 };
-use nocterm_connections_store::{FactsEvent, FactsPrepared, FactsService, ProfileReplication};
+use nocterm_connections_store::{
+    FactsEvent, FactsPrepared, FactsService, FlagState, ProfileReplication,
+};
 use nocterm_store::{SettingsHandle, ShutdownCoordinator, StoreError};
 use nocterm_ui::UiReady;
-use std::{cell::OnceCell, rc::Rc, sync::Arc};
+use std::{cell::OnceCell, rc::Rc};
 #[derive(Clone)]
 pub struct Installed(Rc<Installation>);
 struct Installation {
@@ -119,6 +121,9 @@ impl Installed {
     pub(crate) fn sources(&self) -> &Rc<crate::probe_sources::ProbeSources> {
         &self.0.sources
     }
+    pub(crate) fn presentation(&self) -> &Rc<crate::facts_presentation::FactsPresentation> {
+        &self.0.presentation
+    }
     pub(crate) fn detecting_country(&self, cx: &App) -> bool {
         self.0
             .settings
@@ -148,14 +153,51 @@ impl Installed {
                 .flatten()
         })
     }
-    pub fn flag(&self, code: &str, cx: &App) -> Option<Arc<Image>> {
+    pub fn flag(&self, code: &str, cx: &App) -> Option<ImageSource> {
         let code = CountryCode::new(code).ok()?;
         let state = self.facts().read(cx).flag(code).cloned();
         self.0.presentation.flag(code, state)
     }
-    pub(crate) fn icon(&self, profile: &Profile, cx: &App) -> Option<Arc<Image>> {
-        self.0.presentation.icon(profile, self.os(profile.id, cx))
+    pub(crate) fn icon(&self, profile: &Profile, cx: &App) -> Option<ImageSource> {
+        self.presentation()
+            .icon_for(self.shown_os(profile, cx)?, profile.icon_color.as_deref())
     }
+
+    pub(crate) fn directory_icon(&self, profile: &Profile, cx: &App) -> Option<ImageSource> {
+        let os = self.shown_os(profile, cx)?;
+        let color = profile.icon_color.clone();
+        let presentation = Rc::downgrade(self.presentation());
+        Some(deferred_image(move |_| {
+            presentation.upgrade()?.icon_for(os, color.as_deref())
+        }))
+    }
+
+    pub(crate) fn directory_flag(&self, code: &str, cx: &App) -> Option<ImageSource> {
+        let code = CountryCode::new(code).ok()?;
+        let state = self.facts().read(cx).flag(code).cloned();
+        if matches!(state, Some(FlagState::Ready(_))) {
+            let presentation = Rc::downgrade(self.presentation());
+            let facts = self.facts().downgrade();
+            return Some(deferred_image(move |cx| {
+                let state = facts.upgrade()?.read(cx).flag(code).cloned();
+                presentation.upgrade()?.flag(code, state)
+            }));
+        }
+        self.presentation().flag(code, state)
+    }
+}
+
+fn deferred_image(source: impl FnOnce(&App) -> Option<ImageSource> + 'static) -> ImageSource {
+    let source = std::cell::Cell::new(Some(source));
+    let loader = OnceCell::new();
+    ImageSource::from(move |window: &mut Window, cx: &mut App| {
+        if let Some(source) = source.take()
+            && let Some(ImageSource::Custom(load)) = source(cx)
+        {
+            let _ = loader.set(load);
+        }
+        loader.get()?(window, cx)
+    })
 }
 pub fn install(
     prepared: PreparedConnections,

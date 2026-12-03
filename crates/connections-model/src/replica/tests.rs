@@ -304,6 +304,28 @@ fn replica_state_survives_serialization_with_its_unrecognized_ids() {
 }
 
 #[test]
+fn a_saved_replica_snapshot_keeps_its_agreement_after_later_edits() {
+    let earlier = synced("earlier", 3);
+    let newer = synced("newer", 5);
+    let input = serde_json::json!({
+        "cursor": "3",
+        "entries": { (id().to_string()): earlier },
+    });
+    let saved: ReplicaState = serde_json::from_value(input.clone()).unwrap();
+    let mut next = saved.clone();
+    next.agree(id(), newer.clone());
+    assert_eq!(saved.entry(id()), Some(&earlier));
+    assert_eq!(next.entry(id()), Some(&newer));
+    assert_eq!(serde_json::to_value(&saved).unwrap(), input);
+    assert_ne!(saved, next);
+    next.advance(ReplicaCursor::new("5"));
+    assert_eq!(saved.cursor().unwrap().as_str(), "3");
+    next.forget(id());
+    assert!(next.entry(id()).is_none());
+    assert_eq!(saved.entry(id()), Some(&earlier));
+}
+
+#[test]
 fn agreeing_or_forgetting_a_profile_makes_it_readable_again() {
     let mut state = ReplicaState::default();
     state.mark_unrecognized(id());

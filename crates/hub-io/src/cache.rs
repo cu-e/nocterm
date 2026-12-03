@@ -226,6 +226,7 @@ pub(crate) struct CacheWork {
     runtime: Option<tokio::runtime::Handle>,
     slots: Arc<tokio::sync::Semaphore>,
     operations: Arc<tokio::sync::Semaphore>,
+    vault_lists: Arc<tokio::sync::Semaphore>,
 }
 
 impl CacheWork {
@@ -234,11 +235,21 @@ impl CacheWork {
             runtime,
             slots: Arc::new(tokio::sync::Semaphore::new(2)),
             operations: Arc::new(tokio::sync::Semaphore::new(4)),
+            vault_lists: Arc::new(tokio::sync::Semaphore::new(2)),
         })
     }
 
     pub(crate) async fn operation(&self) -> Result<tokio::sync::OwnedSemaphorePermit, CacheError> {
         self.operations
+            .clone()
+            .acquire_owned()
+            .await
+            .map_err(|_| CacheError::Worker)
+    }
+
+    /// Admit lists before they take an operation permit, leaving room for individual reads.
+    pub(crate) async fn vault_list(&self) -> Result<tokio::sync::OwnedSemaphorePermit, CacheError> {
+        self.vault_lists
             .clone()
             .acquire_owned()
             .await

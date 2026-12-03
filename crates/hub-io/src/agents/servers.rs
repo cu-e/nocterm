@@ -79,7 +79,7 @@ impl HubServers for HubAgentsLink {
 /// refreshed.
 struct ChangeHints {
     hub: tonic::Streaming<v2::WatchEvent>,
-    here: tokio::sync::watch::Receiver<u64>,
+    here: crate::chats::ChatHintSubscription,
 }
 
 /// The hint of an event of the account's stream, if it is one.
@@ -103,11 +103,7 @@ impl HubChangeHints for ChangeHints {
         Box::pin(async move {
             loop {
                 tokio::select! {
-                    changed = self.here.changed() => {
-                        if changed.is_ok() {
-                            return Ok(Some(HubChange::Chats));
-                        }
-                    }
+                    () = self.here.changed() => return Ok(Some(HubChange::ChatCatalogPublished)),
                     message = self.hub.message() => match message {
                         Ok(Some(event)) => {
                             if let Some(hint) = event.event.and_then(hint_of) {
@@ -124,7 +120,7 @@ impl HubChangeHints for ChangeHints {
 
 impl HubChanges for HubAgentsLink {
     fn watch(&self, hub: &HubId) -> AgentsFuture<Box<dyn HubChangeHints>> {
-        let here = self.hints.subscribe();
+        let here = self.hints.subscribe(hub);
         self.call(hub, |client| async move {
             let request = v2::WatchRequest {
                 chats_after_rev: 0,

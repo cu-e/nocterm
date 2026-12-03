@@ -1,18 +1,16 @@
 //! Images and embedded fallbacks are shared presentation, never raw fact acquisition.
-use gpui_kit::{Image, ImageFormat};
-use nocterm_connections_model::{
-    observation::{CountryCode, FlagBytes},
-    profiles::Profile,
-};
+use gpui_kit::ImageSource;
+use nocterm_connections_model::observation::{CountryCode, FlagBytes};
 use nocterm_connections_store::FlagState;
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{cell::RefCell, collections::HashMap};
+mod svg;
 #[derive(Default)]
 pub(crate) struct FactsPresentation {
     images: RefCell<HashMap<CountryCode, FlagImage>>,
-    icons: RefCell<HashMap<(&'static str, u32), Arc<Image>>>,
+    icons: RefCell<HashMap<(&'static str, u32), ImageSource>>,
 }
 impl FactsPresentation {
-    pub(crate) fn flag(&self, code: CountryCode, state: Option<FlagState>) -> Option<Arc<Image>> {
+    pub(crate) fn flag(&self, code: CountryCode, state: Option<FlagState>) -> Option<ImageSource> {
         let mut images = self.images.borrow_mut();
         let source = match state {
             Some(FlagState::Ready(bytes)) => Some(bytes),
@@ -43,7 +41,7 @@ impl FactsPresentation {
         {
             images.clear();
         }
-        let image = bytes.map(|bytes| Arc::new(Image::from_bytes(ImageFormat::Svg, bytes)));
+        let image = bytes.map(|bytes| svg::source(bytes, svg::RasterSize::FlagThumbnail));
         images.insert(
             code,
             FlagImage {
@@ -54,22 +52,10 @@ impl FactsPresentation {
         );
         image
     }
-    pub(crate) fn icon(
-        &self,
-        profile: &Profile,
-        detected: Option<&'static crate::os::Os>,
-    ) -> Option<Arc<Image>> {
-        let os = profile
-            .icon
-            .as_deref()
-            .and_then(crate::os::find)
-            .or(detected)?;
-        let color = profile
-            .icon_color
-            .as_deref()
-            .filter(|color| crate::os::is_valid_color(color))
-            .unwrap_or(os.color);
-        let rgb = crate::os::rgb(color)?;
+    pub(crate) fn icon_for(&self, os: &crate::os::Os, color: Option<&str>) -> Option<ImageSource> {
+        let (color, rgb) = color
+            .and_then(|color| crate::os::rgb(color).map(|rgb| (color, rgb)))
+            .or_else(|| crate::os::rgb(os.color).map(|rgb| (os.color, rgb)))?;
         let mut icons = self.icons.borrow_mut();
         let key = (os.id, rgb);
         if let Some(image) = icons.get(&key) {
@@ -79,10 +65,7 @@ impl FactsPresentation {
         if icons.len() >= 256 {
             icons.clear();
         }
-        let image = Arc::new(Image::from_bytes(
-            ImageFormat::Svg,
-            crate::os::svg(os, color),
-        ));
+        let image = svg::source(crate::os::svg(os, color), svg::RasterSize::Intrinsic);
         icons.insert(key, image.clone());
         Some(image)
     }
@@ -90,7 +73,7 @@ impl FactsPresentation {
 struct FlagImage {
     // Retaining the source makes pointer equality safe even after raw-cache eviction.
     source: Option<FlagBytes>,
-    image: Option<Arc<Image>>,
+    image: Option<ImageSource>,
     byte_cost: usize,
 }
 impl FlagImage {

@@ -10,9 +10,9 @@ pub(super) struct RowVisual {
     name: SharedString,
     target: SharedString,
     description: Option<SharedString>,
-    icon: Option<Arc<Image>>,
+    icon: Option<ImageSource>,
     color: Option<u32>,
-    flag: Option<(String, Arc<Image>)>,
+    flag: Option<(String, ImageSource)>,
     group: Option<String>,
     tooltip: Option<String>,
     /// What the hub's agents found on the server, in a hub window that lets them sign in to it.
@@ -21,14 +21,19 @@ pub(super) struct RowVisual {
 
 impl RowVisual {
     pub(super) fn new(profile: &Profile, installed: &Installed, cx: &App) -> Self {
+        let icon = installed.icon(profile, cx);
+        let color = icon
+            .is_none()
+            .then(|| profile.icon_color.as_deref().and_then(crate::os::rgb))
+            .flatten();
         Self {
             id: profile.id,
             name: profile.name.clone().into(),
             target: profile.target.to_string().into(),
             description: (!profile.description.is_empty())
                 .then(|| description_preview(&profile.description).into()),
-            icon: installed.icon(profile, cx),
-            color: profile.icon_color.as_deref().and_then(os::rgb),
+            icon,
+            color,
             group: profile.group.clone(),
             tooltip: (!profile.description.is_empty())
                 .then(|| description_tooltip(&profile.description)),
@@ -93,20 +98,11 @@ impl RowVisual {
                     .id(SharedString::from(format!("connection-icon-{}", self.id)))
                     .test_support()
                     .flex_shrink_0()
-                    .child(match &self.icon {
-                        Some(icon) => img(icon.clone())
-                            .size_4()
-                            .flex_shrink_0()
-                            .into_any_element(),
-                        None => {
-                            Icon::new(IconName::Server)
-                                .small()
-                                .text_color(self.color.map_or(theme.muted_foreground, |rgb| {
-                                    gpui_kit::rgb(rgb).into()
-                                }))
-                                .into_any_element()
-                        }
-                    }),
+                    .child(server_icon(
+                        self.icon.clone(),
+                        self.color,
+                        theme.muted_foreground,
+                    )),
             )
             .child(
                 v_flex()

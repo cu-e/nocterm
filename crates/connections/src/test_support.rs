@@ -1,6 +1,9 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, sync::Arc};
 
-use gpui_kit::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowOptions};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Entity, ImageSource, RenderImage, TestAppContext,
+    Window, WindowOptions,
+};
 use nocterm_ui::DesignTokens;
 use nocterm_workspace::{SessionSpec, Workspace};
 
@@ -337,4 +340,25 @@ impl crate::ServerAgentAccess for ScriptedAgentAccess {
     ) -> gpui_kit::Subscription {
         gpui_kit::Subscription::new(|| {})
     }
+}
+
+type CapturedRaster = Rc<RefCell<Option<Arc<RenderImage>>>>;
+
+pub(crate) fn capture_raster(source: &ImageSource) -> (ImageSource, CapturedRaster) {
+    let ImageSource::Custom(loader) = source else {
+        panic!("expected a generated image");
+    };
+    let decoded = Rc::new(RefCell::<Option<Arc<RenderImage>>>::new(None));
+    let observed = {
+        let loader = loader.clone();
+        let decoded = decoded.clone();
+        ImageSource::from(move |window: &mut Window, cx: &mut App| {
+            let result = loader(window, cx);
+            if let Some(Ok(image)) = &result {
+                decoded.replace(Some(image.clone()));
+            }
+            result
+        })
+    };
+    (observed, decoded)
 }

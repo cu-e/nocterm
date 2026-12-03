@@ -8,6 +8,7 @@ use super::*;
 use crate::account::testing::NativeVault;
 use crate::account::testing::{PASSWORD, signed_in};
 use crate::store::memory::MemoryHub;
+mod read_profile;
 mod refresh;
 mod source_binding;
 

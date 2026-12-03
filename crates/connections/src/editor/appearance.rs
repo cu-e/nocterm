@@ -116,7 +116,7 @@ impl AppearanceFields {
             Some(os) => format!("Empty: the {} colour, {}.", os.name, os.color),
             None => "Empty: grey.".to_owned(),
         };
-        let tiles = self.tiles(detected, color, cx);
+        let tiles = self.tiles(detected, color, installed, cx);
         let background = nocterm_ui::hsla(
             nocterm_ui::TerminalStyle::with_settings(
                 installed
@@ -154,6 +154,7 @@ impl AppearanceFields {
         &self,
         detected: Option<&'static crate::os::Os>,
         color: Option<String>,
+        installed: &crate::Installed,
         cx: &mut Context<ConnectionEditor>,
     ) -> Vec<AnyElement> {
         let theme = cx.theme();
@@ -185,7 +186,11 @@ impl AppearanceFields {
                 })
                 .cursor_pointer()
                 .hover(|tile| tile.bg(accent))
-                .child(crate::panel::server_icon(os, color.as_deref(), muted))
+                .child(crate::panel::server_icon(
+                    os.and_then(|os| installed.presentation().icon_for(os, color.as_deref())),
+                    color.as_deref().and_then(crate::os::rgb),
+                    muted,
+                ))
                 .tooltip(move |_, cx| {
                     cx.new(|_| gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()))
                         .into()

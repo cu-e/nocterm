@@ -139,3 +139,54 @@ fn exact_session_user_port_and_host_must_match_committed_target(cx: &mut TestApp
     assert!(fixture.script.calls().is_empty());
     assert_eq!(fixture.jobs(cx), 32);
 }
+
+#[gpui::test]
+fn probe_turn_checks_each_source_and_stops_at_first_admitted_job(cx: &mut TestAppContext) {
+    let fixture = Fixture::memory(false, cx);
+    let (settled, revoked, mismatch, next, later) = (fs(), fs(), fs(), fs(), fs());
+    fixture.request(settled.clone(), cx).unwrap();
+    cx.run_until_parked();
+    fixture.source(&revoked).revoke();
+    let requests = || {
+        [&settled, &revoked, &mismatch, &next, &later]
+            .into_iter()
+            .enumerate()
+            .map(|(index, session)| {
+                let mut target = fixture.profile.target.clone();
+                if index == 2 {
+                    target.port += 1;
+                }
+                ProbeRequest::new(
+                    fixture.profile.id,
+                    target,
+                    session.clone(),
+                    fixture.source(session),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    for expected in [3, 4] {
+        let result = fixture
+            .facts
+            .update(cx, |facts, cx| facts.request_probe_turn(requests(), cx));
+        assert!(matches!(
+            result,
+            Some((index, Ok(ProbeOutcome::Admitted { os: true, country: false })))
+                if index == expected
+        ));
+        cx.run_until_parked();
+        assert_eq!(fixture.jobs(cx), 32);
+    }
+    let result = fixture
+        .facts
+        .update(cx, |facts, cx| facts.request_probe_turn(requests(), cx));
+    assert!(result.is_none());
+    assert_eq!(fixture.os.calls(), 3);
+    let observed = fixture.os.sessions();
+    for (original, expected) in observed.iter().zip([settled, next, later]) {
+        assert!(std::sync::Weak::ptr_eq(
+            original,
+            &Arc::downgrade(&expected)
+        ));
+    }
+}
