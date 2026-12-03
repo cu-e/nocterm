@@ -56,7 +56,8 @@ Each file ends with a comment after Git's required final binary-record blank
 delimiter. Preserve that delimiter: a truncated stream can omit its final delta;
 the full byte comparison detects the mismatch.
 
-The six Apache license files match their published archives. The tid-rs publisher
+The Apache license files, markdown's MIT license and both TOML parser
+licenses match their published archives. The tid-rs publisher
 omitted its MIT license; the patch adds the license from the exact upstream
 revision, with its URL and SHA-256 recorded in `additional_sources`. Font fixtures
 retain their individual OFL licenses and provenance manifests in the corresponding

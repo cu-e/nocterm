@@ -1,3 +1,4 @@
+// Modified by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
 //! A specialized 2D grid implementation optimized for use in a terminal.
 
 use std::cmp::{max, min};
@@ -135,6 +136,14 @@ pub struct Grid<T> {
 
     /// Maximum number of lines in history.
     max_scroll_limit: usize,
+
+    /// Cells or their grid coordinates may have changed since the last observation.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    content_changed: bool,
+
+    /// Total upward rotation of the history in this buffer.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    history_scroll: u64,
 }
 
 impl<T: GridCell + Default + PartialEq> Grid<T> {
@@ -147,6 +156,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             cursor: Cursor::default(),
             lines,
             columns,
+            content_changed: false,
+            history_scroll: 0,
         }
     }
 
@@ -154,6 +165,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     pub fn update_history(&mut self, history_size: usize) {
         let current_history_size = self.history_size();
         if current_history_size > history_size {
+            self.mark_content_changed();
             self.raw.shrink_lines(current_history_size - history_size);
         }
         self.display_offset = min(self.display_offset, history_size);
@@ -173,9 +185,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
     }
 
     fn increase_scroll_limit(&mut self, count: usize) {
-        let count = min(count, self.max_scroll_limit - self.history_size());
+        let remaining = self.max_scroll_limit - self.history_size();
+        let count = min(count, remaining);
         if count != 0 {
-            self.raw.initialize(count, self.columns);
+            self.raw.initialize(count, self.columns, remaining);
         }
     }
 
@@ -193,6 +206,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.mark_content_changed();
         // When rotating the entire region, just reset everything.
         if region.end - region.start <= positions {
             for i in (region.start.0..region.end.0).map(Line::from) {
@@ -254,6 +268,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.mark_content_changed();
         // When rotating the entire region with fixed lines at the top, just reset everything.
         if region.end - region.start <= positions && region.start != 0 {
             for i in (region.start.0..region.end.0).map(Line::from) {
@@ -270,6 +285,8 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
         // Only rotate the entire history if the active region starts at the top.
         if region.start == 0 {
+            self.history_scroll = self.history_scroll.wrapping_add(positions as u64);
+
             // Create scrollback for the new lines.
             self.increase_scroll_limit(positions);
 
@@ -338,6 +355,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        self.mark_content_changed();
         self.clear_history();
 
         self.saved_cursor = Cursor::default();
@@ -353,6 +371,21 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 }
 
 impl<T> Grid<T> {
+    #[inline]
+    pub(crate) fn mark_content_changed(&mut self) {
+        self.content_changed = true;
+    }
+
+    pub(crate) fn take_content_changed(&mut self) -> bool {
+        std::mem::take(&mut self.content_changed)
+    }
+
+    /// Upward translation of retained history since this buffer was created.
+    /// Callers must separately account for reflow and retain only in-bounds rows.
+    pub fn history_scroll(&self) -> u64 {
+        self.history_scroll
+    }
+
     /// Reset a visible region within the grid.
     pub fn reset_region<D, R: RangeBounds<Line>>(&mut self, bounds: R)
     where
@@ -374,6 +407,7 @@ impl<T> Grid<T> {
         debug_assert!(start < self.screen_lines() as i32);
         debug_assert!(end <= self.screen_lines() as i32);
 
+        self.mark_content_changed();
         for line in (start.0..end.0).map(Line::from) {
             self.raw[line].reset(&self.cursor.template);
         }
@@ -382,7 +416,11 @@ impl<T> Grid<T> {
     #[inline]
     pub fn clear_history(&mut self) {
         // Explicitly purge all lines from history.
-        self.raw.shrink_lines(self.history_size());
+        let history_size = self.history_size();
+        if history_size != 0 {
+            self.mark_content_changed();
+        }
+        self.raw.shrink_lines(history_size);
 
         // Reset display offset.
         self.display_offset = 0;
@@ -398,7 +436,8 @@ impl<T> Grid<T> {
         self.truncate();
 
         // Initialize everything with empty new lines.
-        self.raw.initialize(self.max_scroll_limit - self.history_size(), self.columns);
+        let remaining = self.max_scroll_limit - self.history_size();
+        self.raw.initialize(remaining, self.columns, remaining);
     }
 
     /// This is used only for truncating before saving ref-tests.
@@ -462,6 +501,7 @@ impl<T> Index<Line> for Grid<T> {
 impl<T> IndexMut<Line> for Grid<T> {
     #[inline]
     fn index_mut(&mut self, index: Line) -> &mut Row<T> {
+        self.mark_content_changed();
         &mut self.raw[index]
     }
 }

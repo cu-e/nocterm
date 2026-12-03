@@ -2,7 +2,7 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 use gpui::{FontFallbacks, FontRun, PlatformTextSystem, font, px};
 use gpui_wgpu::CosmicTextSystem;
-use std::borrow::Cow;
+use std::{borrow::Cow, hint::black_box};
 
 const LILEX: &[u8] = include_bytes!("../test-fixtures/fonts/lilex/Lilex-Regular.ttf");
 const IBM_PLEX: &[u8] =
@@ -97,6 +97,21 @@ fn bench_layout_line(c: &mut Criterion) {
     group.bench_function("mixed_direction_paragraphs", |b| {
         b.iter(|| system.layout_line(&text_mixed_direction, px(14.0), &runs_mixed_direction))
     });
+
+    let ascii_with_symbols = "Line 01234 ▸ fixture with digits 0123456789. ".repeat(128);
+    let dense_unicode = "言語 مرحبا עִבְרִית Ελληνικά e\u{301} 🙃 ".repeat(96);
+    for (name, text) in [
+        ("ascii_with_unicode_symbols", ascii_with_symbols),
+        ("dense_unicode", dense_unicode),
+    ] {
+        let runs = [FontRun {
+            len: text.len(),
+            font_id: font_id_no_fallback,
+        }];
+        group.bench_function(name, |b| {
+            b.iter(|| system.layout_line(black_box(&text), px(14.0), &runs))
+        });
+    }
 
     group.finish();
 }

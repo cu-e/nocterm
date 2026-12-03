@@ -1,0 +1,239 @@
+diff --git a/NOCTERM.md b/NOCTERM.md
+index 2096558..510c433 100644
+--- a/NOCTERM.md
++++ b/NOCTERM.md
+@@ -134,3 +134,8 @@ Selecting a tab clamps the new index in its group while preserving the
+ existing edit result. Structural changes still normalize the tree. Panel
+ lookup stops at the last matching group in layout order, and existence
+ checks reuse that lookup without collecting panel IDs.
++
++Split resizing updates the existing size vector in place. The same
++redistribution, size limits and notifications apply to pointer drags
++and programmatic resizing. A zero-distance drag still synchronizes
++the measured panel sizes.
+diff --git a/src/resizable/mod.rs b/src/resizable/mod.rs
+index b536c2d..e9eb798 100644
+--- a/src/resizable/mod.rs
++++ b/src/resizable/mod.rs
+@@ -1,8 +1,8 @@
++// Nocterm: redistribute split sizes in place during a resize.
++
+ use std::ops::Range;
+ 
+-use gpui::{
+-    Along, App, Axis, Bounds, Context, ElementId, EventEmitter, IsZero, Pixels, Window, px,
+-};
++use gpui::{Along, Axis, Bounds, Context, ElementId, EventEmitter, IsZero, Pixels, Window, px};
+ 
+ mod panel;
+ mod resize_handle;
+@@ -263,7 +263,7 @@ impl ResizableState {
+         panel.size_range.clone()
+     }
+ 
+-    fn sync_real_panel_sizes(&mut self, _: &App) {
++    fn sync_real_panel_sizes(&mut self) {
+         for (i, panel) in self.panels.iter().enumerate() {
+             self.sizes[i] = panel.bounds.size.along(self.axis);
+         }
+@@ -282,68 +282,61 @@ impl ResizableState {
+         _: &mut Window,
+         cx: &mut Context<Self>,
+     ) {
+-        let old_sizes = self.sizes.clone();
+-
+-        let mut ix = ix;
+         // Only resize the left panels.
+-        if ix >= old_sizes.len() - 1 {
++        if ix >= self.sizes.len().saturating_sub(1) {
+             return;
+         }
+-        let container_size = self.container_size();
+-        self.sync_real_panel_sizes(cx);
+ 
+-        let move_changed = size - old_sizes[ix];
++        let old_size = self.sizes[ix];
++        let move_changed = size - old_size;
+         if move_changed == px(0.) {
++            self.sync_real_panel_sizes();
+             return;
+         }
+ 
++        let container_size = self.container_size();
+         let size_range = self.panel_size_range(ix);
+         let new_size = size.clamp(size_range.start, size_range.end);
+-        let is_expand = move_changed > px(0.);
+-
+         let main_ix = ix;
+-        let mut new_sizes = old_sizes.clone();
++        let mut ix = ix;
++        self.sizes[ix] = new_size;
+ 
+-        if is_expand {
+-            let mut changed = new_size - old_sizes[ix];
+-            new_sizes[ix] = new_size;
++        if move_changed > px(0.) {
++            let mut changed = new_size - old_size;
+ 
+-            while changed > px(0.) && ix < old_sizes.len() - 1 {
++            while changed > px(0.) && ix < self.sizes.len() - 1 {
+                 ix += 1;
+                 let size_range = self.panel_size_range(ix);
+-                let available_size = (new_sizes[ix] - size_range.start).max(px(0.));
++                let available_size = (self.sizes[ix] - size_range.start).max(px(0.));
+                 let to_reduce = changed.min(available_size);
+-                new_sizes[ix] -= to_reduce;
++                self.sizes[ix] -= to_reduce;
+                 changed -= to_reduce;
+             }
+         } else {
+             let mut changed = new_size - size;
+-            new_sizes[ix] = new_size;
+ 
+             while changed > px(0.) && ix > 0 {
+                 ix -= 1;
+                 let size_range = self.panel_size_range(ix);
+-                let available_size = (new_sizes[ix] - size_range.start).max(px(0.));
++                let available_size = (self.sizes[ix] - size_range.start).max(px(0.));
+                 let to_reduce = changed.min(available_size);
+                 changed -= to_reduce;
+-                new_sizes[ix] -= to_reduce;
++                self.sizes[ix] -= to_reduce;
+             }
+ 
+-            new_sizes[main_ix + 1] += old_sizes[main_ix] - size - changed;
++            self.sizes[main_ix + 1] += old_size - size - changed;
+         }
+ 
+         // If total size exceeds container size, adjust the main panel
+-        let total_size: Pixels = new_sizes.iter().map(|s| s.as_f32()).sum::<f32>().into();
++        let total_size: Pixels = self.sizes.iter().map(|s| s.as_f32()).sum::<f32>().into();
+         if total_size > container_size {
+             let overflow = total_size - container_size;
+-            new_sizes[main_ix] = (new_sizes[main_ix] - overflow).max(size_range.start);
++            self.sizes[main_ix] = (self.sizes[main_ix] - overflow).max(size_range.start);
+         }
+ 
+-        for (i, _) in old_sizes.iter().enumerate() {
+-            let size = new_sizes[i];
+-            self.panels[i].size = Some(size);
++        for (panel, &size) in self.panels.iter_mut().zip(&self.sizes) {
++            panel.size = Some(size);
+         }
+-        self.sizes = new_sizes;
+         cx.notify();
+     }
+ 
+@@ -396,6 +389,8 @@ pub(crate) struct ResizablePanelState {
+ 
+ #[cfg(test)]
+ mod tests {
++    mod drag_work;
++
+     use std::{
+         cell::{Cell, RefCell},
+         rc::Rc,
+diff --git a/src/resizable/tests/drag_work.rs b/src/resizable/tests/drag_work.rs
+new file mode 100644
+index 0000000..d1b145f
+--- /dev/null
++++ b/src/resizable/tests/drag_work.rs
+@@ -0,0 +1,98 @@
++// Nocterm: characterize repeated divider input and measure split redistribution.
++
++use super::*;
++use std::{hint::black_box, time::Instant};
++
++#[gpui::test]
++fn repeated_pointer_positions_and_reversal_preserve_rendered_split_sizes(cx: &mut TestAppContext) {
++    let (cx, state, resizes) = harness(cx);
++    let boundary = cx.debug_bounds("second-panel").unwrap().left();
++    cx.simulate_mouse_down(
++        point(boundary - px(2.), px(50.)),
++        MouseButton::Left,
++        Modifiers::default(),
++    );
++    cx.simulate_mouse_move(
++        point(boundary + px(10.), px(50.)),
++        Some(MouseButton::Left),
++        Modifiers::default(),
++    );
++    for (position, expected) in [(220., 220.), (220., 220.), (130., 130.), (60., 100.)] {
++        cx.simulate_mouse_move(
++            point(px(position), px(50.)),
++            Some(MouseButton::Left),
++            Modifiers::default(),
++        );
++        cx.update(|window, cx| window.draw(cx).clear(cx));
++        assert_eq!(
++            cx.debug_bounds("first-panel").unwrap().size.width,
++            px(expected)
++        );
++    }
++    cx.simulate_mouse_up(
++        point(px(60.), px(50.)),
++        MouseButton::Left,
++        Modifiers::default(),
++    );
++    state.read_with(cx, |state, _| {
++        assert_eq!(state.sizes(), &[px(100.), px(300.)])
++    });
++    assert_eq!(resizes.get(), 1);
++}
++
++struct WideSplit {
++    state: gpui::Entity<ResizableState>,
++    panels: usize,
++}
++
++impl Render for WideSplit {
++    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++        div().w(px(self.panels as f32 * 300.)).h(px(100.)).child(
++            h_resizable("wide-split")
++                .with_state(&self.state)
++                .children((0..self.panels).map(|_| resizable_panel().size(px(300.)))),
++        )
++    }
++}
++
++#[gpui::test]
++#[ignore = "manual CPU measurement of a rendered split's resize operation"]
++fn measure_programmatic_panel_resizing(cx: &mut TestAppContext) {
++    let count = std::env::var("NOCTERM_PROFILE_SPLIT_COUNT")
++        .map(|value| value.parse::<usize>().unwrap())
++        .unwrap_or(16);
++    assert!(count >= 2);
++    let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
++    let (_, cx) = cx.add_window_view({
++        let state = state.clone();
++        move |_, _| WideSplit {
++            state,
++            panels: count,
++        }
++    });
++    cx.update(|window, cx| window.draw(cx).clear(cx));
++    cx.update(|window, cx| window.draw(cx).clear(cx));
++    let mut samples = Vec::new();
++    for _ in 0..101 {
++        samples.push(cx.update(|window, cx| {
++            state.update(cx, |state, cx| {
++                let start = Instant::now();
++                for step in 0..256 {
++                    let width = if step % 2 == 0 { 260. } else { 320. };
++                    state.resize_panel(0, black_box(px(width)), window, cx);
++                }
++                start.elapsed().as_nanos() as f64 / 256.
++            })
++        }));
++    }
++    samples.sort_unstable_by(f64::total_cmp);
++    state.read_with(cx, |state, _| {
++        assert_eq!(state.sizes().len(), count);
++        assert_eq!(state.sizes()[0], px(320.));
++        assert_eq!(state.sizes()[1], px(280.));
++    });
++    eprintln!(
++        "panels={count} resize_p50_ns={:.2} resize_p95_ns={:.2}",
++        samples[50], samples[95]
++    );
++}

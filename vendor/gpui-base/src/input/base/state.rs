@@ -4533,7 +4533,14 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
             .on_mouse_move(window.listener_for(&entity, InputBaseState::on_mouse_move))
             .on_scroll_wheel(window.listener_for(&entity, InputBaseState::on_scroll_wheel))
             .when(self.is_multi_line() && !self.disabled, |this| {
-                this.on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
+                let alt = window.modifiers().alt;
+                this.on_modifiers_changed(cx.listener(
+                    move |_, event: &gpui::ModifiersChangedEvent, _, cx| {
+                        if event.modifiers.alt != alt {
+                            cx.notify();
+                        }
+                    },
+                ))
             })
             .when(!self.disabled, |this| {
                 if self.is_multi_line() && window.modifiers().alt {

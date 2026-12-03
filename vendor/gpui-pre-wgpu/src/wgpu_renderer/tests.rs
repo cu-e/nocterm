@@ -86,6 +86,15 @@ fn headless_renderer_draws_quads_with_distinct_colors() -> anyhow::Result<()> {
     assert_pixel(&image, 24, 16, RED);
     assert_pixel(&image, 40, 16, BLUE);
     assert_pixel(&image, 56, 16, BLUE);
+    if let Some(report) = renderer.core.resources.device.generate_allocator_report() {
+        assert!(
+            !report.allocations.iter().any(|allocation| matches!(
+                allocation.name.as_str(),
+                "path_intermediate" | "path_msaa"
+            )),
+            "quad-only rendering allocated path textures",
+        );
+    }
     Ok(())
 }
 
@@ -325,4 +334,259 @@ fn webgl_quad_layout_matches_fixed_decoder() {
             33.0_f32.to_bits(),
         ]
     );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn paths_use_the_current_viewport_after_frames_without_paths() -> anyhow::Result<()> {
+    use gpui::{Path, bounds, point, px, size};
+
+    let _gpu = gpu_test();
+    let mut renderer = WgpuHeadlessRenderer::new()?;
+    let empty = Scene::default();
+    let mut scene = Scene::default();
+    let mut path = Path::new(point(px(4.), px(4.)));
+    path.line_to(point(px(40.), px(4.)));
+    path.line_to(point(px(4.), px(40.)));
+    let mut path = path.scale(1.);
+    path.color = gpui::red().into();
+    path.content_mask = ContentMask {
+        bounds: bounds(point(px(0.), px(0.)), size(px(128.), px(128.))).scale(1.),
+    };
+    scene.insert_primitive(path);
+    scene.finish();
+
+    for viewport in [
+        device_size(64, 48),
+        device_size(83, 67),
+        device_size(64, 48),
+    ] {
+        let blank = renderer.render_scene_to_image(&empty, viewport)?;
+        assert!(blank.pixels().all(|pixel| pixel.0 == BLACK));
+        let rendered = renderer.render_scene_to_image(&scene, viewport)?;
+        assert_pixel(&rendered, 12, 12, RED);
+        assert_pixel(&rendered, 48, 40, BLACK);
+        let redrawn = renderer.render_scene_to_image(&scene, viewport)?;
+        assert_eq!(redrawn.as_raw(), rendered.as_raw());
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn dense_scene_with_path() -> Scene {
+    use gpui::{Path, bounds, point, px, size};
+
+    let mut scene = Scene::default();
+    for y in 0..80 {
+        for x in 0..120 {
+            scene.insert_primitive(solid_quad(
+                (x * 6 + 2) as f32,
+                (y * 6 + 2) as f32,
+                4.,
+                4.,
+                gpui::red(),
+            ));
+        }
+    }
+
+    let mut path = Path::new(point(px(728.), px(4.)));
+    path.line_to(point(px(758.), px(4.)));
+    path.line_to(point(px(728.), px(34.)));
+    let mut path = path.scale(1.);
+    path.color = gpui::blue().into();
+    path.content_mask = ContentMask {
+        bounds: bounds(point(px(0.), px(0.)), size(px(768.), px(512.))).scale(1.),
+    };
+    scene.insert_primitive(path);
+    scene.finish();
+    scene
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn first_dense_frame_renders_quads_and_paths() -> anyhow::Result<()> {
+    let _gpu = gpu_test();
+    let mut renderer = WgpuHeadlessRenderer::new()?;
+    let scene = dense_scene_with_path();
+    let viewport = device_size(768, 512);
+    let first = renderer.render_scene_to_image(&scene, viewport)?;
+    assert_pixel(&first, 3, 3, RED);
+    assert_pixel(&first, 717, 477, RED);
+    assert_pixel(&first, 733, 9, BLUE);
+    assert_pixel(&first, 727, 9, BLACK);
+    let second = renderer.render_scene_to_image(&scene, viewport)?;
+    assert_eq!(first.as_raw(), second.as_raw());
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "manual native GPU benchmark for the first dense frame"]
+fn measure_first_dense_frame() -> anyhow::Result<()> {
+    use std::time::{Duration, Instant};
+
+    let _gpu = gpu_test();
+    let viewport = device_size(768, 512);
+    let scene = dense_scene_with_path();
+    let mut first = [Duration::ZERO; 9];
+    let mut repeated = [Duration::ZERO; 9];
+    for (first, repeated) in first.iter_mut().zip(repeated.iter_mut()) {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let start = Instant::now();
+        let initial = renderer.render_scene_to_image(&scene, viewport)?;
+        *first = start.elapsed();
+        let start = Instant::now();
+        let subsequent = renderer.render_scene_to_image(&scene, viewport)?;
+        *repeated = start.elapsed();
+        assert_pixel(&initial, 717, 477, RED);
+        assert_pixel(&initial, 733, 9, BLUE);
+        assert_eq!(initial.as_raw(), subsequent.as_raw());
+    }
+    first.sort_unstable();
+    repeated.sort_unstable();
+    eprintln!("first={first:?}, repeated={repeated:?}");
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "manual native GPU frame submission workload"]
+fn measure_frames_with_mostly_empty_primitive_arrays() -> anyhow::Result<()> {
+    use std::time::{Duration, Instant};
+
+    let _gpu = gpu_test();
+    let mut renderer = WgpuHeadlessRenderer::new()?;
+    let mut scene = Scene::default();
+    scene.insert_primitive(solid_quad(4., 4., 80., 40., gpui::red()));
+    scene.insert_primitive(solid_quad(16., 12., 30., 20., gpui::blue()));
+    scene.finish();
+    let viewport = device_size(640, 480);
+    renderer.render_scene_to_image(&scene, viewport)?;
+
+    let mut submissions = [Duration::ZERO; 480];
+    let start = Instant::now();
+    for sample in &mut submissions {
+        let setup = Instant::now();
+        renderer.render_scene(&scene, viewport)?;
+        *sample = setup.elapsed();
+    }
+    let image = renderer.render_scene_to_image(&scene, viewport)?;
+    let elapsed = start.elapsed();
+    assert_pixel(&image, 8, 8, RED);
+    assert_pixel(&image, 24, 16, BLUE);
+    submissions.sort_unstable();
+    println!(
+        "480 GPU frames elapsed_us={} submit_p50_us={} submit_p95_us={}",
+        elapsed.as_micros(),
+        submissions[239].as_micros(),
+        submissions[455].as_micros(),
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+mod atlas_sprites;
+
+#[cfg(target_os = "linux")]
+fn bounded_path_scene(x: f32, y: f32) -> Scene {
+    use gpui::{bounds, point, px, size};
+    let mut scene = Scene::default();
+    let triangle = |x: f32, y: f32, color: Background| {
+        let mut path = Path::new(point(px(x), px(y)));
+        path.line_to(point(px(x + 48.25), px(y + 3.5)));
+        path.line_to(point(px(x + 4.5), px(y + 45.75)));
+        let mut path = path.scale(1.25);
+        path.color = color;
+        path.content_mask = ContentMask {
+            bounds: bounds(point(px(x + 1.75), px(y - 1.5)), size(px(39.5), px(49.75))).scale(1.25),
+        };
+        path
+    };
+    scene.insert_primitive(triangle(
+        x,
+        y,
+        linear_gradient(
+            37.,
+            linear_color_stop(gpui::red().opacity(0.65), 0.),
+            linear_color_stop(gpui::green().opacity(0.72), 1.),
+        ),
+    ));
+    scene.insert_primitive(triangle(
+        x + 11.5,
+        y + 4.5,
+        gpui::blue().opacity(0.47).into(),
+    ));
+    scene.insert_primitive(solid_quad(
+        x * 1.25 + 14.,
+        y * 1.25 + 14.,
+        20.,
+        9.,
+        gpui::red().opacity(0.35),
+    ));
+    scene.insert_primitive(triangle(
+        x + 3.5,
+        y + 9.75,
+        gpui::blue().opacity(0.25).into(),
+    ));
+    scene.finish();
+    scene
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn cropped_path_targets_preserve_translated_clipped_and_blended_pixels() -> anyhow::Result<()> {
+    let _gpu = gpu_test();
+    let mut renderer = WgpuHeadlessRenderer::new()?;
+    let mut oracle = WgpuHeadlessRenderer::new()?;
+    for (viewport, x, y) in [
+        (device_size(960, 640), 433.25, 248.5),
+        (device_size(960, 640), 630.75, 405.5),
+        (device_size(640, 480), 485.25, 350.),
+        (device_size(640, 480), -10.75, 14.),
+    ] {
+        let scene = bounded_path_scene(x, y);
+        let compact = renderer.render_scene_to_image(&scene, viewport)?;
+        oracle.core.ensure_intermediate_textures(viewport);
+        let reference = oracle.render_scene_to_image(&scene, viewport)?;
+        assert!(compact.pixels().any(|pixel| pixel.0 != BLACK));
+        let largest_difference = compact
+            .as_raw()
+            .iter()
+            .zip(reference.as_raw())
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap();
+        assert!(
+            largest_difference <= 1,
+            "path pixel difference {largest_difference} at {x}, {y}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_small_path_does_not_allocate_frame_sized_attachments() -> anyhow::Result<()> {
+    let _gpu = gpu_test();
+    let mut renderer = WgpuHeadlessRenderer::new()?;
+    let scene = bounded_path_scene(433.25, 248.5);
+    renderer.render_scene(&scene, device_size(1920, 1080))?;
+    let resources = &renderer.core.resources;
+    let resolved = resources
+        .path_intermediate_texture
+        .as_ref()
+        .expect("rendering a path creates a resolved attachment");
+    // Use the actual textures' logical size so the budget also runs on
+    // backends without an allocator report.
+    let bytes: u64 = std::iter::once(resolved)
+        .chain(resources.path_msaa_texture.as_ref())
+        .map(|texture| {
+            u64::from(texture.width())
+                * u64::from(texture.height())
+                * u64::from(texture.sample_count())
+                * u64::from(texture.format().block_copy_size(None).unwrap())
+        })
+        .sum();
+    assert!(bytes <= 1024 * 1024, "{bytes} path attachment bytes");
+    Ok(())
 }

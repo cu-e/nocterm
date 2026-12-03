@@ -1,3 +1,4 @@
+// Nocterm modifications, licensed under the upstream Apache-2.0 license.
 use crate::{
     AnyElement, AnyImageCache, App, Asset, AssetLogger, Bounds, DefiniteLength, Element, ElementId,
     Entity, GlobalElementId, Hitbox, Image, ImageCache, InspectorElementId, InteractiveElement,
@@ -249,10 +250,12 @@ impl DerefMut for Stateful<Img> {
     }
 }
 
-/// The image state between frames
+mod animation;
+use animation::ImgAnimation;
+
+#[derive(Default)]
 struct ImgState {
-    frame_index: usize,
-    last_frame_time: Option<Instant>,
+    animation: ImgAnimation,
     started_loading: Option<(Instant, Task<()>)>,
 }
 
@@ -287,15 +290,8 @@ impl Element for Img {
         };
 
         window.with_optional_element_state(global_id, |state, window| {
-            let mut state = state.map(|state| {
-                state.unwrap_or(ImgState {
-                    frame_index: 0,
-                    last_frame_time: None,
-                    started_loading: None,
-                })
-            });
-
-            let mut frame_index = state.as_ref().map(|state| state.frame_index).unwrap_or(0);
+            let mut state: Option<ImgState> = state.map(Option::unwrap_or_default);
+            let mut frame_index = 0;
 
             let layout_id = self.interactivity.request_layout(
                 global_id,
@@ -313,36 +309,9 @@ impl Element for Img {
                         cx,
                     ) {
                         Some(Ok(data)) => {
-                            let frame_count = data.frame_count();
-                            let max_frame_index = frame_count.saturating_sub(1);
-
                             if let Some(state) = &mut state {
-                                state.frame_index = state.frame_index.min(max_frame_index);
-                                if frame_count > 1 && !cx.reduce_motion() {
-                                    if window.is_window_active() {
-                                        let current_time = Instant::now();
-                                        if let Some(last_frame_time) = state.last_frame_time {
-                                            let elapsed = current_time - last_frame_time;
-                                            let frame_duration =
-                                                Duration::from(data.delay(state.frame_index));
-
-                                            if elapsed >= frame_duration {
-                                                state.frame_index =
-                                                    (state.frame_index + 1) % frame_count;
-                                                state.last_frame_time =
-                                                    Some(current_time - (elapsed - frame_duration));
-                                            }
-                                        } else {
-                                            state.last_frame_time = Some(current_time);
-                                        }
-                                    } else {
-                                        state.last_frame_time = None;
-                                    }
-                                } else {
-                                    state.last_frame_time = None;
-                                }
+                                frame_index = state.animation.frame(&data, window, cx);
                                 state.started_loading = None;
-                                frame_index = state.frame_index;
                             }
 
                             let image_size = data.render_size(frame_index);
@@ -378,14 +347,6 @@ impl Element for Img {
                                     _ => Length::Definite(image_size.height.into()),
                                 };
                             }
-
-                            if global_id.is_some()
-                                && data.frame_count() > 1
-                                && window.is_window_active()
-                                && !cx.reduce_motion()
-                            {
-                                window.request_animation_frame();
-                            }
                         }
                         Some(_err) => {
                             if let Some(fallback) = self.style.fallback.as_ref() {
@@ -394,11 +355,13 @@ impl Element for Img {
                                 layout_state.replacement = Some(element);
                             }
                             if let Some(state) = &mut state {
+                                state.animation.cancel_wake();
                                 state.started_loading = None;
                             }
                         }
                         None => {
                             if let Some(state) = &mut state {
+                                state.animation.cancel_wake();
                                 if let Some((started_loading, _)) = state.started_loading {
                                     if started_loading.elapsed() > LOADING_DELAY
                                         && let Some(loading) = self.style.loading.as_ref()
@@ -800,184 +763,4 @@ impl From<image::ImageError> for ImageCacheError {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{ParentElement as _, TestAppContext, canvas, div, point, px, size};
-    use image::{Frame, ImageBuffer, Rgba};
-
-    const TEST_IMG_ID: &str = "test-img";
-
-    fn test_image(frame_count: usize) -> Arc<RenderImage> {
-        let frame = Frame::new(ImageBuffer::from_pixel(1, 1, Rgba([0, 0, 0, 0])));
-        Arc::new(RenderImage::new(SmallVec::from_iter(
-            (0..frame_count).map(|_| frame.clone()),
-        )))
-    }
-
-    fn test_image_with_size(width: u32, height: u32) -> Arc<RenderImage> {
-        let frame = Frame::new(ImageBuffer::from_pixel(width, height, Rgba([0, 0, 0, 0])));
-        Arc::new(RenderImage::new(SmallVec::from_elem(frame, 1)))
-    }
-
-    /// Overwrites the cached `frame_index` of the sibling `img` during paint.
-    fn seed_frame_index(frame_index: usize) -> impl IntoElement {
-        canvas(
-            |_, _, _| (),
-            move |_, _, window, _| {
-                window.with_global_id(TEST_IMG_ID.into(), |id, window| {
-                    window.with_element_state::<ImgState, _>(id, |state, _| {
-                        let mut state = state.expect("img state should be initialized");
-                        state.frame_index = frame_index;
-                        ((), state)
-                    });
-                });
-            },
-        )
-    }
-
-    #[gpui::test]
-    fn zero_frame_image_does_not_panic_on_paint(cx: &mut TestAppContext) {
-        cx.add_empty_window()
-            .draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {
-                img(ImageSource::Render(test_image(0))).into_any_element()
-            });
-    }
-
-    #[gpui::test]
-    fn image_object_fit_cover_crops_to_element_bounds(cx: &mut TestAppContext) {
-        let window = cx.add_empty_window();
-        let image = test_image_with_size(200, 100);
-        window.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {
-            img(ImageSource::Render(image.clone()))
-                .size_full()
-                .object_fit(ObjectFit::Fill)
-                .into_any_element()
-        });
-        let full_tile_bounds = window.update(|window, _| {
-            window
-                .rendered_frame
-                .scene
-                .polychrome_sprites
-                .last()
-                .expect("fill image should paint a sprite")
-                .tile
-                .bounds
-        });
-
-        window.draw(point(px(10.), px(20.)), size(px(100.), px(100.)), |_, _| {
-            img(ImageSource::Render(image))
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .into_any_element()
-        });
-
-        let (rendered_bounds, rendered_tile_bounds, scale_factor) = window.update(|window, _| {
-            let sprite = window
-                .rendered_frame
-                .scene
-                .polychrome_sprites
-                .last()
-                .expect("cover image should paint a sprite");
-            (sprite.bounds, sprite.tile.bounds, window.scale_factor())
-        });
-        assert_eq!(
-            rendered_bounds,
-            Bounds {
-                origin: point(px(10.).scale(scale_factor), px(20.).scale(scale_factor)),
-                size: size(px(100.).scale(scale_factor), px(100.).scale(scale_factor)),
-            }
-        );
-        assert_eq!(
-            (
-                rendered_tile_bounds.origin.x.0 - full_tile_bounds.origin.x.0,
-                rendered_tile_bounds.origin.y.0 - full_tile_bounds.origin.y.0,
-                rendered_tile_bounds.size.width.0,
-                rendered_tile_bounds.size.height.0,
-            ),
-            (50, 0, 100, 100),
-        );
-    }
-
-    #[gpui::test]
-    fn explicit_aspect_ratio_is_not_overridden_by_intrinsic_ratio(cx: &mut TestAppContext) {
-        let window = cx.add_empty_window();
-
-        // A portrait image in a square container
-        window.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {
-            div()
-                .size(px(100.))
-                .overflow_hidden()
-                .child(
-                    img(ImageSource::Render(test_image_with_size(100, 200)))
-                        .size_full()
-                        .aspect_square()
-                        .object_fit(ObjectFit::Contain),
-                )
-                .into_any_element()
-        });
-
-        let (rendered_bounds, scale_factor) = window.update(|window, _| {
-            let sprite = window
-                .rendered_frame
-                .scene
-                .polychrome_sprites
-                .last()
-                .expect("contained image should paint a sprite");
-            (sprite.bounds, window.scale_factor())
-        });
-
-        // The element stays 100x100, so the image is letterboxed horizontally
-        assert_eq!(
-            rendered_bounds,
-            Bounds {
-                origin: point(px(25.).scale(scale_factor), px(0.).scale(scale_factor)),
-                size: size(px(50.).scale(scale_factor), px(100.).scale(scale_factor)),
-            }
-        );
-    }
-
-    #[gpui::test]
-    fn image_object_fit_cover_clamps_corner_radii_to_visible_bounds(cx: &mut TestAppContext) {
-        let window = cx.add_empty_window();
-        window.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {
-            img(ImageSource::Render(test_image_with_size(200, 100)))
-                .size_full()
-                .rounded(px(100.))
-                .object_fit(ObjectFit::Cover)
-                .into_any_element()
-        });
-
-        let (corner_radius, expected_corner_radius) = window.update(|window, _| {
-            (
-                window
-                    .rendered_frame
-                    .scene
-                    .polychrome_sprites
-                    .last()
-                    .map(|sprite| sprite.corner_radii.top_left),
-                px(50.).scale(window.scale_factor()),
-            )
-        });
-        assert_eq!(corner_radius, Some(expected_corner_radius));
-    }
-
-    #[gpui::test]
-    fn stale_frame_index_is_clamped_when_image_changes(cx: &mut TestAppContext) {
-        let window = cx.add_empty_window();
-
-        // Assert that a cached frame_index from a previous multi-frame image
-        // does not cause an out-of-bounds panic when the image is replaced
-        // with one that has fewer frames.
-        window.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {
-            div()
-                .child(img(ImageSource::Render(test_image(5))).id(TEST_IMG_ID))
-                .child(seed_frame_index(4))
-                .into_any_element()
-        });
-        window.draw(point(px(0.), px(0.)), size(px(100.), px(100.)), |_, _| {
-            img(ImageSource::Render(test_image(1)))
-                .id(TEST_IMG_ID)
-                .into_any_element()
-        });
-    }
-}
+mod tests;

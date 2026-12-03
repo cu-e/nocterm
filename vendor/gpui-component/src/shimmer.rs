@@ -1,3 +1,4 @@
+// Nocterm modifications, licensed under the upstream Apache-2.0 license.
 use gpui::{
     Animation, AnimationExt as _, App, Bounds, ContentMask, Element, ElementId, GlobalElementId,
     Hsla, InspectorElementId, IntoElement, LayoutId, LineLayout, ParentElement as _, Pixels, Point,
@@ -8,6 +9,7 @@ use instant::Duration;
 
 use crate::{ActiveTheme as _, Colorize as _, StyledExt as _};
 
+const MAX_SHIMMER_REDRAWS_PER_SECOND: f32 = 60.;
 const SHIMMER_LAYER_COUNT: usize = 12;
 const DEFAULT_SHIMMER_SPREAD: f32 = 0.3;
 
@@ -426,7 +428,9 @@ pub(crate) fn loading_animation(duration: Duration, once: bool) -> Animation {
     if once {
         Animation::new(duration)
     } else {
-        Animation::new(duration).repeat_synced()
+        Animation::new(duration)
+            .repeat_synced()
+            .with_max_fps(MAX_SHIMMER_REDRAWS_PER_SECOND)
     }
 }
 
@@ -630,11 +634,12 @@ mod tests {
         assert_eq!(animation.duration, Duration::from_secs(3));
         assert!(animation.synced);
         assert!(!animation.oneshot);
-        assert_eq!(animation.max_fps, None);
+        assert_eq!(animation.max_fps, Some(60.));
 
         let animation = loading_animation(Duration::from_secs(3), true);
         assert_eq!(animation.duration, Duration::from_secs(3));
         assert!(animation.oneshot);
         assert!(!animation.synced);
+        assert_eq!(animation.max_fps, None);
     }
 }

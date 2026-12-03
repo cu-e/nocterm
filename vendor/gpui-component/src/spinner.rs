@@ -1,9 +1,13 @@
+// Nocterm modifications, licensed under the upstream Apache-2.0 license.
 use crate::{Icon, IconName, Sizable, Size};
 use gpui::{
-    Animation, AnimationExt as _, App, Hsla, IntoElement, ParentElement, RenderOnce, Styled as _,
-    Transformation, Window, div, ease_in_out, percentage, prelude::FluentBuilder as _,
+    Animation, AnimationExt as _, App, Hsla, InteractiveElement as _, IntoElement, ParentElement,
+    RenderOnce, Styled as _, Transformation, Window, div, ease_in_out, percentage,
+    prelude::FluentBuilder as _,
 };
 use instant::Duration;
+
+const MAX_SPINNER_REDRAWS_PER_SECOND: f32 = 60.;
 
 /// A cycling loading spinner.
 #[derive(IntoElement)]
@@ -60,13 +64,17 @@ impl Sizable for Spinner {
 impl RenderOnce for Spinner {
     fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
         div()
+            .debug_selector(|| "spinner".into())
             .child(
                 self.icon
                     .with_size(self.size)
                     .when_some(self.color, |this, color| this.text_color(color))
                     .with_animation(
                         "circle",
-                        Animation::new(self.speed).repeat().with_easing(self.easing),
+                        Animation::new(self.speed)
+                            .repeat()
+                            .with_max_fps(MAX_SPINNER_REDRAWS_PER_SECOND)
+                            .with_easing(self.easing),
                         |this, delta| this.transform(Transformation::rotate(percentage(delta))),
                     ),
             )
@@ -85,6 +93,19 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             Spinner::new()
         }
+    }
+
+    #[gpui::test]
+    fn spinner_does_not_request_every_display_frame(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(100.), px(100.)), |_, _| SpinnerHost);
+        cx.run_until_parked();
+
+        assert_eq!(
+            window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap(),
+            0
+        );
     }
 
     #[gpui::test]

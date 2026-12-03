@@ -1,0 +1,66 @@
+diff --git a/NOCTERM_PATCH.md b/NOCTERM_PATCH.md
+index 86a26c328cf1028bab84f12bef8e9645090be872..55784952664b43eecb1ce990152c053305c1d5b3 100644
+GIT binary patch
+delta 146
+zcmW;Cu?@m75Cu>L8kCv={s53QC_x}ZZQ@UI5;<FEI}#NwC9}X(6ih&apm^Q8HSgyB
+znn-$9)u*~1R+~Mf(_l=<Ju$d;y~8M;VVR1ZTuVfgL9&d5Q;#r6PWVZ^^Rxwyq8^=v
+j66>?Ogp&U+O5|CT@Wn(s7}e8gNX#WRb-krNrnC7MyX7@Q
+
+delta 40
+wcmaE>*P%Dzr9@(0ib8%-W_o5`Vva&_Mq)~8QL#c|QR>FmzZo|tGV_Q409s`bJOBUy
+
+diff --git a/src/shaders.wgsl b/src/shaders.wgsl
+index 718cb7595d86f73cd91a65bcbf42682004dbba4d..15273fbac98eb4e3d4564501f9292dcfa7c454e0 100644
+GIT binary patch
+delta 9
+Qcmex2iFtP$^9Jj~02lEDh5!Hn
+
+delta 908
+zcmb7Czi-n(7#%7V=@4u%6ePZZN;cT%b7DxTYZO=z5(A<ulIysa$WmfQ_ajOKQML}<
+z;1*W8BV_}r0|S2qL;n|qe0ND5C<C5+_rCYOci;QYPqu!2+*-yz0u%(``#x~V`dLo7
+zJ_G?mTrimnI5hXKGnS1wyi?D<1lQ*XbqB1HV<%LnH|`u*ZaS>;Y{>UFIq|yIg>J7X
+zkBf5Pgf2`n1|prQyEk`snow&6<-Ig#HN0rTZ3FYvHr)rFjmAUDVubRl<N{`SFK4N!
+z(l;-jLjt2rMAPV?-)=p15CFi0=Jp67CWMf_2Uq<OOkA&KESeOuqWA>2qbM}wPN!AN
+ztSL=Kh$Es=pWset7;BZQ7<C;9wJm}lwVv$OO?-m)_8!-lq4wp*e?+8$uP?XhR7ghE
+zhtK!by|dt&osl{^d$?_aROPp~x6Bwa29*?$*tpcu_ikdswn5@vCCg*(#=5?e0t=&`
+zjw@b>qADQ)Sr#IlP$uY9y<c{BH+R8Gc&qiY%IfE`ecM(#MLCvYy)^3LQ%7B#&lf`~
+zU}ly8lEyr>nfkM44t4ym=!6a(k<Pr!)$l+||K-}`gqaTaUs8oIz5hdRa4A@46eDew
+RQ6X8mxs?xAFN@I}{RSzu8}tAG
+
+diff --git a/src/wgpu_renderer.rs b/src/wgpu_renderer.rs
+index 050da0483ada042e32af5c06a7616303c89b137a..33a2ca60baaf406e5381d0b1849811900977d2f5 100644
+GIT binary patch
+delta 24
+gcmbO?gYnE{#to4io4vRgSvR-yFJ#{AD}2!c0CIc?zW@LL
+
+delta 400
+zcmX>znQ`6>#to4i^#S=QPWh#IDa8uaTnY*b3i(Bu>6v*}3ejoCM%D^Ou{vPU;>@a4
+zWU*Q<uFTwm90j+c{9GG|ew*Or#GKTWfXs^2oMJmWg|z%41$4vH@)XjF@^dwkz&2Vb
+zIOR|N$tlFGsi1485S*Hmrcgau!BeIl?gofDJqTZ~LeD@)0ad6{&j9K|7=XGIstm-_
+zE6+?R$w1Nz7R*S^OwTAm(OwJoYAx4fISy;5;L@VB#N^a~#G=GpSlGav4fhr#aFX-$
+zN>cMm;&T&=v#k)4n`JocSSN4bVVV3`T7s<@Y~E%E-rdZcAh&|~lXnZqZ2m29(E<SD
+C#(!J@
+
+diff --git a/src/wgpu_renderer/pipelines.rs b/src/wgpu_renderer/pipelines.rs
+index fbbdbf880eee97d9e876ee4a1caa2ca57409df02..8e23272a159738c1bef9f2b595eb01ff70f4403a 100644
+GIT binary patch
+delta 23
+ecmX>f_`q+2ncC)lbp=MQS}p|z1%+C!S}p)+-v<N$
+
+delta 108
+zcmaFhcRp}~nc8FnIe)g|(xSA)<jI|K$}nbttSCD~G<9;Lh%g6~tu%R}xcKA^B66%?
+jfywK{T{a7-xiL<bQ)iO`nUPwo!=(TPwP02)S1lI+2aF-V
+
+diff --git a/src/wgpu_renderer/resources.rs b/src/wgpu_renderer/resources.rs
+index df5fdaa038eb7dbf3dfcb3788ac6d4959f232290..a8da58797cad7d891ce41f925776625d1c0b42d9 100644
+GIT binary patch
+delta 16
+YcmZ2i_$hJ2dEUvTq6wQ{iyl@207@4K6aWAK
+
+delta 195
+zcmeyAxUO)+d0x(()Dnf_(xSA)$?=>?>|j=M>f~NViOKW1PEJ0>qB!|Ii{0b{9Qu<N
+zFtJQlV78yUnpK277^EXPb#g7U=Hyk(;*(<~`6mmoa7=!{EDL3`OrFD2IC&zA+~oHx
+z+>`gQ@NCZD&SRV`$Rj@aEsp|*1f%ifKqfJCsmY$a&v+CR6d*24PA#6iO-pt1d13a=
+IfqV;<0H|9-TL1t6
+
+# End of generated Nocterm binary patch.

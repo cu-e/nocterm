@@ -1,0 +1,41 @@
+diff --git a/NOCTERM_PATCH.md b/NOCTERM_PATCH.md
+index 41400b91b2b3611616b232f4a4c17d51a0419083..b681916deab15f9c9e9b149f0152665f3199dd93 100644
+GIT binary patch
+delta 238
+zcmX}mF>XRZ3<OZoQgMVSX_AUtq)m^kzXQ9{etTsb5LNo*Dk-Am7&%bd=p#fq(v0T)
+zy|2DMR$trA+Y7I7c1kcHTA-5cOw3l=q0yfrC5fqu9vN_^G(}c6hnmmQQCbYisV?)i
+zv$$NI@mdKR*-WKlID?w9M5MHi$xfO9*(0iXPN#$fOnK`Dc&6e~sq3u7=#mHX8O~vz
+avHYX5mz(&`FAp<<LtK*m`t!T_-2DT?e_7E0
+
+delta 179
+zcmXZUu?@m75Cu@Bp`d~denCM46&tVt8yxW^wlHVQcTSXw9#)}1FdQw4!~pNTAI<mP
+zytb>`i6fH+=|Q;ggq8$qAw~olC<aHyAaN+{3XL$&7=ySp?r}_2Y^LXA9-iXBx=h`F
+yQY-1gAcYUT-<3HElB=OjH9BZjqfHRBkx9@My0U^g;{u!V{Hmp#*?ku4=ivuLltJ_W
+
+diff --git a/src/window/input_presentation.rs b/src/window/input_presentation.rs
+index d042a11bb902a2380174963ead2e2d9e3e0099c2..d7b7b7c16e4d298fce52d80cc880597669793c71 100644
+GIT binary patch
+delta 1441
+zcma)5&rcIU6b=e8w6tQ11OmY)iLk|`6a|BY8WP3C7>$M)V?1moyKm`+?aVSWYbCVl
+zA2Eq14gZ43%|ve;JbCxx(X$ti#!UA|Tj1b3b>4pO$M?Rkhs&QgKOS9ZiyGt74kg%x
+zLcp05+6V-8aUTMXLI9x-2n+}(5~0o<&-IWm3P~hpAdaOapiFwMXA|i$DoXIc69JKS
+z4QhlsJ__LIaMBRqG7iM|fw>@SSZ|xqsCho>M{hel8>#HHgU)DCW1;VW%|a@HQGZ{T
+zL_3z!O3#J59*g3-ktTI`Gzg{HmwM(C>8cmm(Xv&9X7psd{zxM$l_xP%alc0B4myTa
+zOskLgF8&!BPM>OL_{Lg_HzEBQmu|g5Doxn7IrIIOHAFwkbQ&DLA9e<}5*4iEz*gTq
+zEr;oZB|;&IN3D?B(N<RPoz%U2eOe1wg{F|4?P3!S(k%f%z02HICz;Fhk8wW&R4M`C
+z0*&ZZEQPeeNnjMC-PEs)p|aVVZC%{z@^7uDU44{*)PbsYj4_MUnJxBz73iZaEv<PB
+zvL*Ky$!VO;sN~GI9M+&v?USQ@o*w63xu0)pS5fJTatfj&9$f*+L+m$+j?#819agD0
+z=#tQvM)w>#TK#3EZbh#NdaBi8cCwmq4ueyS|A(;pk)KizuPki3#20A7Q%144o=K(A
+z|FnR396So;QfciJajl&6>IhZ!HFvGuK`y}Ea*upEbQc372Q$|dD2uw`>vT*K#vD?|
+zgmUbi-Z178qFP)NR#wh{HUNydu2oD}Sv`Z%kfc!<n6Ppu@#%D7LVX*_4{APYFE^Qs
+zH;tUAK4fRcVhYVBP}WF392LgY#@M`io|_ufX+_4T$5UqdLL5a{N2hb73H5zoXyBG=
+zWvA4akx}(GTNv+Mx!FwMdWVch9efK5uv}K<(HV78m>W1yzq41>t6bqy+*bqhtL0+X
+OOfB_ubmmk3F!K-NkE_T4
+
+delta 220
+zcmX}ku}(rk5JuqywBXv<X#G=|NJ1dKfsKWsw6HXj-66YSm?bj{H@D&;C@pve$?be7
+z?JSLj#?yc2{r-6Ob{g!Bg~=I#6j^s9IZ|cR#Avg|($4T$9mdh9MRp|8C>){1)+EwR
+z8~in&qfJ?UF}atJsdB`|*c~Ls6gyA|WvkV(EQT^s#)><5wX)*b|0^%CrWz9a_%`ci
+pTc?Nbi|fJ5r2ia#ogY3%H<wSripX<fmWLf{?H5fv>tC;q%@3wcO;rE@
+
+# End of generated Nocterm binary patch.

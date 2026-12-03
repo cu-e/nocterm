@@ -1,4 +1,4 @@
-// Modified by Nocterm: use packaged, licensed font fixtures in renderer tests.
+// Modified by Nocterm: expose parsed viewport dimensions and package licensed test fonts.
 use crate::{
     AssetSource, DevicePixels, IsZero, RenderImage, Result, SharedString, Size,
     swap_rgba_pa_to_bgra,
@@ -102,6 +102,14 @@ pub struct SvgRenderer {
 /// to paths, so callers that need to rasterize the same SVG at multiple
 /// scales should retain this value to avoid re-paying the parse cost.
 pub struct ParsedSvg(usvg::Tree);
+
+impl ParsedSvg {
+    /// Returns the SVG viewport's intrinsic width and height in SVG units.
+    pub fn intrinsic_size(&self) -> Size<f32> {
+        let size = self.0.size();
+        Size::new(size.width(), size.height())
+    }
+}
 
 /// The size in which to rasterize the SVG.
 #[derive(Clone, Copy)]
@@ -374,6 +382,7 @@ mod tests {
         let svg = renderer.parse_svg(
             br#"<svg xmlns="http://www.w3.org/2000/svg" width="24pt" height="12pt"></svg>"#,
         )?;
+        assert_eq!(svg.intrinsic_size(), Size::new(32., 16.));
         let requested_size = Size::new(DevicePixels(24), DevicePixels(12));
         let image = renderer.render_parsed(&svg, SvgSize::ExactSize(requested_size))?;
 

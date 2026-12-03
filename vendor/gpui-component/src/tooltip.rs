@@ -162,10 +162,10 @@ pub(crate) fn render_tooltip(
             current,
         } => {
             let same_row = (current.origin.y - previous.origin.y).abs() < px(10.);
-            if !same_row {
+            let dx = current.center().x - previous.center().x;
+            if !same_row || dx == px(0.) {
                 return element.into_any_element();
             }
-            let dx = current.center().x - previous.center().x;
             EffectTransition::new(SLIDE_DURATION)
                 .ease(ease_in_out_cubic)
                 .slide_x(-dx, px(0.))

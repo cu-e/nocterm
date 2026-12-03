@@ -683,3 +683,18 @@ path = "tests/nocterm_scroll.rs"
 name = "nocterm_list_estimates"
 path = "tests/nocterm_list_estimates.rs"
 required-features = ["test-support"]
+
+[[test]]
+name = "nocterm_element_state"
+path = "tests/nocterm_element_state.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "nocterm_measurements"
+path = "tests/nocterm_measurements.rs"
+required-features = ["test-support"]
+
+[[test]]
+name = "nocterm_scene_replay"
+path = "tests/nocterm_scene_replay.rs"
+required-features = ["test-support"]

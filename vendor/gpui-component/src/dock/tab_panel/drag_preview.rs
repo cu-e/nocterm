@@ -73,7 +73,7 @@ pub(super) struct TabVisual {
 impl TabVisual {
     pub fn render(
         &self,
-        group: Option<&TabGroupContext>,
+        group: Option<&Rc<TabGroupContext>>,
         window: &mut Window,
         cx: &mut App,
     ) -> Tab {

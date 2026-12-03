@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::grid::GridCell;
 use crate::index::Column;
-use crate::term::cell::ResetDiscriminant;
+use crate::term::cell::{Flags, ResetDiscriminant};
 
 /// A row in the grid.
 #[derive(Default, Clone, Debug)]
@@ -72,18 +72,46 @@ impl<T: Default> Row<T> {
     where
         T: GridCell,
     {
+        self.shrink_to_columns(columns, false)
+    }
+
+    pub(crate) fn shrink_for_reflow(&mut self, columns: usize) -> Option<Vec<T>>
+    where
+        T: GridCell,
+    {
+        self.shrink_to_columns(columns, true)
+    }
+
+    fn shrink_to_columns(&mut self, columns: usize, reflow: bool) -> Option<Vec<T>>
+    where
+        T: GridCell,
+    {
         if self.inner.len() <= columns {
             return None;
         }
 
-        // Split off cells for a new row.
-        let mut new_row = self.inner.split_off(columns);
-        let index = new_row.iter().rposition(|c| !c.is_empty()).map_or(0, |i| i + 1);
-        new_row.truncate(index);
-
+        // Drop the empty tail in place before allocating space for wrapped cells.
+        let end = self.inner[columns..]
+            .iter()
+            .rposition(|cell| !cell.is_empty())
+            .map_or(columns, |index| columns + index + 1);
+        self.inner.truncate(end);
         self.occ = min(self.occ, columns);
 
-        if new_row.is_empty() { None } else { Some(new_row) }
+        if end == columns {
+            return None;
+        }
+
+        let overflow = end - columns;
+        // A short suffix ending a logical line usually becomes a new row.
+        // Give it space for its remaining blank cells before moving the suffix.
+        if reflow && overflow < columns && !self.inner[end - 1].flags().contains(Flags::WRAPLINE) {
+            let mut suffix = Vec::with_capacity(columns);
+            suffix.extend(self.inner.drain(columns..));
+            Some(suffix)
+        } else {
+            Some(self.inner.split_off(columns))
+        }
     }
 
     /// Reset all cells in the row to the `template` cell.
@@ -122,6 +150,12 @@ impl<T> Row<T> {
         self.inner.len()
     }
 
+    /// Exclusive upper bound of the cells modified since initialization or reset.
+    #[inline]
+    pub fn occupied_end(&self) -> usize {
+        self.occ
+    }
+
     #[inline]
     pub fn last(&self) -> Option<&T> {
         self.inner.last()
@@ -138,7 +172,9 @@ impl<T> Row<T> {
     where
         T: GridCell,
     {
-        self.occ += vec.len();
+        if !vec.is_empty() {
+            self.occ = self.inner.len() + vec.len();
+        }
         self.inner.append(vec);
     }
 
@@ -166,6 +202,21 @@ impl<T> Row<T> {
         let mut split = self.inner.split_off(at);
         std::mem::swap(&mut split, &mut self.inner);
         split
+    }
+
+    /// Move the prefix of a wrapped row directly into this row.
+    #[inline]
+    pub(super) fn append_prefix_from(&mut self, from: &mut Self, count: usize) {
+        debug_assert_eq!(self.occ, self.inner.len());
+        self.inner.extend(from.inner.drain(..count));
+        self.occ += count;
+        from.occ = from.occ.saturating_sub(count);
+    }
+
+    #[inline]
+    pub(super) fn push(&mut self, cell: T) {
+        self.inner.push(cell);
+        self.occ = self.inner.len();
     }
 }
 

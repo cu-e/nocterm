@@ -8,37 +8,50 @@ impl WgpuRendererCore {
         instance_offset: &mut u64,
     ) -> Result<InstanceBindings> {
         Ok(InstanceBindings {
-            quads: self.write_instance_binding(
+            quads: self.write_nonempty_instances(
                 "quads_bind_group",
                 instance_offset,
                 &scene.quads,
             )?,
-            shadows: self.write_instance_binding(
+            shadows: self.write_nonempty_instances(
                 "shadows_bind_group",
                 instance_offset,
                 &scene.shadows,
             )?,
-            underlines: self.write_instance_binding(
+            underlines: self.write_nonempty_instances(
                 "underlines_bind_group",
                 instance_offset,
                 &scene.underlines,
             )?,
-            monochrome_sprites: self.write_instance_binding(
+            monochrome_sprites: self.write_nonempty_instances(
                 "monochrome_sprites_bind_group",
                 instance_offset,
                 &scene.monochrome_sprites,
             )?,
-            subpixel_sprites: self.write_instance_binding(
+            subpixel_sprites: self.write_nonempty_instances(
                 "subpixel_sprites_bind_group",
                 instance_offset,
                 &scene.subpixel_sprites,
             )?,
-            polychrome_sprites: self.write_instance_binding(
+            polychrome_sprites: self.write_nonempty_instances(
                 "polychrome_sprites_bind_group",
                 instance_offset,
                 &scene.polychrome_sprites,
             )?,
         })
+    }
+
+    fn write_nonempty_instances<T>(
+        &mut self,
+        label: &str,
+        instance_offset: &mut u64,
+        instances: &[T],
+    ) -> Result<Option<InstanceBinding>> {
+        if instances.is_empty() {
+            return Ok(None);
+        }
+        self.write_instance_binding(label, instance_offset, instances)
+            .map(Some)
     }
 
     pub(super) fn write_instance_binding<T>(
@@ -48,8 +61,7 @@ impl WgpuRendererCore {
         instances: &[T],
     ) -> Result<InstanceBinding> {
         let data = unsafe { Self::instance_bytes(instances) };
-        // wgpu rejects zero-sized bindings, so empty primitive arrays still
-        // reserve the 16-byte minimum.
+        // wgpu bindings require at least 16 bytes.
         let size = (data.len() as u64).max(16);
         let stride = (std::mem::size_of::<T>() as u64).max(1);
         let (alignment, allocation_size) = if self.uses_webgl_instance_data {

@@ -16,8 +16,8 @@ use unicode_width::UnicodeWidthChar;
 use crate::event::{Event, EventListener};
 use crate::grid::{Dimensions, Grid, GridIterator, Scroll};
 use crate::index::{self, Boundary, Column, Direction, Line, Point, Side};
-use crate::selection::{Selection, SelectionRange, SelectionType};
-use crate::term::cell::{Cell, CellExtra, Flags, LineLength, LogicalLine};
+use crate::selection::{Selection, SelectionRange};
+use crate::term::cell::{Cell, CellExtra, Flags, LogicalLine};
 use crate::term::color::Colors;
 use crate::vi_mode::{ViModeCursor, ViMotion};
 use crate::vte::ansi::{
@@ -31,6 +31,7 @@ pub mod color;
 mod keyboard;
 use keyboard::KeyboardProtocol;
 pub mod search;
+mod selection_text;
 
 /// Minimum number of columns.
 ///
@@ -309,6 +310,7 @@ pub struct Term<T> {
 
     /// Modified terminal colors.
     colors: Colors,
+    palette_revision: u64,
 
     /// Current style of the cursor.
     cursor_style: Option<CursorStyle>,
@@ -449,7 +451,11 @@ impl<T> Term<T> {
     }
 
     fn current_logical_line(&self) -> Option<LogicalLine> {
-        self.grid[self.grid.cursor.point.line][..].iter().find_map(|cell| cell.logical_line())
+        let row = &self.grid[self.grid.cursor.point.line];
+        if row.occ == 0 {
+            return None;
+        }
+        row[..].iter().find_map(|cell| cell.logical_line())
     }
 
     fn ensure_logical_line(&mut self) -> Option<LogicalLine> {
@@ -502,6 +508,7 @@ impl<T> Term<T> {
             vi_mode_cursor: Default::default(),
             cursor_style: Default::default(),
             colors: color::Colors::default(),
+            palette_revision: 0,
             title_stack: Default::default(),
             is_focused: Default::default(),
             selection: Default::default(),
@@ -595,109 +602,22 @@ impl<T> Term<T> {
 
     /// Convert the active selection to a String.
     pub fn selection_to_string(&self) -> Option<String> {
-        let selection_range = self.selection.as_ref().and_then(|s| s.to_range(self))?;
-        let SelectionRange { start, end, .. } = selection_range;
+        selection_text::selection_to_string(self)
+    }
 
-        let mut res = String::new();
+    /// Whether copying the active selection would produce any text.
+    pub fn selection_has_text(&self) -> bool {
+        selection_text::selection_has_text(self)
+    }
 
-        match self.selection.as_ref() {
-            Some(Selection { ty: SelectionType::Block, .. }) => {
-                for line in (start.line.0..end.line.0).map(Line::from) {
-                    res += self
-                        .line_to_string(line, start.column..end.column, start.column.0 != 0)
-                        .trim_end();
-                    res += "\n";
-                }
-
-                res += self.line_to_string(end.line, start.column..end.column, true).trim_end();
-            },
-            Some(Selection { ty: SelectionType::Lines, .. }) => {
-                res = self.bounds_to_string(start, end) + "\n";
-            },
-            _ => {
-                res = self.bounds_to_string(start, end);
-            },
-        }
-
-        Some(res)
+    /// Copy at most the first `max_chars` Unicode scalars of the selection.
+    pub fn selection_text_prefix(&self, max_chars: usize) -> Option<String> {
+        selection_text::selection_text_prefix(self, max_chars)
     }
 
     /// Convert range between two points to a String.
     pub fn bounds_to_string(&self, start: Point, end: Point) -> String {
-        let mut res = String::new();
-
-        for line in (start.line.0..=end.line.0).map(Line::from) {
-            let start_col = if line == start.line { start.column } else { Column(0) };
-            let end_col = if line == end.line { end.column } else { self.last_column() };
-
-            res += &self.line_to_string(line, start_col..end_col, line == end.line);
-        }
-
-        res.strip_suffix('\n').map(str::to_owned).unwrap_or(res)
-    }
-
-    /// Convert a single line in the grid to a String.
-    fn line_to_string(
-        &self,
-        line: Line,
-        mut cols: Range<Column>,
-        include_wrapped_wide: bool,
-    ) -> String {
-        let mut text = String::new();
-
-        let grid_line = &self.grid[line];
-        let line_length = cmp::min(grid_line.line_length(), cols.end + 1);
-
-        // Include wide char when trailing spacer is selected.
-        if grid_line[cols.start].flags.contains(Flags::WIDE_CHAR_SPACER) {
-            cols.start -= 1;
-        }
-
-        let mut tab_mode = false;
-        for column in (cols.start.0..line_length.0).map(Column::from) {
-            let cell = &grid_line[column];
-
-            // Skip over cells until next tab-stop once a tab was found.
-            if tab_mode {
-                if self.tabs[column] || cell.c != ' ' {
-                    tab_mode = false;
-                } else {
-                    continue;
-                }
-            }
-
-            if cell.c == '\t' {
-                tab_mode = true;
-            }
-
-            if !cell.flags.intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER) {
-                // Push cells primary character.
-                text.push(cell.c);
-
-                // Push zero-width characters.
-                for c in cell.zerowidth().into_iter().flatten() {
-                    text.push(*c);
-                }
-            }
-        }
-
-        if cols.end >= self.columns() - 1
-            && (line_length.0 == 0
-                || !self.grid[line][line_length - 1].flags.contains(Flags::WRAPLINE))
-        {
-            text.push('\n');
-        }
-
-        // If wide char is not part of the selection, but leading spacer is, include it.
-        if line_length == self.columns()
-            && line_length.0 >= 2
-            && grid_line[line_length - 1].flags.contains(Flags::LEADING_WIDE_CHAR_SPACER)
-            && include_wrapped_wide
-        {
-            text.push(self.grid[line - 1i32][Column(0)].c);
-        }
-
-        text
+        selection_text::bounds_to_string(self, start, end)
     }
 
     /// Terminal content required for rendering.
@@ -712,6 +632,12 @@ impl<T> Term<T> {
     /// Access to the raw grid data structure.
     pub fn grid(&self) -> &Grid<Cell> {
         &self.grid
+    }
+
+    /// Whether active cells or their grid coordinates may have changed since the last call.
+    /// Cursor movement, mode changes, and scrolling the view alone leave it clear.
+    pub fn take_grid_changed(&mut self) -> bool {
+        self.grid.take_content_changed()
     }
 
     /// Mutable access to the raw grid data structure.
@@ -796,6 +722,7 @@ impl<T> Term<T> {
         self.sync_keyboard_mode();
 
         mem::swap(&mut self.grid, &mut self.inactive_grid);
+        self.grid.mark_content_changed();
         self.mode ^= TermMode::ALT_SCREEN;
         self.selection = None;
         self.mark_fully_damaged();
@@ -1018,6 +945,12 @@ impl<T> Term<T> {
 
     pub fn colors(&self) -> &Colors {
         &self.colors
+    }
+
+    /// Version of the program's palette overrides.
+    #[inline]
+    pub fn palette_revision(&self) -> u64 {
+        self.palette_revision
     }
 
     /// Insert a linebreak at the current cursor position.
@@ -1698,12 +1631,13 @@ impl<T: EventListener> Handler for Term<T> {
     fn set_color(&mut self, index: usize, color: Rgb) {
         trace!("Setting color[{index}] = {color:?}");
 
-        // Damage terminal if the color changed and it's not the cursor.
-        if index != NamedColor::Cursor as usize && self.colors[index] != Some(color) {
-            self.mark_fully_damaged();
+        if self.colors[index] != Some(color) {
+            self.palette_revision = self.palette_revision.wrapping_add(1);
+            if index != NamedColor::Cursor as usize {
+                self.mark_fully_damaged();
+            }
+            self.colors[index] = Some(color);
         }
-
-        self.colors[index] = Some(color);
     }
 
     /// Respond to a color query escape sequence.
@@ -1728,12 +1662,13 @@ impl<T: EventListener> Handler for Term<T> {
     fn reset_color(&mut self, index: usize) {
         trace!("Resetting color[{index}]");
 
-        // Damage terminal if the color changed and it's not the cursor.
-        if index != NamedColor::Cursor as usize && self.colors[index].is_some() {
-            self.mark_fully_damaged();
+        if self.colors[index].is_some() {
+            self.palette_revision = self.palette_revision.wrapping_add(1);
+            if index != NamedColor::Cursor as usize {
+                self.mark_fully_damaged();
+            }
+            self.colors[index] = None;
         }
-
-        self.colors[index] = None;
     }
 
     /// Store data into clipboard.

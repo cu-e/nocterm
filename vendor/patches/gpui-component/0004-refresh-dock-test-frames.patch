@@ -1,0 +1,21 @@
+diff --git a/src/dock/panel.rs b/src/dock/panel.rs
+index efcbc9d9956c47941552ffcb2980046edc5b40ae..678f8cc615185f2dc977b1cced1feb062b3617a2 100644
+GIT binary patch
+delta 171
+zcmaF1jInzK;|4C*$pwLYvgMh1Df#7kMX6~;sl^!@n$}zj2rzk;uN0&8<abVDlcn6b
+cC!h8W-Q4fW!$GRX&8K}2u#l>0^6sG307~OEtN;K2
+
+delta 43
+scmeBP!T4+$;|4C*$^U#MH%GZvaDW(-qg-<~_xWYBKsmva=LF{i0G+H7iU0rr
+
+diff --git a/src/dock/tab_panel/tests/mod.rs b/src/dock/tab_panel/tests/mod.rs
+index 166682a4da638eaa5f10a4ad3761b08f85bd0e65..f48da98584f4987214f2cac229acbb403e601a32 100644
+GIT binary patch
+delta 107
+zcmbO}k@4+B#tpqZlNT6qNtS2krR10E6{V&Xr50ysXj*eAK)~b#GbwfmuXZwzfaB)p
+PJUq<AYuU^r&}{(#3n?C_
+
+delta 31
+lcmaDmk#YJ&#tpqZlXJBdH{axOWd<=O-{i5}yjZ}?0szed3<CfF
+
+# End of generated Nocterm binary patch.

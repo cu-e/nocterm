@@ -412,3 +412,32 @@ fn a_collapsed_group_draws_no_close_button(cx: &mut TestAppContext) {
         "a collapsed group must not offer a close button"
     );
 }
+
+#[gpui::test]
+fn hiding_a_middle_tab_keeps_the_last_tab_click_bound_to_its_panel(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::init(cx));
+    let (area, cx) = cx.add_window_view(|window, cx| {
+        let skin = DockSkin::new(cx);
+        DockArea::new("hidden-tab", None, window, cx).with_renderer(skin)
+    });
+    let last = cx.update(|window, cx| {
+        let first = Probe::new(cx);
+        let middle = HideableProbe::new(Rc::new(Cell::new(px(0.))), cx);
+        let last = Probe::new(cx);
+        let layout = DockLayout::tabs()
+            .panel_view(panel_handle(first), cx)
+            .panel_view(panel_handle(middle.clone()), cx)
+            .panel_view(panel_handle(last.clone()), cx);
+        area.update(cx, |area, cx| area.set_center(layout, window, cx));
+        middle.update(cx, |middle, cx| middle.set_visible(false, cx));
+        last
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert!(cx.debug_bounds("dock-tab-drag-source-1").is_none());
+    let last_tab = cx.debug_bounds("dock-tab-drag-source-2").unwrap();
+    cx.simulate_mouse_down(last_tab.center(), MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(last_tab.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.update(|window, cx| last.read(cx).focus_handle(cx).is_focused(window)));
+}
