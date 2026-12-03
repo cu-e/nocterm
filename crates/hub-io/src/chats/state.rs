@@ -46,6 +46,21 @@ struct Pending {
     done: oneshot::Sender<Result<PromptOutcome, AgentError>>,
 }
 
+struct DraftProgress {
+    shown: String,
+    /// Absent after an unverified resume snapshot, until durable text arrives.
+    next_part: Option<u32>,
+}
+
+impl Default for DraftProgress {
+    fn default() -> Self {
+        Self {
+            shown: String::new(),
+            next_part: Some(1),
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct ChatState {
     last_seq: u64,
@@ -53,8 +68,7 @@ pub(super) struct ChatState {
     pending: Option<Pending>,
     /// Runs with items and no end yet.
     active: HashSet<String>,
-    /// Text of each run's draft already shown, and how many parts it holds.
-    drafts: HashMap<String, (String, u32)>,
+    drafts: HashMap<String, DraftProgress>,
     /// Titles of tool calls, for the approval questions about them.
     calls: HashMap<String, String>,
     /// Approvals asked for and not resolved yet, with their call.
@@ -104,7 +118,7 @@ impl ChatState {
     }
 
     /// Replays a page of history: what the chat shows, without questions or turns.
-    pub(super) fn replay(&mut self, item: &v2::ChatItem) -> Vec<SessionUpdate> {
+    pub(super) fn replay(&mut self, item: v2::ChatItem) -> Vec<SessionUpdate> {
         self.apply(item, true)
             .into_iter()
             .filter_map(|output| match output {
@@ -115,30 +129,30 @@ impl ChatState {
     }
 
     /// One live item of the chat.
-    pub(super) fn item(&mut self, item: &v2::ChatItem) -> Vec<Output> {
+    pub(super) fn item(&mut self, item: v2::ChatItem) -> Vec<Output> {
         if item.seq <= self.last_seq {
             return Vec::new();
         }
         self.apply(item, false)
     }
 
-    fn apply(&mut self, item: &v2::ChatItem, replay: bool) -> Vec<Output> {
+    fn apply(&mut self, item: v2::ChatItem, replay: bool) -> Vec<Output> {
         use v2::chat_item::Body;
         self.last_seq = self.last_seq.max(item.seq);
         if !item.run_id.is_empty() && !matches!(item.body, Some(Body::RunEnded(_))) {
             self.active.insert(item.run_id.clone());
         }
-        let Some(body) = &item.body else {
+        let Some(body) = item.body else {
             return Vec::new();
         };
         match body {
-            Body::User(message) => self.user(item.seq, message, replay),
-            Body::Agent(text) => self.agent_text(&item.run_id, &text.text),
+            Body::User(message) => self.user(item.seq, &message, replay),
+            Body::Agent(text) => self.agent_text(&item.run_id, text.text),
             Body::ToolCall(call) => {
                 self.calls.insert(call.call_id.clone(), call.title.clone());
-                vec![Output::notice(items::tool_call(call))]
+                vec![Output::notice(items::tool_call(&call))]
             }
-            Body::ToolResult(result) => vec![Output::notice(items::tool_result(result))],
+            Body::ToolResult(result) => vec![Output::notice(items::tool_result(&result))],
             Body::ApprovalRequest(request) => {
                 self.approvals
                     .insert(request.approval_id.clone(), request.call_id.clone());
@@ -159,7 +173,7 @@ impl ChatState {
                 self.approvals.remove(&resolution.approval_id);
                 Vec::new()
             }
-            Body::RunEnded(ended) => self.run_ended(item.seq, &item.run_id, ended, replay),
+            Body::RunEnded(ended) => self.run_ended(item.seq, &item.run_id, &ended, replay),
             Body::Change(_) => Vec::new(),
         }
     }
@@ -189,43 +203,49 @@ impl ChatState {
         }))]
     }
 
-    fn agent_text(&mut self, run: &str, text: &str) -> Vec<Output> {
+    fn agent_text(&mut self, run: &str, text: String) -> Vec<Output> {
         let shown = self
             .drafts
             .remove(run)
-            .map(|(shown, _)| shown)
+            .map(|draft| draft.shown)
             .unwrap_or_default();
-        let rest = text.strip_prefix(shown.as_str()).unwrap_or(text);
-        if rest.is_empty() {
+        let rest = if shown.is_empty() {
+            text
+        } else if let Some(rest) = text.strip_prefix(&shown) {
+            // A short suffix should not keep the complete item buffer alive.
+            rest.to_owned()
+        } else if shown.starts_with(&text) {
+            // Hub can store a shorter prefix than it streamed for an oversized item.
             return Vec::new();
-        }
-        vec![Output::notice(SessionUpdate::AgentMessageChunk(
-            Content::text(rest.to_owned()),
-        ))]
-    }
-
-    /// Text the agent of run `draft.run_id` is writing; only the part not shown yet is told.
-    pub(super) fn draft(&mut self, draft: &v2::Draft) -> Vec<Output> {
-        let (shown, parts) = self.drafts.entry(draft.run_id.clone()).or_default();
-        let whole = if draft.snapshot {
-            draft.text.clone()
-        } else if draft.part == *parts + 1 {
-            format!("{shown}{}", draft.text)
         } else {
-            return Vec::new();
+            text
         };
-        *parts = draft.part;
-        let Some(rest) = whole.strip_prefix(shown.as_str()) else {
-            return Vec::new();
-        };
-        let rest = rest.to_owned();
-        *shown = whole;
         if rest.is_empty() {
             return Vec::new();
         }
         vec![Output::notice(SessionUpdate::AgentMessageChunk(
             Content::text(rest),
         ))]
+    }
+
+    /// Text the agent of run `draft.run_id` is writing; only the part not shown yet is told.
+    pub(super) fn draft(&mut self, draft: v2::Draft) -> Option<SessionUpdate> {
+        let progress = self.drafts.entry(draft.run_id).or_default();
+        if draft.snapshot {
+            // Hub may count parts it did not retain. Only an exact checkpoint
+            // confirms that the next part can extend the visible prefix.
+            if draft.part.checked_add(1) != progress.next_part || draft.text != progress.shown {
+                progress.next_part = None;
+            }
+            return None;
+        }
+        if progress.next_part != Some(draft.part) {
+            return None;
+        }
+        progress.next_part = draft.part.checked_add(1);
+        progress.shown.push_str(&draft.text);
+        (!draft.text.is_empty())
+            .then(|| SessionUpdate::AgentMessageChunk(Content::text(draft.text)))
     }
 
     fn run_ended(

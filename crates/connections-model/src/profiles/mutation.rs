@@ -83,6 +83,24 @@ pub enum ProfileMutation {
     },
 }
 
+/// An owned profile that has passed the save size and encoding checks.
+pub struct CheckedProfile(Profile);
+
+impl CheckedProfile {
+    pub fn new(profile: Profile) -> Result<Self, ProfileError> {
+        validate_profile(&profile)?;
+        Ok(Self(profile))
+    }
+
+    pub fn as_profile(&self) -> &Profile {
+        &self.0
+    }
+
+    pub fn into_profile(self) -> Profile {
+        self.0
+    }
+}
+
 impl ProfileMutation {
     pub fn validate(&self) -> Result<(), ProfileError> {
         let metadata_bytes = match self {
@@ -109,10 +127,7 @@ impl ProfileMutation {
             return Err(ProfileError::MutationSize);
         }
         if let Self::Save { profile, .. } = self {
-            let text = toml::to_string(profile.as_ref()).map_err(ProfileError::encoding)?;
-            if text.len() > MAX_PROFILE_BYTES {
-                return Err(ProfileError::ProfileSize);
-            }
+            validate_profile(profile)?;
         }
         Ok(())
     }
@@ -190,6 +205,14 @@ impl ProfileMutation {
         }
         Ok(())
     }
+}
+
+fn validate_profile(profile: &Profile) -> Result<(), ProfileError> {
+    let text = toml::to_string(profile).map_err(ProfileError::encoding)?;
+    if text.len() > MAX_PROFILE_BYTES {
+        return Err(ProfileError::ProfileSize);
+    }
+    Ok(())
 }
 
 fn require_group(profiles: &Profiles, group: &str) -> Result<(), ProfileError> {

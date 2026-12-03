@@ -2,6 +2,8 @@ use std::path::PathBuf;
 
 use super::*;
 
+mod snapshots;
+
 fn profile(name: &str, host: &str, group: Option<&str>) -> Profile {
     Profile {
         description: String::new(),
@@ -420,6 +422,27 @@ fn one_pass_grouped_view_preserves_folders_filters_and_user_order() {
 }
 
 #[test]
+fn single_match_and_groups_agree_on_unicode_fields_and_distinct_folder_names() {
+    let mut profiles = Profiles::default();
+    let mut greek = profile("ΟΣ", "other.test", Some("Work"));
+    greek.description = "İSTANBUL".into();
+    let other = profile("Other", "other.test", Some("work"));
+    profiles.upsert(other.clone());
+    profiles.upsert(greek.clone());
+
+    assert_eq!(profiles.groups(), ["Work", "work"]);
+    for query in [" ΟΣ ", "ος", "i\u{307}stanbul"] {
+        assert_eq!(profiles.single_match(query), Some(&greek));
+        assert_eq!(
+            profiles.grouped(query).1,
+            [("Work".to_owned(), vec![&greek])]
+        );
+    }
+    assert_eq!(profiles.single_match(" OTHER.TEST "), None);
+    assert_eq!(profiles.single_match("os"), None);
+}
+
+#[test]
 fn supplied_ids_round_trip_all_legacy_uuid_spellings_with_typed_parse_causes() {
     use std::error::Error as _;
     let id = ProfileId::from_bytes([42; 16]);
@@ -442,6 +465,26 @@ fn supplied_ids_round_trip_all_legacy_uuid_spellings_with_typed_parse_causes() {
             .downcast_ref::<uuid::Error>()
             .is_some()
     );
+}
+
+#[test]
+fn saved_profile_association_requires_canonical_spelling() {
+    let mut profiles = Profiles::default();
+    let mut row = profile("source", "source.test", None);
+    row.id = ProfileId::from_bytes([42; 16]);
+    profiles.upsert(row.clone());
+    let text = row.id.to_string();
+    assert_eq!(profiles.get_by_canonical_id(&text), Some(&row));
+    for alternate in [
+        text.to_uppercase(),
+        text.replace('-', ""),
+        format!("{{{text}}}"),
+        format!("urn:uuid:{text}"),
+        ProfileId::from_bytes([43; 16]).to_string(),
+        String::new(),
+    ] {
+        assert_eq!(profiles.get_by_canonical_id(&alternate), None);
+    }
 }
 
 #[test]

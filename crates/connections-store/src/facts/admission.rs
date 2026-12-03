@@ -118,10 +118,12 @@ impl ProbeLedger {
         self.slots.remove(&ticket.profile());
         true
     }
-    pub(super) fn prune(&mut self, publication: &ProfilePublication, cx: &gpui::App) {
+    pub(super) fn prune_decisions(&mut self, cx: &gpui::App) {
         self.decisions.retain(|decision| {
             decision.session.strong_count() > 0 && decision.lifetime.same_session_alive(cx)
         });
+    }
+    pub(super) fn prune_slots(&mut self, publication: &ProfilePublication, cx: &gpui::App) {
         self.slots.retain(|_, ticket| ticket.valid(publication, cx));
     }
 }

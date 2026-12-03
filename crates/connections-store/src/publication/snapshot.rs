@@ -1,4 +1,6 @@
 use super::*;
+use nocterm_connections_model::profiles::{CheckedProfile, Profile, ProfileError};
+use std::collections::{HashMap, HashSet};
 #[derive(Clone, PartialEq)]
 pub(crate) struct ProfileSnapshot {
     profiles: Profiles,
@@ -46,23 +48,21 @@ impl ProfileSnapshot {
                 scope: scope.clone(),
                 id: *id,
             }],
-            _ => {
-                let (routed, direct): (Vec<_>, Vec<_>) = self
-                    .profiles
-                    .iter()
-                    .filter(|profile| candidate.get(profile.id).is_none())
-                    .partition(|profile| !profile.jump_hosts.is_empty());
-                let ids = |profiles: Vec<&nocterm_connections_model::profiles::Profile>| -> Vec<ProfileId> {
-                    profiles.into_iter().map(|profile| profile.id).collect()
-                };
-                [
-                    (!direct.is_empty()).then(|| Effect::Unlink(ids(direct))),
-                    (!routed.is_empty()).then(|| Effect::Forget(ids(routed))),
-                ]
-                .into_iter()
-                .flatten()
-                .collect()
+            ProfileMutation::Delete(_)
+            | ProfileMutation::DeleteGroup { .. }
+            | ProfileMutation::DeleteMembers { .. } => {
+                let survivors: HashSet<_> = candidate.iter().map(|profile| profile.id).collect();
+                removal_effects(
+                    self.profiles
+                        .iter()
+                        .filter(|profile| !survivors.contains(&profile.id)),
+                )
             }
+            ProfileMutation::Save { .. }
+            | ProfileMutation::Move { .. }
+            | ProfileMutation::RenameGroup { .. }
+            | ProfileMutation::Ungroup(_)
+            | ProfileMutation::Regroup { .. } => Vec::new(),
         };
         if candidate == self.profiles && effects.is_empty() {
             return Ok(());
@@ -70,6 +70,60 @@ impl ProfileSnapshot {
         if let Some(error) = load_error {
             return Err(ConnectionsError::read_only(error.clone()));
         }
+        self.commit(candidate, effects, consumed)
+    }
+
+    pub(crate) fn apply_creates<'a>(
+        &mut self,
+        profiles: impl Iterator<Item = &'a CheckedProfile>,
+        consumed: u64,
+    ) -> Result<Vec<Result<(), ProfileError>>, ConnectionsError> {
+        let mut candidate = self.profiles.clone();
+        let outcomes: Vec<_> = profiles
+            .map(|profile| candidate.insert_missing(profile))
+            .collect();
+        if outcomes.iter().any(Result::is_ok) {
+            self.commit(candidate, Vec::new(), consumed)?;
+        }
+        Ok(outcomes)
+    }
+
+    pub(crate) fn clear_profiles(
+        &mut self,
+        consumed: u64,
+        load_error: Option<&Arc<ConnectionStorageError>>,
+    ) -> Result<(), ConnectionsError> {
+        if let Some(error) = load_error {
+            return Err(ConnectionsError::read_only(error.clone()));
+        }
+        if self.profiles.is_empty() {
+            return Ok(());
+        }
+        // Legacy documents can contain several rows with one ID. A recent
+        // changes only when the last row with that ID is removed.
+        let last_positions: HashMap<_, _> = self
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(position, profile)| (profile.id, position))
+            .collect();
+        let remaining = self.profiles.without_profiles();
+        let effects = removal_effects(
+            self.profiles
+                .iter()
+                .enumerate()
+                .filter(|(position, profile)| last_positions[&profile.id] == *position)
+                .map(|(_, profile)| profile),
+        );
+        self.commit(remaining, effects, consumed)
+    }
+
+    fn commit(
+        &mut self,
+        candidate: Profiles,
+        effects: Vec<Effect>,
+        consumed: u64,
+    ) -> Result<(), ConnectionsError> {
         let generation = self
             .generation
             .checked_add(1)
@@ -129,4 +183,23 @@ impl ProfileSnapshot {
             }
         }
     }
+}
+
+fn removal_effects<'a>(profiles: impl Iterator<Item = &'a Profile>) -> Vec<Effect> {
+    let mut direct = Vec::new();
+    let mut routed = Vec::new();
+    for profile in profiles {
+        if profile.jump_hosts.is_empty() {
+            direct.push(profile.id);
+        } else {
+            routed.push(profile.id);
+        }
+    }
+    [
+        (!direct.is_empty()).then_some(Effect::Unlink(direct)),
+        (!routed.is_empty()).then_some(Effect::Forget(routed)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
 }

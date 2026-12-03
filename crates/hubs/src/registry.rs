@@ -1,6 +1,6 @@
 //! Every hub this device knows, with the connection status every window shares.
 
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 use gpui::{AppContext as _, Context, Entity, EventEmitter, Subscription, Task};
 use nocterm_hubs_model::{
@@ -56,7 +56,7 @@ impl Hubs {
     pub(crate) fn new(deps: Deps, settings: SettingsHandle, cx: &mut Context<Self>) -> Self {
         settings.register::<HubsSettings>(cx);
         let weak = cx.weak_entity();
-        let observed = settings.observe(cx, move |cx| {
+        let observed = settings.observe_section::<HubsSettings>(cx, move |cx| {
             weak.update(cx, |hubs, cx| hubs.sync(cx)).ok();
         });
         let keys = Self::redraw_on_key_changes(&deps, cx);
@@ -119,13 +119,15 @@ impl Hubs {
     }
 
     fn entry(&self, hub: &HubId) -> Option<&HubEntry> {
-        self.entries.iter().find(|entry| entry.record.id() == *hub)
+        self.entries
+            .iter()
+            .find(|entry| &entry.record.address == hub.address())
     }
 
     fn entry_mut(&mut self, hub: &HubId) -> Option<&mut HubEntry> {
         self.entries
             .iter_mut()
-            .find(|entry| entry.record.id() == *hub)
+            .find(|entry| &entry.record.address == hub.address())
     }
 
     /// Brings the entries in line with the published settings: new servers start
@@ -138,35 +140,54 @@ impl Hubs {
         {
             return;
         }
-        let records = records.clone();
-        let mut previous = std::mem::take(&mut self.entries);
         let mut reconnect = Vec::new();
-        for record in records {
-            let id = record.id();
-            let kept = previous.iter().position(|entry| entry.record.id() == id);
-            let entry = match kept {
-                Some(index) => {
-                    let mut entry = previous.remove(index);
-                    if entry.record.trust != record.trust {
-                        reconnect.push(id);
-                    }
-                    entry.record = record;
-                    entry
+        if records.len() == self.entries.len()
+            && records
+                .iter()
+                .zip(&self.entries)
+                .all(|(record, entry)| record.address == entry.record.address)
+        {
+            // Metadata-only edits retain the existing status and attempt in place.
+            for (index, (record, entry)) in records.iter().zip(&mut self.entries).enumerate() {
+                if entry.record.trust != record.trust {
+                    reconnect.push(index);
                 }
-                None => {
-                    reconnect.push(id);
-                    HubEntry {
-                        record,
-                        status: HubStatus::Connecting,
-                        failures: 0,
-                        attempt: None,
-                    }
+                if &entry.record != record {
+                    entry.record = record.clone();
                 }
-            };
-            self.entries.push(entry);
+            }
+        } else {
+            let mut previous: HashMap<_, _> = std::mem::take(&mut self.entries)
+                .into_iter()
+                .map(|entry| (entry.record.address.clone(), entry))
+                .collect();
+            self.entries.reserve(records.len());
+            for (index, record) in records.iter().enumerate() {
+                let entry = match previous.remove(&record.address) {
+                    Some(mut entry) => {
+                        if entry.record.trust != record.trust {
+                            reconnect.push(index);
+                        }
+                        if &entry.record != record {
+                            entry.record = record.clone();
+                        }
+                        entry
+                    }
+                    None => {
+                        reconnect.push(index);
+                        HubEntry {
+                            record: record.clone(),
+                            status: HubStatus::Connecting,
+                            failures: 0,
+                            attempt: None,
+                        }
+                    }
+                };
+                self.entries.push(entry);
+            }
         }
-        for hub in reconnect {
-            self.connect(&hub, cx);
+        for index in reconnect {
+            self.connect_at(index, cx);
         }
         cx.emit(HubsEvent::Changed);
         cx.notify();
@@ -174,16 +195,24 @@ impl Hubs {
 
     /// Connects to a hub with the trust the settings state.
     fn connect(&mut self, hub: &HubId, cx: &mut Context<Self>) {
-        let Some(index) = self.entries.iter().position(|e| e.record.id() == *hub) else {
+        let Some(index) = self
+            .entries
+            .iter()
+            .position(|e| &e.record.address == hub.address())
+        else {
             return;
         };
+        self.connect_at(index, cx);
+    }
+
+    fn connect_at(&mut self, index: usize, cx: &mut Context<Self>) {
         let entry = &mut self.entries[index];
         entry.status = HubStatus::Connecting;
         let connecting = self.deps.sign_in.connect(HubEndpointSpec {
             address: entry.record.address.clone(),
             trust: entry.record.trust,
         });
-        let hub = hub.clone();
+        let hub = entry.record.id();
         entry.attempt = Some(cx.spawn(async move |this, cx| {
             let result = connecting.await;
             this.update(cx, |hubs, cx| hubs.settled(&hub, result, cx))

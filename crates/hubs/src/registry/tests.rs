@@ -349,3 +349,99 @@ async fn an_unrelated_settings_edit_does_not_publish_a_hub_change(cx: &mut TestA
     assert_eq!(fx.hub.count(FakeOp::Connect), 1);
     assert_eq!(fx.status(cx), Some(HubStatus::Online));
 }
+
+#[gpui::test]
+#[ignore = "manual release profiling of hub registry reconciliation"]
+fn measure_hub_registry_publications(cx: &mut TestAppContext) {
+    use futures::FutureExt as _;
+    use nocterm_hubs_model::{HubsSettings, testing::FakeServer};
+    use nocterm_session::LocalShellSettings;
+    use std::io::Write as _;
+    let count = std::env::var("NOCTERM_PROFILE_HUB_COUNT")
+        .map_or(Ok(128), |count| count.parse::<usize>())
+        .unwrap();
+    let mut hub = FakeHub::new();
+    let mut records = Vec::new();
+    for index in 0..count {
+        let address = format!("hub-{index}.example.test:7443");
+        let server = FakeServer::new(&address, 7);
+        records.push(server.pinned_record("Original"));
+        hub = hub.with_server(server);
+    }
+    let fx = fixture(cx, hub, records);
+    cx.run_until_parked();
+    assert_eq!(fx.hub.count(FakeOp::Connect), count);
+    for mode in ["unrelated", "label"] {
+        for sample in 0..7 {
+            let start = std::time::Instant::now();
+            for step in 0..128 {
+                cx.update(|cx| {
+                    let task = if mode == "unrelated" {
+                        fx.settings.update::<LocalShellSettings>(cx, move |s| {
+                            s.program = Some(if step % 2 == 0 { "bash" } else { "sh" }.into());
+                        })
+                    } else {
+                        fx.settings.update::<HubsSettings>(cx, move |s| {
+                            s.servers[0].label =
+                                if step % 2 == 0 { "First" } else { "Second" }.into();
+                        })
+                    };
+                    task.now_or_never().unwrap().unwrap();
+                });
+            }
+            writeln!(
+                std::io::stdout().lock(),
+                "mode={mode} sample={sample} hubs={count} elapsed_ns={}",
+                start.elapsed().as_nanos()
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(fx.hub.count(FakeOp::Connect), count);
+    assert_eq!(fx.hubs.read_with(cx, |hubs, _| hubs.list().len()), count);
+}
+
+#[gpui::test]
+async fn metadata_and_order_changes_keep_existing_connections_and_add_only_new_hubs(
+    cx: &mut TestAppContext,
+) {
+    use nocterm_hubs_model::{HubId, HubsSettings, testing::FakeServer};
+    let first = server();
+    let second = FakeServer::new("other.example.test:7443", 7);
+    let third = FakeServer::new("new.example.test:7443", 7);
+    let records = [
+        first.pinned_record("First"),
+        second.pinned_record("Second"),
+        third.pinned_record("Third"),
+    ];
+    let hub = FakeHub::new()
+        .with_server(first)
+        .with_server(second)
+        .with_server(third);
+    hub.sign_in_as(&records[0].id(), "ada");
+    let fx = fixture(cx, hub, records[..2].to_vec());
+    cx.run_until_parked();
+    assert_eq!(fx.hub.count(FakeOp::Connect), 2);
+    let first_id = records[0].id();
+    let second_id = records[1].id();
+    let third_id = records[2].id();
+    let new_record = records[2].clone();
+    cx.update(|cx| {
+        fx.settings.update::<HubsSettings>(cx, move |s| {
+            s.servers[0].label = "Renamed".into();
+            s.servers.swap(0, 1);
+            s.servers.push(new_record);
+        })
+    })
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    let rows = fx.hubs.read_with(cx, |hubs, _| hubs.list());
+    assert_eq!(
+        rows.iter().map(|row| &row.id).collect::<Vec<&HubId>>(),
+        [&second_id, &first_id, &third_id]
+    );
+    assert_eq!(rows[1].label, "Renamed");
+    assert_eq!(rows[1].status, HubStatus::Online);
+    assert_eq!(fx.hub.count(FakeOp::Connect), 3);
+}

@@ -256,3 +256,84 @@ async fn a_local_edit_after_a_refused_remote_change_does_not_end_in_conflicts(
         "the edit is not stuck retrying against the missed change"
     );
 }
+
+#[gpui::test]
+fn incoming_profiles_publish_in_groups_and_leave_a_refused_entry_ahead_of_the_cursor(
+    cx: &mut gpui::TestAppContext,
+) {
+    let fixture = Fixture::new(cx, &[]);
+    let offered: Vec<_> = (0..130)
+        .map(|index| profile(&format!("incoming-{index:03}")))
+        .collect();
+    for (index, profile) in offered.iter().enumerate() {
+        fixture.replica.write_remote(if index == 31 {
+            let mut escaped = profile.clone();
+            // Each control byte expands to a six-byte TOML escape.
+            escaped.description = "\u{0001}".repeat(12_000);
+            escaped
+        } else {
+            profile.clone()
+        });
+    }
+    let carrier = fixture.store.update(cx, |store, cx| store.publications(cx));
+    let lengths = Arc::new(Mutex::new(Vec::new()));
+    let observed = lengths.clone();
+    let _subscription = cx.update(|cx| {
+        cx.observe(&carrier, move |carrier, cx| {
+            observed
+                .lock()
+                .unwrap()
+                .push(carrier.read(cx).current().iter().count());
+        })
+    });
+    fixture.attach(cx);
+    assert_eq!(*lengths.lock().unwrap(), [63, 127, 129]);
+    assert!(fixture.persisted_state().cursor().is_none());
+    assert_eq!(rejected_ids(&fixture.events()), [offered[31].id]);
+    assert!(fixture.store.read_with(cx, |store, cx| {
+        store.profiles(cx).iter().eq(offered
+            .iter()
+            .enumerate()
+            .filter_map(|(index, profile)| (index != 31).then_some(profile)))
+    }));
+
+    fixture.replica.write_remote(offered[31].clone());
+    cx.run_until_parked();
+    assert_eq!(fixture.local(cx, &offered[31]).as_ref(), Some(&offered[31]));
+    assert!(fixture.persisted_state().cursor().is_some());
+    assert!(fixture.replica.writes().is_empty());
+}
+
+#[gpui::test]
+fn a_local_save_between_incoming_groups_is_reconciled_as_a_conflict(cx: &mut gpui::TestAppContext) {
+    let fixture = Fixture::new(cx, &[]);
+    let offered: Vec<_> = (0..65)
+        .map(|index| profile(&format!("incoming-{index:03}")))
+        .collect();
+    for profile in &offered {
+        fixture.replica.write_remote(profile.clone());
+    }
+    let last = offered.last().unwrap();
+    let local_edit = at_host(last, "local.example");
+    let store = fixture.store.clone();
+    let carrier = store.update(cx, |store, cx| store.publications(cx));
+    let mut pending = Some(local_edit.clone());
+    let _subscription = cx.update(|cx| {
+        cx.observe(&carrier, move |carrier, cx| {
+            if carrier.read(cx).current().iter().count() == 64
+                && let Some(profile) = pending.take()
+            {
+                drop(store.update(cx, |store, cx| store.save_profile(profile, cx)));
+            }
+        })
+    });
+    fixture.attach(cx);
+    assert_eq!(fixture.local(cx, last).as_ref(), Some(last));
+    assert!(matches!(
+        fixture.events().as_slice(),
+        [ReplicationEvent::Overwritten { id, discarded }]
+            if *id == last.id && discarded.as_ref() == &local_edit
+    ));
+    assert!(fixture.persisted_state().cursor().is_some());
+    assert!(fixture.replica.writes().is_empty());
+}

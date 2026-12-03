@@ -17,8 +17,10 @@
 //! Invariants: a hub that is no longer tracked forgets its lists and stops its follow; a
 //! failed listing keeps the last lists shown and is tried again with growing delays, and a
 //! re-subscribed follow reads the lists and the chats again (hints sent meanwhile are lost); every change of a hub's lists emits
-//! [`HubAgentsEvent::Changed`] once, every hint of its chat list
-//! [`HubAgentsEvent::ChatsChanged`], and a hint of its agents or servers lists them again; a server is recorded on the hub only after the agent
+//! [`HubAgentsEvent::Changed`] once, every server hint of its chat list
+//! [`HubAgentsEvent::ChatsChanged`], and every local cache publication
+//! [`HubAgentsEvent::ChatCatalogPublished`]. A hint of its agents or servers lists them again.
+//! A server is recorded on the hub only after the agent
 //! key's line was written to it, with the host key this device recorded.
 
 mod access;

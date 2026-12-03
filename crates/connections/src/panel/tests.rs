@@ -1,6 +1,7 @@
 use super::*;
 use futures::FutureExt as _;
 use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+use std::sync::Arc;
 
 /// Registers the connections panel as the Servers contribution.
 fn add_servers(

@@ -26,8 +26,7 @@ pub fn resolve_parent_spec(
         return Err(ProjectConnectionError::UnsupportedHost);
     };
     let saved = profiles
-        .iter()
-        .find(|saved| saved.id.to_string() == *profile)
+        .get_by_canonical_id(profile)
         .ok_or(ProjectConnectionError::MissingProfile)?;
     let spec = spec_for_profile(saved, profiles).map_err(ProjectConnectionError::invalid_route)?;
     if spec.target != *target || spec.address().via != *via {

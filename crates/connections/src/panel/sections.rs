@@ -4,6 +4,7 @@ use gpui_kit::{ListAlignment, ListState, px};
 use nocterm_connections_model::profiles::Profiles;
 use std::{collections::HashMap, rc::Rc};
 
+#[derive(PartialEq, Eq)]
 pub(super) enum Entry {
     Ungrouped,
     Profile {
@@ -106,16 +107,22 @@ fn profile_row(
 pub(super) struct ConnectionList {
     rows: Rc<Vec<Entry>>,
     scroll: ListState,
-    dirty: bool,
+    dirty: Dirty,
     empty: bool,
     nothing_matches: bool,
+}
+#[derive(PartialEq, Eq)]
+enum Dirty {
+    Clean,
+    Filter,
+    Structure,
 }
 impl Default for ConnectionList {
     fn default() -> Self {
         Self {
             rows: Rc::default(),
             scroll: ListState::new(0, ListAlignment::Top, px(100.)),
-            dirty: true,
+            dirty: Dirty::Structure,
             empty: true,
             nothing_matches: false,
         }
@@ -123,7 +130,12 @@ impl Default for ConnectionList {
 }
 impl ConnectionList {
     pub(super) fn invalidate(&mut self) {
-        self.dirty = true;
+        self.dirty = Dirty::Structure;
+    }
+    pub(super) fn invalidate_filter(&mut self) {
+        if self.dirty == Dirty::Clean {
+            self.dirty = Dirty::Filter;
+        }
     }
     pub(super) fn rows(&self) -> Rc<Vec<Entry>> {
         self.rows.clone()
@@ -146,13 +158,17 @@ impl ConnectionList {
         collapsed: &HashSet<String>,
         rename: Option<(&str, FocusHandle)>,
     ) {
-        if !self.dirty {
+        if self.dirty == Dirty::Clean {
             return;
         }
+        let dirty = std::mem::replace(&mut self.dirty, Dirty::Clean);
         let listing = Listing::new(profiles, filter);
         self.empty = profiles.is_empty();
         self.nothing_matches = listing.is_empty();
         let rows = listing.into_rows(profiles, editable, filter, collapsed);
+        if dirty == Dirty::Filter && self.rows.as_ref() == &rows {
+            return;
+        }
         let offset = self.scroll.logical_scroll_top();
         self.scroll.splice_focusable(
             0..self.rows.len(),
@@ -168,7 +184,6 @@ impl ConnectionList {
         self.scroll = self.scroll.clone().with_uniform_item_height(px(64.));
         self.scroll.scroll_to(offset);
         self.rows = Rc::new(rows);
-        self.dirty = false;
     }
 }
 

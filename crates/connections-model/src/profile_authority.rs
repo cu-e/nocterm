@@ -1,7 +1,10 @@
 //! Pure live-profile authority: every successful candidate transition advances stamps.
 use crate::profiles::{ProfileId, Profiles};
 use nocterm_session::Target;
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProfileStamp {
     pub incarnation: u64,
@@ -30,7 +33,7 @@ pub struct ProfileAuthorityRow {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProfilePublication {
     generation: u64,
-    rows: HashMap<ProfileId, ProfileAuthorityRow>,
+    rows: Arc<HashMap<ProfileId, ProfileAuthorityRow>>,
 }
 impl ProfilePublication {
     pub fn generation(&self) -> u64 {
@@ -57,9 +60,18 @@ impl ObservationEpochs {
         }
     }
     pub fn transition(&mut self, before: &Profiles, after: &Profiles, generation: u64) {
-        self.live.retain(|id, _| after.get(*id).is_some());
+        if after.is_empty() {
+            self.live.clear();
+            return;
+        }
+        let surviving: HashSet<_> = after.iter().map(|profile| profile.id).collect();
+        self.live.retain(|id, _| surviving.contains(id));
+        let mut previous_by_id = HashMap::with_capacity(before.iter().len());
+        for profile in before.iter() {
+            previous_by_id.entry(profile.id).or_insert(profile);
+        }
         for profile in after.iter() {
-            let Some(previous) = before.get(profile.id) else {
+            let Some(previous) = previous_by_id.get(&profile.id) else {
                 self.live.insert(profile.id, ProfileStamp::at(generation));
                 continue;
             };
@@ -81,23 +93,24 @@ impl ObservationEpochs {
         }
     }
     pub fn publication(&self, generation: u64, profiles: &Profiles) -> ProfilePublication {
-        let rows = profiles
-            .iter()
-            .filter_map(|profile| {
-                self.live.get(&profile.id).map(|stamp| {
-                    (
-                        profile.id,
-                        ProfileAuthorityRow {
-                            target: profile.target.clone(),
-                            icon: profile.icon.clone(),
-                            country: profile.country.clone(),
-                            stamp: *stamp,
-                        },
-                    )
-                })
+        let mut rows = HashMap::with_capacity(self.live.len());
+        rows.extend(profiles.iter().filter_map(|profile| {
+            self.live.get(&profile.id).map(|stamp| {
+                (
+                    profile.id,
+                    ProfileAuthorityRow {
+                        target: profile.target.clone(),
+                        icon: profile.icon.clone(),
+                        country: profile.country.clone(),
+                        stamp: *stamp,
+                    },
+                )
             })
-            .collect();
-        ProfilePublication { generation, rows }
+        }));
+        ProfilePublication {
+            generation,
+            rows: Arc::new(rows),
+        }
     }
 }
 #[cfg(test)]

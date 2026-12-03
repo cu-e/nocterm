@@ -156,6 +156,64 @@ async fn data_from_the_target_comes_in_frames_the_transport_accepts() {
 }
 
 #[tokio::test]
+async fn short_frames_keep_the_queue_byte_bound_and_arrive_in_order() {
+    let relay = relay(None);
+    let mut oversized = Vec::with_capacity(4 * RELAY_FRAME_BYTES);
+    oversized.extend_from_slice(b"first");
+    for frame in [oversized, Vec::new(), b"second".to_vec()] {
+        relay.answers.send(Ok(Some(frame))).unwrap();
+    }
+    relay.answers.send(Ok(None)).unwrap();
+
+    for expected in [b"first".as_slice(), b"second"] {
+        let frame = timeout(PATIENCE, relay.from_hub.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(frame, expected);
+        assert!(frame.capacity() <= RELAY_FRAME_BYTES);
+    }
+    assert!(relay.from_hub.recv().await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "manual relay downlink performance fixture"]
+async fn measure_forwarding_owned_downlink_frames() {
+    use std::io::Write as _;
+    use std::time::Instant;
+
+    const FRAMES: usize = 2_048;
+    for bytes in [512, RELAY_FRAME_BYTES] {
+        for _ in 0..5 {
+            let relay = relay(None);
+            for index in 0..FRAMES {
+                let frame = vec![(index % 251) as u8; bytes];
+                relay.answers.send(Ok(Some(frame))).unwrap();
+            }
+            relay.answers.send(Ok(None)).unwrap();
+
+            let start = Instant::now();
+            for index in 0..FRAMES {
+                let frame = relay.from_hub.recv().await.unwrap();
+                assert_eq!(frame.len(), bytes);
+                let marker = (index % 251) as u8;
+                assert_eq!((frame[0], frame[bytes - 1]), (marker, marker));
+            }
+            assert!(relay.from_hub.recv().await.is_err());
+            let elapsed = start.elapsed();
+            drop(relay.to_hub);
+            ended(relay.pump).await;
+            writeln!(
+                std::io::stdout().lock(),
+                "{FRAMES} frames of {bytes} bytes {:.3} ms",
+                elapsed.as_secs_f64() * 1_000.,
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_clean_close_by_the_target_is_end_of_file_after_the_queued_data() {
     let mut relay = relay(None);
     relay.answers.send(Ok(Some(b"bye".to_vec()))).unwrap();

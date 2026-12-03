@@ -12,6 +12,7 @@ use std::sync::Mutex;
 mod conflicts;
 mod feed;
 mod lifecycle;
+mod performance;
 
 fn profile(name: &str) -> Profile {
     Profile {
@@ -82,9 +83,19 @@ impl Fixture {
         state: ReplicaState,
         replica: Arc<MemoryReplica>,
     ) -> Self {
+        Self::with_first_write(cx, store, state, replica, Ok(()))
+    }
+
+    fn with_first_write(
+        cx: &mut gpui::TestAppContext,
+        store: ConnectionStore,
+        state: ReplicaState,
+        replica: Arc<MemoryReplica>,
+        first_write: Result<(), nocterm_store::StoreError>,
+    ) -> Self {
         let store = cx.new(|_| store);
         let (writer, release, writes) = gated_writer().into_parts();
-        release.send(Ok(())).ok();
+        release.send(first_write).unwrap();
         let document = cx.new(|_| ProfileReplication::state_document(state, writer));
         let replication = {
             let store = store.clone();

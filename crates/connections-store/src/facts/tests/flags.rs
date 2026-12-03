@@ -97,6 +97,30 @@ fn manual_saved_countries_start_without_a_known_row_or_live_session(cx: &mut Tes
     assert_eq!(fixture.os.calls(), 0);
 }
 
+#[gpui::test]
+fn committed_manual_country_is_found_before_publication_observers_run(cx: &mut TestAppContext) {
+    let fixture = Fixture::memory(false, cx);
+    let mut profile = fixture.profile.clone();
+    profile.country = Some("de".into());
+    fixture.save(profile, cx);
+
+    let manual = CountryCode::new("de").unwrap();
+    assert!(
+        fixture
+            .facts
+            .read_with(cx, |facts, _| facts.flag(manual).is_none())
+    );
+    let explicit = CountryCode::new("fr").unwrap();
+    fixture
+        .facts
+        .update(cx, |facts, cx| facts.request_flag(explicit, cx))
+        .unwrap();
+    fixture.facts.read_with(cx, |facts, _| {
+        assert!(matches!(facts.flag(manual), Some(FlagState::Unavailable)));
+        assert!(matches!(facts.flag(explicit), Some(FlagState::Unavailable)));
+    });
+}
+
 fn transient_flag_failure() -> nocterm_connections_model::observation::ObservationError {
     nocterm_connections_model::observation::ObservationError::Network(Box::new(
         std::io::Error::from(std::io::ErrorKind::NotConnected),

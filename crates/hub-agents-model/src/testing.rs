@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use futures::channel::mpsc;
+use futures::channel::{mpsc, oneshot};
 use futures::future::BoxFuture;
 use futures::{FutureExt as _, StreamExt as _};
 use nocterm_hubs_model::{HubError, HubId};
@@ -29,6 +29,7 @@ struct State {
     offline: bool,
     hints: Vec<mpsc::UnboundedSender<HubChange>>,
     calls: Vec<String>,
+    agent_listing: Option<oneshot::Receiver<()>>,
 }
 
 /// Implements every agents port in memory. Clones share one state.
@@ -109,6 +110,19 @@ impl FakeHubAgents {
             .retain(|hint| hint.unbounded_send(change).is_ok());
     }
 
+    /// Halts the next agent listing after it captures its result, until released.
+    pub fn pause_next_agent_listing(&self) -> oneshot::Sender<()> {
+        let (release, wait) = oneshot::channel();
+        let previous = lock(&self.0).agent_listing.replace(wait);
+        assert!(previous.is_none(), "already waiting to pause a listing");
+        release
+    }
+
+    /// Ends every current watch as if the hub had closed its stream.
+    pub fn close_watches(&self) {
+        lock(&self.0).hints.clear();
+    }
+
     /// The names of the calls made so far, oldest first.
     pub fn calls(&self) -> Vec<String> {
         lock(&self.0).calls.clone()
@@ -174,7 +188,15 @@ fn agent_key(generation: u32) -> AgentKey {
 
 impl HubAgentDirectory for FakeHubAgents {
     fn agents(&self, hub: &HubId) -> AgentsFuture<Vec<HubAgent>> {
-        self.with("agents", hub, |account| Ok(account.agents.clone()))
+        let result = self.with("agents", hub, |account| Ok(account.agents.clone()));
+        let wait = lock(&self.0).agent_listing.take();
+        if let Some(wait) = wait {
+            return Box::pin(async move {
+                let _ = wait.await;
+                result.await
+            });
+        }
+        result
     }
 
     fn create_agent(&self, hub: &HubId, draft: AgentDraft) -> AgentsFuture<HubAgent> {

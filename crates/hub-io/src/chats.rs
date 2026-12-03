@@ -16,6 +16,7 @@
 
 mod connector;
 mod hints;
+mod history;
 mod items;
 mod options;
 mod repository;
@@ -24,5 +25,5 @@ mod upload;
 mod watch;
 
 pub use connector::HubAgentConnector;
-pub(crate) use hints::ChatHints;
+pub(crate) use hints::{ChatHintSubscription, ChatHints};
 pub use repository::HubChatRepository;
