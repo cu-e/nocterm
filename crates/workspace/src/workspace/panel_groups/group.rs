@@ -46,6 +46,9 @@ impl PanelGroup {
     pub(super) fn is_shown(&self) -> bool {
         self.shown
     }
+    pub(super) fn shown_member(&self) -> Option<PanelKey> {
+        if self.shown { self.selected } else { None }
+    }
     pub(super) fn is_expanded(&self) -> bool {
         self.expanded
     }

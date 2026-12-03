@@ -119,6 +119,8 @@ pub enum WorkspaceEvent {
     ConnectionsChanged,
     /// A panel group was shown or hidden.
     PanelVisibilityChanged,
+    /// Selection or layout changed which panel a shown group presents.
+    PanelSelectionChanged,
     /// A toolbar was shown, hidden or moved to another edge; [`Workspace::toolbar_edge`] tells
     /// where each is now.
     ToolbarsChanged,

@@ -282,9 +282,8 @@ impl Workspace {
         }
         if self.shell.claim_open(&opened)
             && let Some(transition) = self.panels.reveal_panel(&opened)
-            && transition.visibility_changed().is_some()
         {
-            cx.emit(WorkspaceEvent::PanelVisibilityChanged);
+            Self::emit_panel_changes(&transition, cx);
         }
         self.sync_panel_sides(cx);
         cx.notify();

@@ -334,3 +334,102 @@ fn a_hand_edited_unknown_format_is_shown_as_the_default(cx: &mut TestAppContext)
         assert!(!settings.section_errors(cx).is_empty());
     });
 }
+
+#[gpui_kit::test]
+#[ignore = "manual release profile of retained clock widgets and timer callbacks"]
+fn measure_clock_view_polling(cx: &mut TestAppContext) {
+    use nocterm_core::clock::WallClock as _;
+    use nocterm_session::LocalShellSettings;
+    use std::{io::Write as _, time::Instant};
+
+    let count = std::env::var("NOCTERM_PROFILE_CLOCKS")
+        .map_or(Ok(64), |count| count.parse::<usize>())
+        .unwrap();
+    let clock = clock_at(NINE_FIVE, 0);
+    let settings = settings(cx);
+    cx.update(|cx| settings.register::<LocalShellSettings>(cx));
+    let views: Vec<_> = (0..count)
+        .map(|_| view_over(&clock, &settings, cx))
+        .collect();
+    cx.run_until_parked();
+    for mode in ["unrelated", "minute", "second"] {
+        restyle(
+            &settings,
+            ClockSettings {
+                format: ClockFormat::Hour12,
+                seconds: mode == "second",
+                date: true,
+            },
+            cx,
+        );
+        for sample in 0..7 {
+            let reads = clock.reads();
+            let start = Instant::now();
+            for i in 1..=120 {
+                if mode == "unrelated" {
+                    let receipt = cx.update(|cx| {
+                        settings.update::<LocalShellSettings>(cx, move |settings| {
+                            settings.program = Some(format!("shell-{}", i % 2));
+                        })
+                    });
+                    cx.foreground_executor().block_test(receipt).unwrap();
+                } else {
+                    clock.set(WallTime {
+                        unix_seconds: NINE_FIVE + i64::from(sample * 120 + i),
+                        utc_offset_seconds: 0,
+                    });
+                    cx.executor().advance_clock(Duration::from_secs(1));
+                    cx.run_until_parked();
+                }
+            }
+            let elapsed = start.elapsed();
+            let expected =
+                cx.update(|cx| settings.setting::<ClockSettings>(cx).render(clock.now()));
+            for view in &views {
+                assert_eq!(text(view, cx), expected);
+            }
+            writeln!(
+                std::io::stdout().lock(),
+                "mode={mode} sample={sample} clocks={count} reads={} elapsed_ns={}",
+                clock.reads() - reads,
+                elapsed.as_nanos(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn date_and_timezone_steps_change_the_shown_time_even_within_the_same_minute(
+    cx: &mut TestAppContext,
+) {
+    let clock = clock_at(NINE_FIVE, 0);
+    let settings = settings(cx);
+    let view = view_over(&clock, &settings, cx);
+    restyle(
+        &settings,
+        ClockSettings {
+            date: true,
+            ..Default::default()
+        },
+        cx,
+    );
+    assert_eq!(text(&view, cx), "Jan 1 09:05");
+
+    clock.set(WallTime {
+        unix_seconds: NINE_FIVE + 86_400,
+        utc_offset_seconds: 0,
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(text(&view, cx), "Jan 2 09:05");
+
+    // A zone change can step backwards across midnight without changing UTC.
+    clock.set(WallTime {
+        unix_seconds: NINE_FIVE + 86_400,
+        utc_offset_seconds: -10 * 3600,
+    });
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    assert_eq!(text(&view, cx), "Jan 1 23:05");
+}

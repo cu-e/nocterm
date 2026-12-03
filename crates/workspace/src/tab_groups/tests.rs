@@ -39,7 +39,7 @@ fn grouped(layout: &[(u8, &str)], members: &str) -> (TabGroups<char, u8>, Bars<c
         groups.join(member, group);
     }
     let mut layout = bars(layout);
-    let moves = groups.gather(&layout);
+    let moves = groups.gather(layout.clone());
     apply(&mut layout, &moves);
     (groups, layout)
 }
@@ -47,10 +47,10 @@ fn grouped(layout: &[(u8, &str)], members: &str) -> (TabGroups<char, u8>, Bars<c
 /// What the user did, then what gathering makes of it.
 fn after(groups: &mut TabGroups<char, u8>, layout: &[(u8, &str)]) -> Vec<String> {
     let mut layout = bars(layout);
-    let moves = groups.gather(&layout);
+    let moves = groups.gather(layout.clone());
     apply(&mut layout, &moves);
     assert!(
-        groups.gather(&layout).is_empty(),
+        groups.gather(layout.clone()).is_empty(),
         "a gathered layout is left alone"
     );
     shown(&layout)
@@ -109,7 +109,7 @@ fn a_group_gathered_into_another_pushes_that_one_aside() {
     let second = groups.create('x', PALETTE);
     groups.join('y', second);
     let mut layout = bars(&[(1, "abxy")]);
-    let moves = groups.gather(&layout);
+    let moves = groups.gather(layout.clone());
     apply(&mut layout, &moves);
     // `b` dragged between `x` and `y`.
     let result = after(&mut groups, &[(1, "axby")]);
@@ -123,7 +123,7 @@ fn a_group_gathered_into_another_pushes_that_one_aside() {
 fn closing_down_to_one_tab_ends_the_group() {
     let (mut groups, _) = grouped(&[(1, "abc")], "ab");
     let group = groups.group_of('a').unwrap();
-    groups.gather(&bars(&[(1, "ac")]));
+    groups.gather(bars(&[(1, "ac")]));
     assert_eq!(groups.group_of('a'), None);
     assert_eq!(groups.color(group), None);
 }

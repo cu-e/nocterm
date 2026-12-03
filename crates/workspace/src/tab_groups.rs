@@ -41,6 +41,8 @@ pub(crate) struct TabGroups<P, N> {
     /// Where each member was when the groups were last gathered. A member
     /// without a place has just joined, so it follows rather than leads.
     last: HashMap<P, (N, usize)>,
+    /// The saved positions cover every member and all groups are contiguous.
+    settled: bool,
 }
 
 impl<P, N> Default for TabGroups<P, N> {
@@ -50,11 +52,16 @@ impl<P, N> Default for TabGroups<P, N> {
             colors: BTreeMap::new(),
             member: HashMap::new(),
             last: HashMap::new(),
+            settled: true,
         }
     }
 }
 
 impl<P: Copy + Eq + Hash, N: Copy + Eq> TabGroups<P, N> {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.member.is_empty()
+    }
+
     pub(crate) fn group_of(&self, panel: P) -> Option<GroupId> {
         self.member.get(&panel).copied()
     }
@@ -97,6 +104,7 @@ impl<P: Copy + Eq + Hash, N: Copy + Eq> TabGroups<P, N> {
         self.leave(panel);
         self.member.insert(panel, group);
         self.last.remove(&panel);
+        self.settled = false;
     }
 
     /// Takes `panel` out of its group. A group left with a single tab is
@@ -106,6 +114,7 @@ impl<P: Copy + Eq + Hash, N: Copy + Eq> TabGroups<P, N> {
             return;
         };
         self.last.remove(&panel);
+        self.settled = false;
         if self.members(group).count() < 2 {
             self.dissolve(group);
         }
@@ -123,8 +132,10 @@ impl<P: Copy + Eq + Hash, N: Copy + Eq> TabGroups<P, N> {
     /// The moves that bring every group back together in `bars`, the dock's
     /// tab bars as they are now. Members no longer in any bar have closed
     /// and leave their group.
-    pub(crate) fn gather(&mut self, bars: &[(N, Vec<P>)]) -> Vec<Move<P, N>> {
-        let mut bars: Bars<P, N> = bars.to_vec();
+    pub(crate) fn gather(&mut self, mut bars: Bars<P, N>) -> Vec<Move<P, N>> {
+        if self.same_positions(&bars) {
+            return Vec::new();
+        }
         let gone: Vec<P> = self
             .member
             .keys()
@@ -139,23 +150,51 @@ impl<P: Copy + Eq + Hash, N: Copy + Eq> TabGroups<P, N> {
         let groups: Vec<GroupId> = self.groups().collect();
         // Gathering one group can split another it lands in; each pass
         // settles at least one, so as many passes as groups always suffice.
+        self.settled = false;
         for _ in 0..=groups.len() {
             let before = moves.len();
             for group in &groups {
                 self.gather_group(*group, &mut bars, &mut moves);
             }
             if moves.len() == before {
+                self.settled = true;
                 break;
             }
         }
 
-        self.last = self
-            .member
-            .keys()
-            .filter_map(|panel| Some((*panel, locate(&bars, *panel)?)))
-            .map(|(panel, (bar, ix))| (panel, (bars[bar].0, ix)))
+        self.last = bars
+            .iter()
+            .flat_map(|(node, panels)| {
+                panels.iter().enumerate().filter_map(|(ix, panel)| {
+                    self.member
+                        .contains_key(panel)
+                        .then_some((*panel, (*node, ix)))
+                })
+            })
             .collect();
         moves
+    }
+
+    fn same_positions(&self, bars: &[(N, Vec<P>)]) -> bool {
+        if !self.settled {
+            return false;
+        }
+        if self.last.is_empty() {
+            return true;
+        }
+        let mut found = 0;
+        for (node, panels) in bars {
+            for (ix, panel) in panels.iter().enumerate() {
+                if let Some(position) = self.last.get(panel) {
+                    if *position != (*node, ix) {
+                        return false;
+                    }
+                    found += 1;
+                }
+            }
+        }
+        // The dock places each panel at most once. Missing members must leave.
+        found == self.last.len()
     }
 
     fn gather_group(&self, group: GroupId, bars: &mut Bars<P, N>, moves: &mut Vec<Move<P, N>>) {
@@ -182,7 +221,7 @@ impl<P: Copy + Eq + Hash, N: Copy + Eq> TabGroups<P, N> {
         // The member that was moved leads: one that changed bars, else the
         // one displaced the furthest, else the leftmost. A newcomer never
         // leads, so joining brings a tab to its group, not the other way.
-        let (anchor, ..) = spots
+        let (anchor, bar, _) = spots
             .iter()
             .enumerate()
             .max_by_key(|(at, (panel, bar, ix))| {
@@ -195,7 +234,7 @@ impl<P: Copy + Eq + Hash, N: Copy + Eq> TabGroups<P, N> {
             })
             .map(|(_, spot)| *spot)
             .expect("a group of two has a member");
-        let node = bars[locate(bars, anchor).expect("the anchor is in a bar").0].0;
+        let node = bars[bar].0;
         let lead = order
             .iter()
             .position(|panel| *panel == anchor)

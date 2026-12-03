@@ -187,3 +187,40 @@ fn a_layouts_table_that_does_not_read_is_not_overwritten(cx: &mut TestAppContext
     });
     assert!(fixture.has("layout-notice", cx), "the user is told why");
 }
+
+#[gpui_kit::test]
+fn a_combined_layout_and_plugin_publication_updates_the_preview(cx: &mut TestAppContext) {
+    use nocterm_plugin_enablement::PluginEnablement;
+    use nocterm_plugin_model::{ContributionId, PluginId};
+    use nocterm_window_layout::{LayoutPreset, LayoutSettings, PresetId};
+
+    let fixture = open(cx);
+    assert_eq!(
+        fixture.label("layout-preview:tools.clock", cx).as_deref(),
+        Some("Clock")
+    );
+    let receipt = cx.update(|cx| {
+        fixture.settings.edit(cx, |document| {
+            document.update::<LayoutSettings>(|settings| {
+                settings.presets.push(LayoutPreset {
+                    id: PresetId::new("p1"),
+                    name: "External".into(),
+                    tray: vec![ContributionId::new("shell.files")],
+                    ..Default::default()
+                });
+                settings.active = Some(PresetId::new("p1"));
+            });
+            document.update::<PluginEnablement>(|settings| {
+                settings.disabled.push(PluginId::new("tools"));
+            });
+        })
+    });
+    cx.foreground_executor().block_test(receipt).unwrap();
+    cx.run_until_parked();
+    assert!(fixture.has("layout-choice:p1", cx));
+    assert!(fixture.has("layout-tray:shell.files", cx));
+    assert_eq!(
+        fixture.label("layout-preview:tools.clock", cx).as_deref(),
+        Some("Clock (disabled)")
+    );
+}

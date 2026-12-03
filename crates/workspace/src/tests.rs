@@ -20,6 +20,10 @@ mod local_directory;
 mod project_tabs;
 #[path = "tests/provider_resolution.rs"]
 mod provider_resolution;
+#[path = "tests/tab_groups.rs"]
+mod tab_groups;
+#[path = "tests/tab_projection.rs"]
+mod tab_projection;
 #[path = "tests/test_plugin.rs"]
 pub(super) mod test_plugin;
 

@@ -585,3 +585,112 @@ fn an_edit_made_before_any_switch_reaches_both_windows(cx: &mut TestAppContext) 
         assert!(!is_open(cx, window, PANEL_A));
     }
 }
+
+#[gpui_kit::test]
+#[ignore = "manual release profile of shared layout publication across windows"]
+fn measure_window_layout_publications(cx: &mut TestAppContext) {
+    use nocterm_session::LocalShellSettings;
+    use std::io::Write as _;
+
+    let count = std::env::var("NOCTERM_PROFILE_WINDOWS")
+        .map_or(Ok(16), |count| count.parse::<usize>())
+        .unwrap();
+    let presets = std::env::var("NOCTERM_PROFILE_PRESETS")
+        .map_or(Ok(32), |count| count.parse::<usize>())
+        .unwrap();
+    let layouts = layouts_of(
+        (1..=presets)
+            .map(|i| {
+                preset(
+                    &format!("p{i}"),
+                    &format!("Layout {i}"),
+                    &["test.panel-a"],
+                    &["test.panel-a", "test.panel-b"],
+                    &["test.expandable"],
+                )
+            })
+            .collect(),
+    );
+    let mut document = SettingsDocument::default();
+    document.register::<LocalShellSettings>();
+    let Windows {
+        handle,
+        workspace,
+        settings,
+    } = windows_over(cx, document, Some(layouts), false);
+    let mut windows = vec![(handle, workspace)];
+    windows.extend((1..count).map(|_| another_window(cx, &settings)));
+    for (handle, workspace) in &windows {
+        register_all(cx, *handle, workspace);
+    }
+    cx.run_until_parked();
+    for mode in ["unrelated", "selection"] {
+        for sample in 0..7 {
+            let start = std::time::Instant::now();
+            for i in 0..32 {
+                let receipt = cx.update(|cx| {
+                    if mode == "unrelated" {
+                        settings.update::<LocalShellSettings>(cx, move |settings| {
+                            settings.program = Some(format!("shell-{}", i % 2));
+                        })
+                    } else {
+                        settings.update::<LayoutSettings>(cx, move |layouts| {
+                            layouts.active =
+                                Some(pid(if i % 2 == 0 { "swapped" } else { "default" }));
+                        })
+                    }
+                });
+                cx.foreground_executor().block_test(receipt).unwrap();
+            }
+            writeln!(
+                std::io::stdout().lock(),
+                "mode={mode} sample={sample} windows={count} presets={presets} elapsed_ns={}",
+                start.elapsed().as_nanos()
+            )
+            .unwrap();
+        }
+        for (_, workspace) in &windows {
+            assert_eq!(selected(cx, workspace), "default");
+        }
+    }
+}
+
+#[gpui_kit::test]
+fn atomic_layout_and_enablement_publication_reaches_every_window(cx: &mut TestAppContext) {
+    use nocterm_plugin_enablement::PluginEnablement;
+
+    let Windows {
+        handle,
+        workspace,
+        settings,
+    } = windows(cx);
+    let (other_handle, other) = another_window(cx, &settings);
+    register_all(cx, handle, &workspace);
+    register_all(cx, other_handle, &other);
+    switch(cx, handle, &workspace, "p1").unwrap();
+    let receipt = cx.update(|cx| {
+        settings.edit(cx, |document| {
+            document.update::<LayoutSettings>(|layouts| layouts.active = Some(pid("p2")));
+            document.update::<PluginEnablement>(|plugins| {
+                plugins.disabled.push(TEST_PLUGIN.id.clone())
+            });
+        })
+    });
+    cx.foreground_executor().block_test(receipt).unwrap();
+    for window in [&workspace, &other] {
+        assert_eq!(selected(cx, window), "p2");
+        assert!(open_panels(cx, window).is_empty());
+        cx.update(|cx| assert!(!window.read(cx).panel_is_enabled(&PANEL_B.id)));
+    }
+    let receipt = cx.update(|cx| {
+        settings.edit(cx, |document| {
+            document.update::<LayoutSettings>(|layouts| layouts.active = Some(pid("p1")));
+            document.update::<PluginEnablement>(|plugins| plugins.disabled.clear());
+        })
+    });
+    cx.foreground_executor().block_test(receipt).unwrap();
+    for window in [&workspace, &other] {
+        assert_eq!(selected(cx, window), "p1");
+        assert_eq!(open_panels(cx, window), [PANEL_A.title]);
+    }
+}

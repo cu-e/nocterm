@@ -13,7 +13,7 @@ use std::{
 
 use gpui_kit::{Pixels, px};
 use nocterm_plugin_model::{PluginSet, Zone};
-use nocterm_window_layout::{ResolvedItem, ResolvedMember};
+use nocterm_window_layout::{ResolvedGroup, ResolvedItem, ResolvedMember};
 
 use crate::{
     face::{GAP_WIDTH, PILL_PADDING},
@@ -61,21 +61,19 @@ impl Plan {
     }
 }
 
-/// The width the preview's box was drawn with last time, and the plan made for it.
+/// The last observed box width and the width requirements of its contents.
 ///
 /// The estimate of a chip is generous, so that a bar that is said to fit does.
 #[derive(Clone, Default)]
 pub(crate) struct Fit {
     width: Rc<Cell<Option<Pixels>>>,
-    /// The last plan, which holds while the layout, the plugins and the width are the same.
-    planned: Rc<RefCell<Option<Planned>>>,
+    measured: Rc<RefCell<Option<Measured>>>,
 }
 
-struct Planned {
+struct Measured {
     snapshot: Rc<Snapshot>,
     catalog: Arc<PluginSet>,
-    width: Option<Pixels>,
-    plan: Plan,
+    widths: WidthRequirements,
 }
 
 /// An average advance of the small text of a chip.
@@ -110,104 +108,117 @@ impl Fit {
 
     /// How to draw the bar in a box as wide as the last one seen. Before any is seen, in full.
     pub(crate) fn plan(&self, snapshot: &Rc<Snapshot>, catalog: &Arc<PluginSet>) -> Plan {
-        let width = self.width.get();
-        if let Some(planned) = self.planned.borrow().as_ref()
-            && Rc::ptr_eq(&planned.snapshot, snapshot)
-            && Arc::ptr_eq(&planned.catalog, catalog)
-            && planned.width == width
+        let Some(width) = self.width.get() else {
+            return Plan {
+                density: Density::Full,
+                spread: Spread::Centred,
+                scroll: None,
+            };
+        };
+        if let Some(measured) = self.measured.borrow().as_ref()
+            && Rc::ptr_eq(&measured.snapshot, snapshot)
+            && Arc::ptr_eq(&measured.catalog, catalog)
         {
-            return planned.plan;
+            return measured.widths.plan(width);
         }
-        let plan = plan_for(width, snapshot, catalog);
-        self.planned.replace(Some(Planned {
+        let widths = WidthRequirements::measure(snapshot, catalog);
+        self.measured.replace(Some(Measured {
             snapshot: snapshot.clone(),
             catalog: catalog.clone(),
-            width,
-            plan,
+            widths,
         }));
-        plan
+        widths.plan(width)
     }
 }
 
-fn plan_for(width: Option<Pixels>, snapshot: &Snapshot, catalog: &PluginSet) -> Plan {
-    let Some(width) = width else {
-        return Plan {
-            density: Density::Full,
-            spread: Spread::Centred,
-            scroll: None,
+#[derive(Clone, Copy)]
+struct WidthRequirements {
+    full_centred: f32,
+    compact_centred: f32,
+    compact_packed: f32,
+}
+
+impl WidthRequirements {
+    fn measure(snapshot: &Snapshot, catalog: &PluginSet) -> Self {
+        let [left, centre, right] =
+            [Zone::Left, Zone::Center, Zone::Right].map(|zone| zone_width(snapshot, catalog, zone));
+        // Centred, the wider of the two sides counts on both, as in the real bar.
+        Self {
+            full_centred: total_width(2. * left.full.max(right.full), centre.full),
+            compact_centred: total_width(2. * left.compact.max(right.compact), centre.compact),
+            compact_packed: total_width(left.compact + right.compact, centre.compact),
+        }
+    }
+
+    fn plan(self, width: Pixels) -> Plan {
+        let room = f32::from(width);
+        let (density, spread, need) = if self.full_centred <= room {
+            (Density::Full, Spread::Centred, self.full_centred)
+        } else if self.compact_centred <= room {
+            (Density::Compact, Spread::Centred, self.compact_centred)
+        } else {
+            (Density::Compact, Spread::Packed, self.compact_packed)
         };
-    };
-    let room = f32::from(width);
-    let fits = |density, spread| needed(snapshot, catalog, density, spread) <= room;
-    let (density, spread) = [
-        (Density::Full, Spread::Centred),
-        (Density::Compact, Spread::Centred),
-        (Density::Compact, Spread::Packed),
-    ]
-    .into_iter()
-    .find(|(density, spread)| fits(*density, *spread))
-    .unwrap_or((Density::Compact, Spread::Packed));
-    let need = needed(snapshot, catalog, density, spread);
-    Plan {
-        density,
-        spread,
-        scroll: (need > room).then(|| px(need)),
+        Plan {
+            density,
+            spread,
+            scroll: (need > room).then(|| px(need)),
+        }
     }
 }
 
-/// The width the bar takes at `density`. Centred, the wider of the two sides counts on both, as
-/// the real bar centres its middle.
-fn needed(snapshot: &Snapshot, catalog: &PluginSet, density: Density, spread: Spread) -> f32 {
-    let width = |zone| zone_width(snapshot, catalog, zone, density);
-    let (left, centre, right) = (width(Zone::Left), width(Zone::Center), width(Zone::Right));
-    let sides = match spread {
-        Spread::Centred => 2. * left.max(right),
-        Spread::Packed => left + right,
-    };
+fn total_width(sides: f32, centre: f32) -> f32 {
     BOX_PADDING + sides + centre + 2. * ZONE_GAP
 }
 
-fn zone_width(snapshot: &Snapshot, catalog: &PluginSet, zone: Zone, density: Density) -> f32 {
-    let items = snapshot.layout().zone(zone);
-    let entries: f32 = items
-        .iter()
-        .map(|item| match item {
-            ResolvedItem::Widget(id) => {
-                let text = catalog.contribution(id).map_or(0, |spec| {
-                    spec.preview().unwrap_or(spec.title()).chars().count()
-                });
-                chip(density, Some(text))
-            }
-            ResolvedItem::Separator => SEPARATOR,
-            ResolvedItem::Group(group) if group.is_solo() => chip(density, None),
-            ResolvedItem::Group(group) => {
-                let members: Vec<f32> = group
-                    .members()
-                    .iter()
-                    .map(|member| match member {
-                        ResolvedMember::Panel(_) => chip(density, None),
-                        ResolvedMember::Separator => SEPARATOR,
-                    })
-                    .collect();
-                if members.is_empty() {
-                    let title = snapshot.group_title(group).chars().count() as f32 * CHAR;
-                    2. * PILL_PADDING + title + CHIP_FRAME
-                } else {
-                    // The border, and a gap around every member.
-                    2. + members.iter().sum::<f32>() + (members.len() + 1) as f32 * GAP_WIDTH
-                }
-            }
-        })
-        .sum();
-    let gaps = (items.len() + 1) as f32 * GAP_WIDTH;
-    (ZONE_BORDER + entries + gaps).max(EMPTY)
+#[derive(Default)]
+struct ZoneWidth {
+    full: f32,
+    compact: f32,
 }
 
-/// One chip: an icon, and the text of a widget when the density shows it.
-fn chip(density: Density, text: Option<usize>) -> f32 {
-    let label = match (density, text) {
-        (Density::Full, Some(chars)) => INNER_GAP + chars as f32 * CHAR,
-        _ => 0.,
-    };
-    CHIP_FRAME + ICON + label
+fn zone_width(snapshot: &Snapshot, catalog: &PluginSet, zone: Zone) -> ZoneWidth {
+    let items = snapshot.layout().zone(zone);
+    let mut entries = ZoneWidth::default();
+    for item in items {
+        let (base, label) = match item {
+            ResolvedItem::Widget(id) => {
+                let chars = catalog.contribution(id).map_or(0, |spec| {
+                    spec.preview().unwrap_or(spec.title()).chars().count()
+                });
+                (CHIP_WIDTH, INNER_GAP + chars as f32 * CHAR)
+            }
+            ResolvedItem::Separator => (SEPARATOR, 0.),
+            ResolvedItem::Group(group) => (group_width(snapshot, group), 0.),
+        };
+        entries.compact += base;
+        entries.full += base + label;
+    }
+    let gaps = (items.len() + 1) as f32 * GAP_WIDTH;
+    ZoneWidth {
+        full: (ZONE_BORDER + entries.full + gaps).max(EMPTY),
+        compact: (ZONE_BORDER + entries.compact + gaps).max(EMPTY),
+    }
+}
+
+const CHIP_WIDTH: f32 = CHIP_FRAME + ICON;
+
+fn group_width(snapshot: &Snapshot, group: &ResolvedGroup) -> f32 {
+    if group.is_solo() {
+        return CHIP_WIDTH;
+    }
+    let members = group.members();
+    if members.is_empty() {
+        let title = snapshot.group_title(group).chars().count() as f32 * CHAR;
+        return 2. * PILL_PADDING + title + CHIP_FRAME;
+    }
+    let width: f32 = members
+        .iter()
+        .map(|member| match member {
+            ResolvedMember::Panel(_) => CHIP_WIDTH,
+            ResolvedMember::Separator => SEPARATOR,
+        })
+        .sum();
+    // The border, and a gap around every member.
+    2. + width + (members.len() + 1) as f32 * GAP_WIDTH
 }
