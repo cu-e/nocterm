@@ -1,0 +1,25 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 5ea37104b99c99b7f0df82ecc79bd6e91ee161bb..f16d4de53298169e10fa6afcd10bb55429021a94 100644
+GIT binary patch
+delta 102
+zcmcb@+r($Atl*oUl9`s7nxc?Yso<BNT#{OpYo(BznO>AwlB!UWnVVW%l9*ditWc7#
+z;FXz{rpL9xmqj%zGc7Hat1PvsI5R&_!B#=ZP|r|_D=js#q_iltSix2yS}Ch|b2&>a
+F695BRA<zH-
+
+delta 56
+zcmZqTyTZHC*q22sIin~)FF%&6EVZaOGe1wkRzb-?&qRqUEj6*Ev?#S$!B!z!sW`PL
+LC3W*smRKeL4>uA^
+
+diff --git a/src/sink.rs b/src/sink.rs
+index 2aea9c957756011689d81618eedcf22979ea2077..4d8193550f3a8831a232b90e9a173cf4ed97ab67 100644
+GIT binary patch
+delta 198
+zcmZ1x@hiegUthsDKP59QGc`pasZzl&Ke;5eDA!6MEx#x?u|y#!KV6|DGdH!kBr&(3
+zSfR8yGcR4iD>E%kk88tHe&wvpv@|QLsQkRt6qm%3)R4^FR4c2z{BjLVz2cIhG?32C
+e2l&01h*Vg>xOu8@5;HNXCm-Nf+iW5JK?DF5_DDkj
+
+delta 115
+zcmewru_9ul)lz=x<cy;HynHJwpZw&+94o85{BjLVy|nzI+{BX2`9cMZlZymz5m0oA
+R1)qY+`9f-&yTm_;007N*Dx3fS
+
+# End of generated Nocterm binary patch.

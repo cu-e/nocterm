@@ -281,9 +281,9 @@ package = "gpui-pre-bench-metrics"
 [dependencies.bitflags]
 version = "2.6.0"
 
-[dependencies.chrono]
-version = "0.4"
-features = ["serde"]
+[dependencies.jiff]
+version = "1.1"
+features = ["js"]
 
 [dependencies.collections]
 version = "=0.3.7"
@@ -698,3 +698,7 @@ required-features = ["test-support"]
 name = "nocterm_scene_replay"
 path = "tests/nocterm_scene_replay.rs"
 required-features = ["test-support"]
+
+[patch.crates-io]
+gpui-pre-scheduler = { path = "../gpui-pre-scheduler" }
+gpui-pre-zlog = { path = "../gpui-pre-zlog" }

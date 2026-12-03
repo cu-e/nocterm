@@ -256,7 +256,8 @@
         "vendor/patches/gpui-base/0027-resize-split-sizes-in-place.patch",
         "vendor/patches/gpui-base/0028-commit-split-sizes-locally.patch",
         "vendor/patches/gpui-base/0029-keep-observers-on-tab-membership-edits.patch",
-        "vendor/patches/gpui-base/0030-store-button-state-styles-on-demand.patch"
+        "vendor/patches/gpui-base/0030-store-button-state-styles-on-demand.patch",
+        "vendor/patches/gpui-base/0031-migrate-jiff.patch"
       ],
       "omitted": []
     },
@@ -287,7 +288,8 @@
         "vendor/patches/gpui-component/0012-avoid-redundant-tab-strip-work.patch",
         "vendor/patches/gpui-component/0013-prepare-tab-styles-on-demand.patch",
         "vendor/patches/gpui-component/0014-settle-switch-within-physical-pixel.patch",
-        "vendor/patches/gpui-component/0015-prepare-button-styles-on-demand.patch"
+        "vendor/patches/gpui-component/0015-prepare-button-styles-on-demand.patch",
+        "vendor/patches/gpui-component/0016-migrate-jiff.patch"
       ],
       "omitted": []
     },
@@ -337,7 +339,8 @@
         "vendor/patches/gpui-pre/0031-expose-parsed-svg-intrinsic-size.patch",
         "vendor/patches/gpui-pre/0032-consolidate-layout-coordinate-cache.patch",
         "vendor/patches/gpui-pre/0033-remove-redundant-test-handle-clone.patch",
-        "vendor/patches/gpui-pre/0034-acquire-text-wrapper-on-demand.patch"
+        "vendor/patches/gpui-pre/0034-acquire-text-wrapper-on-demand.patch",
+        "vendor/patches/gpui-pre/0035-migrate-jiff.patch"
       ],
       "omitted": []
     },
@@ -357,7 +360,8 @@
         "vendor/patches/gpui-pre-linux/0001-keep-wayland-data-transfers-nonblocking.patch",
         "vendor/patches/gpui-pre-linux/0002-share-outgoing-plain-text.patch",
         "vendor/patches/gpui-pre-linux/0003-read-wayland-clipboard-asynchronously.patch",
-        "vendor/patches/gpui-pre-linux/0004-wait-for-x11-clipboard-readiness.patch"
+        "vendor/patches/gpui-pre-linux/0004-wait-for-x11-clipboard-readiness.patch",
+        "vendor/patches/gpui-pre-linux/0005-migrate-jiff.patch"
       ],
       "omitted": []
     },
@@ -390,7 +394,8 @@
         "vendor/patches/gpui-pre-wgpu/0014-reuse-instance-bindings-on-repeat.patch",
         "vendor/patches/gpui-pre-wgpu/0015-reuse-ordered-batches-on-repeat.patch",
         "vendor/patches/gpui-pre-wgpu/0016-bound-path-intermediate-textures.patch",
-        "vendor/patches/gpui-pre-wgpu/0017-compact-large-polychrome-pages.patch"
+        "vendor/patches/gpui-pre-wgpu/0017-compact-large-polychrome-pages.patch",
+        "vendor/patches/gpui-pre-wgpu/0018-migrate-jiff.patch"
       ],
       "omitted": []
     },
@@ -407,7 +412,8 @@
       },
       "license": "Apache-2.0",
       "patches": [
-        "vendor/patches/gpui-pre-windows/0001-nocterm.patch"
+        "vendor/patches/gpui-pre-windows/0001-nocterm.patch",
+        "vendor/patches/gpui-pre-windows/0002-migrate-jiff.patch"
       ],
       "omitted": []
     },
@@ -476,6 +482,74 @@
         "vendor/patches/toml_parser/0002-bound-initial-token-reservation.patch"
       ],
       "omitted": []
+    },
+    {
+      "name": "gpui-pre-scheduler",
+      "version": "0.3.7",
+      "archive_url": "https://static.crates.io/crates/gpui-pre-scheduler/gpui-pre-scheduler-0.3.7.crate",
+      "sha256": "8049963b716df01b67b58f86000597f222d5b31b15b35069b23a3b07f3c68352",
+      "upstream": {
+        "repository": "https://github.com/zed-industries/zed",
+        "revision": "1a28cff4b409169bac058bca40dfbfeb7621d19b",
+        "path": "crates/scheduler",
+        "evidence": "publisher-zed-rev"
+      },
+      "license": "Apache-2.0",
+      "patches": [
+        "vendor/patches/gpui-pre-scheduler/0001-migrate-jiff.patch"
+      ],
+      "omitted": [
+        "Cargo.lock",
+        "Cargo.toml.orig"
+      ]
+    },
+    {
+      "name": "gpui-pre-zlog",
+      "version": "0.3.7",
+      "archive_url": "https://static.crates.io/crates/gpui-pre-zlog/gpui-pre-zlog-0.3.7.crate",
+      "sha256": "a7506302091e66d7fb5e04a5b3480e90cff0bbe3157458d7df91a41c59238c48",
+      "upstream": {
+        "repository": "https://github.com/zed-industries/zed",
+        "revision": "1a28cff4b409169bac058bca40dfbfeb7621d19b",
+        "path": "crates/zlog",
+        "evidence": "publisher-zed-rev"
+      },
+      "license": "Apache-2.0",
+      "patches": [
+        "vendor/patches/gpui-pre-zlog/0001-migrate-jiff.patch"
+      ],
+      "omitted": [
+        "Cargo.lock",
+        "Cargo.toml.orig"
+      ]
+    },
+    {
+      "name": "russh-util",
+      "version": "0.52.0",
+      "archive_url": "https://static.crates.io/crates/russh-util/russh-util-0.52.0.crate",
+      "sha256": "668424a5dde0bcb45b55ba7de8476b93831b4aa2fa6947e145f3b053e22c60b6",
+      "upstream": {
+        "repository": "https://github.com/warp-tech/russh",
+        "revision": "3d09c20c52a542ffa327723d3a44cb1edd9b0ca4",
+        "path": "russh-util",
+        "evidence": "cargo-vcs"
+      },
+      "license": "Apache-2.0",
+      "patches": [
+        "vendor/patches/russh-util/0001-migrate-jiff.patch"
+      ],
+      "omitted": [
+        ".cargo_vcs_info.json",
+        "Cargo.toml.orig"
+      ],
+      "additional_sources": [
+        {
+          "path": "LICENSE-2.0.txt",
+          "url": "https://raw.githubusercontent.com/warp-tech/russh/3d09c20c52a542ffa327723d3a44cb1edd9b0ca4/LICENSE-2.0.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "license": "Apache-2.0"
+        }
+      ]
     }
   ]
 }
