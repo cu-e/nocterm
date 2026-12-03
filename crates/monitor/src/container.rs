@@ -25,7 +25,7 @@ pub struct ContainerSnapshot {
 pub(crate) fn request(metrics: MetricSet, interval: Duration) -> ExecRequest {
     script::request(metrics, interval)
 }
-pub(crate) fn parse(frame: &[String]) -> Reading {
+pub(crate) fn parse(frame: &str) -> Reading {
     let mut counters = ContainerCounters::default();
     let mut clock = None;
     let members = section(frame, "@@cgroup");
@@ -95,13 +95,12 @@ pub(crate) fn parse(frame: &[String]) -> Reading {
         ..Reading::default()
     }
 }
-fn section<'a>(frame: &'a [String], name: &str) -> Vec<&'a str> {
+fn section<'a>(frame: &'a str, name: &str) -> Vec<&'a str> {
     frame
-        .iter()
-        .skip_while(|line| line.as_str() != name)
+        .split_terminator('\n')
+        .skip_while(|line| *line != name)
         .skip(1)
         .take_while(|line| !line.starts_with("@@"))
-        .map(String::as_str)
         .collect()
 }
 fn value<'a>(section: &[&'a str], key: &str) -> Option<&'a str> {
@@ -129,7 +128,7 @@ fn verified(
 mod tests {
     use super::*;
     use crate::Sampler;
-    fn frame(version: u8, path: &str, cpu: u64, memory: &str, limit: &str) -> Vec<String> {
+    fn frame(version: u8, path: &str, cpu: u64, memory: &str, limit: &str) -> String {
         let (member, mount, unit, limit_key) = if version == 2 {
             (
                 "0::/a",
@@ -145,7 +144,9 @@ mod tests {
                 "limit_v1",
             )
         };
-        format!("@@cgroup\n{member}\n@@mountinfo\n{mount}\n@@selected\ncpu_path {path}\nmemory_path {path}\ncpu_version {version}\nmemory_version {version}\n@@container\nclock 10\n{unit} {cpu}\nmemory {memory}\n{limit_key} {limit}\n").lines().map(str::to_owned).collect()
+        format!(
+            "@@cgroup\n{member}\n@@mountinfo\n{mount}\n@@selected\ncpu_path {path}\nmemory_path {path}\ncpu_version {version}\nmemory_version {version}\n@@container\nclock 10\n{unit} {cpu}\nmemory {memory}\n{limit_key} {limit}\n"
+        )
     }
     #[test]
     fn v2_and_v1_use_their_declared_cpu_units_and_memory_scope() {
@@ -176,8 +177,11 @@ mod tests {
         let counters = reading.container.unwrap();
         assert_eq!(counters.cpu_nanoseconds, None);
         assert_eq!(counters.memory_current, None);
-        let mut missing = frame(2, "/cg/a", 10, "55", "100");
-        missing.retain(|line| !line.starts_with("1 2"));
+        let missing = frame(2, "/cg/a", 10, "55", "100").replacen(
+            "1 2 0:1 / /cg ro - cgroup2 cgroup rw\n",
+            "",
+            1,
+        );
         assert_eq!(
             parse(&missing).container.unwrap(),
             ContainerCounters::default()

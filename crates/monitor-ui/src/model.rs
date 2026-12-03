@@ -83,6 +83,7 @@ pub(crate) struct HostMonitor {
     collectors: MonitorWatches,
     watch: Option<CollectedWatch>,
     generation: u64,
+    source_refresh_pending: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -105,28 +106,37 @@ impl HostMonitor {
         installed: &crate::Installed,
         cx: &mut Context<Self>,
     ) -> Self {
-        let follow = cx.subscribe(workspace, |_, workspace, event, cx| {
+        let follow = cx.subscribe(workspace, |monitor, workspace, event, cx| {
             if matches!(
                 event,
                 WorkspaceEvent::ContextChanged
                     | WorkspaceEvent::ActiveSessionChanged
                     | WorkspaceEvent::ActiveItemChanged
                     | WorkspaceEvent::ItemsChanged
-            ) {
+            ) && !monitor.source_refresh_pending
+            {
+                monitor.source_refresh_pending = true;
                 let workspace = workspace.downgrade();
                 let this = cx.entity().downgrade();
                 cx.defer(move |cx| {
-                    if let Some(workspace) = workspace.upgrade() {
-                        let source = workspace.read(cx).monitor_source(cx);
-                        let _ = this.update(cx, |this, cx| this.follow(source, cx));
-                    }
+                    let source = workspace
+                        .upgrade()
+                        .map(|workspace| workspace.read(cx).monitor_source(cx));
+                    let _ = this.update(cx, |this, cx| {
+                        this.source_refresh_pending = false;
+                        if let Some(source) = source {
+                            this.follow(source, cx);
+                        }
+                    });
                 });
             }
         });
         let weak = cx.weak_entity();
-        let observation = installed.settings().observe(cx, move |cx| {
-            let _ = weak.update(cx, |this, cx| this.refresh(cx));
-        });
+        let observation = installed
+            .settings()
+            .observe_section::<MonitorSettings>(cx, move |cx| {
+                let _ = weak.update(cx, |this, cx| this.refresh(cx));
+            });
         let mut this = Self {
             consumer: cx.entity_id(),
             local: installed.local(),
@@ -140,6 +150,7 @@ impl HostMonitor {
             collectors: installed.collectors().clone(),
             watch: None,
             generation: 0,
+            source_refresh_pending: false,
             _subscriptions: vec![
                 follow,
                 observation,
@@ -197,7 +208,10 @@ impl HostMonitor {
     /// Starts, restarts or stops the watch to match the session, the
     /// settings and the details.
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let settings = self.settings(cx).clone();
+        let settings = self
+            .settings
+            .document(cx)
+            .section_snapshot::<MonitorSettings>();
         let host = watched_source(&self.source, self.local.as_ref(), &settings);
         let plan = Plan::new(&settings, self.open);
         let history = settings.history_points as usize;

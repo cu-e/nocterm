@@ -20,6 +20,7 @@
 //! Invariants: one script collects the current metric union; eight retained records stay
 //! distinct by surface and resource; unavailable projects never use a local fallback.
 //! Container CPU uses a labeled one-CPU basis; cgroup memory never uses host capacity.
+mod cores;
 mod details;
 mod installed;
 pub use installed::{Installed, install};

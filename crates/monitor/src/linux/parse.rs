@@ -18,12 +18,8 @@ const VIRTUAL_FILESYSTEMS: &[&str] = &[
 const VIRTUAL_MOUNTS: &[&str] = &["/proc", "/sys", "/dev", "/run", "/snap", "/var/lib/docker"];
 
 /// Turns a frame's lines into a reading.
-#[expect(
-    clippy::cognitive_complexity,
-    clippy::too_many_lines,
-    reason = "predates the limit"
-)]
-pub(crate) fn parse(lines: &[String]) -> Reading {
+#[expect(clippy::too_many_lines, reason = "predates the limit")]
+pub(crate) fn parse(frame: &str) -> Reading {
     let mut reading = Reading::default();
     let mut section = "";
     let mut host = HostInfo::default();
@@ -31,17 +27,21 @@ pub(crate) fn parse(lines: &[String]) -> Reading {
     let mut memory = Memory::default();
     let mut network: Option<NetworkCounters> = None;
     let mut blocks = HashSet::new();
-    let mut disks: Vec<(String, DiskCounters)> = Vec::new();
-    let mut filesystems: Vec<(String, Filesystem)> = Vec::new();
+    let mut disks = Vec::new();
+    let mut filesystem_sources = HashSet::new();
     let mut temperatures = Vec::new();
 
-    for line in lines {
+    let mut has_diskstats = false;
+    for line in frame.split_terminator('\n') {
         if let Some(name) = line.strip_prefix("@@") {
             section = name;
             match section {
                 "netdev" => network = Some(NetworkCounters::default()),
                 "temp" => reading.temperatures = Some(Vec::new()),
-                "df" => reading.filesystems = Some(Vec::new()),
+                "df" => {
+                    reading.filesystems.get_or_insert_with(Vec::new);
+                }
+                "diskstats" => has_diskstats = true,
                 _ => {}
             }
             continue;
@@ -65,11 +65,12 @@ pub(crate) fn parse(lines: &[String]) -> Reading {
             }
             "meminfo" => memory.line(line),
             "loadavg" => {
-                let values: Vec<f64> = line
+                let mut values = line
                     .split_whitespace()
-                    .filter_map(|v| v.parse().ok())
-                    .collect();
-                if let [one, five, fifteen] = values[..] {
+                    .filter_map(|v| v.parse::<f64>().ok());
+                if let (Some(one), Some(five), Some(fifteen), None) =
+                    (values.next(), values.next(), values.next(), values.next())
+                {
                     reading.load = Some([one, five, fifteen]);
                 }
             }
@@ -80,7 +81,7 @@ pub(crate) fn parse(lines: &[String]) -> Reading {
                 }
             }
             "blocks" => {
-                blocks.insert(line.trim().to_owned());
+                blocks.insert(line.trim());
             }
             "diskstats" => {
                 if let Some(disk) = disk_line(line) {
@@ -88,8 +89,11 @@ pub(crate) fn parse(lines: &[String]) -> Reading {
                 }
             }
             "df" => {
-                if let Some(filesystem) = df_line(line) {
-                    filesystems.push(filesystem);
+                if let Some(filesystem) = df_line(line, &mut filesystem_sources) {
+                    reading
+                        .filesystems
+                        .get_or_insert_with(Vec::new)
+                        .push(filesystem);
                 }
             }
             "temp" => {
@@ -110,23 +114,15 @@ pub(crate) fn parse(lines: &[String]) -> Reading {
     reading.memory = memory.memory();
     reading.swap = memory.swap();
     reading.network = network;
-    if lines.iter().any(|line| line == "@@diskstats") {
+    if has_diskstats {
         let mut total = DiskCounters::default();
         for (name, counters) in disks {
-            if physical_disk(&name, &blocks) {
+            if physical_disk(name, &blocks) {
                 total.read = total.read.saturating_add(counters.read);
                 total.written = total.written.saturating_add(counters.written);
             }
         }
         reading.disk_io = Some(total);
-    }
-    if let Some(list) = reading.filesystems.as_mut() {
-        let mut sources = HashSet::new();
-        for (source, filesystem) in filesystems {
-            if sources.insert(source) {
-                list.push(filesystem);
-            }
-        }
     }
     if let Some(list) = reading.temperatures.as_mut() {
         *list = temperatures;
@@ -156,12 +152,10 @@ fn host_line(host: &mut HostInfo, line: &str) {
 fn cpu_line(line: &str) -> Option<(&str, CpuTimes)> {
     let mut fields = line.split_whitespace();
     let name = fields.next()?;
-    let values: Vec<u64> = fields.take(8).filter_map(|v| v.parse().ok()).collect();
-    if values.len() < 4 {
-        return None;
-    }
-    let total: u64 = values.iter().sum();
-    let idle = values[3] + values.get(4).copied().unwrap_or_default();
+    let mut values = fields.take(8).filter_map(|v| v.parse::<u64>().ok());
+    let active = values.next()? + values.next()? + values.next()?;
+    let idle = values.next()? + values.next().unwrap_or_default();
+    let total = active + idle + values.sum::<u64>();
     Some((
         name,
         CpuTimes {
@@ -228,32 +222,33 @@ fn interface_line(line: &str) -> Option<NetworkCounters> {
     {
         return None;
     }
-    let values: Vec<u64> = counters
+    let mut values = counters
         .split_whitespace()
-        .filter_map(|v| v.parse().ok())
-        .collect();
+        .filter_map(|v| v.parse::<u64>().ok());
     Some(NetworkCounters {
-        received: *values.first()?,
-        sent: *values.get(8)?,
+        received: values.next()?,
+        sent: values.nth(7)?,
     })
 }
 
 /// `major minor name reads merged sectors_read ms writes merged sectors_written …`
-fn disk_line(line: &str) -> Option<(String, DiskCounters)> {
-    let fields: Vec<&str> = line.split_whitespace().collect();
-    let sectors = |index: usize| fields.get(index)?.parse::<u64>().ok();
+fn disk_line(line: &str) -> Option<(&str, DiskCounters)> {
+    let mut fields = line.split_whitespace();
+    let name = fields.nth(2)?;
+    let read = fields.nth(2)?.parse::<u64>().ok()?;
+    let written = fields.nth(3)?.parse::<u64>().ok()?;
     // Sectors in diskstats are always 512 bytes, whatever the device's own size.
     Some((
-        (*fields.get(2)?).to_owned(),
+        name,
         DiskCounters {
-            read: sectors(5)?.saturating_mul(512),
-            written: sectors(9)?.saturating_mul(512),
+            read: read.saturating_mul(512),
+            written: written.saturating_mul(512),
         },
     ))
 }
 
 /// Whole physical disks only: partitions would count their disk twice.
-fn physical_disk(name: &str, blocks: &HashSet<String>) -> bool {
+fn physical_disk(name: &str, blocks: &HashSet<&str>) -> bool {
     if VIRTUAL_DISKS.iter().any(|prefix| name.starts_with(prefix)) {
         return false;
     }
@@ -286,25 +281,28 @@ fn digits(text: &str) -> bool {
 }
 
 /// `source 1024-blocks used available capacity mount…`
-fn df_line(line: &str) -> Option<(String, Filesystem)> {
+fn df_line<'a>(line: &'a str, sources: &mut HashSet<&'a str>) -> Option<Filesystem> {
     let mut fields = line.split_whitespace();
     let source = fields.next()?;
     let size: u64 = fields.next()?.parse().ok()?;
     let _used: u64 = fields.next()?.parse().ok()?;
     let available: u64 = fields.next()?.parse().ok()?;
     let _capacity = fields.next()?;
-    let mount = fields.collect::<Vec<_>>().join(" ");
+    let first = fields.next()?;
     let virtual_source = VIRTUAL_FILESYSTEMS.contains(&source) || source.starts_with("/dev/loop");
-    let virtual_mount = VIRTUAL_MOUNTS
-        .iter()
-        .any(|prefix| mount == *prefix || mount.starts_with(&format!("{prefix}/")));
-    if size == 0 || mount.is_empty() || virtual_source || virtual_mount {
+    let virtual_mount = VIRTUAL_MOUNTS.iter().any(|prefix| {
+        first.strip_prefix(prefix).is_some_and(|suffix| {
+            suffix.starts_with('/') || (suffix.is_empty() && fields.clone().next().is_none())
+        })
+    });
+    if size == 0 || virtual_source || virtual_mount || !sources.insert(source) {
         return None;
     }
+    let mount = join_words(first, fields);
     let total = size.saturating_mul(1024);
     // Space reserved for root counts as used, as df's own percentage does.
     let used = total.saturating_sub(available.saturating_mul(1024));
-    Some((source.to_owned(), Filesystem { mount, total, used }))
+    Some(Filesystem { mount, total, used })
 }
 
 /// `millidegrees name [label…]`
@@ -314,19 +312,27 @@ fn temperature_line(line: &str) -> Option<Temperature> {
     if !(-40.0..=150.0).contains(&celsius) || celsius == 0.0 {
         return None;
     }
-    Some(Temperature {
-        label: label.split_whitespace().collect::<Vec<_>>().join(" "),
-        celsius,
-    })
+    let mut words = label.split_whitespace();
+    let label = words
+        .next()
+        .map_or_else(String::new, |first| join_words(first, words));
+    Some(Temperature { label, celsius })
+}
+
+fn join_words(first: &str, remaining: std::str::SplitWhitespace<'_>) -> String {
+    let length = first.len() + remaining.clone().map(|word| 1 + word.len()).sum::<usize>();
+    let mut value = String::with_capacity(length);
+    value.push_str(first);
+    for word in remaining {
+        value.push(' ');
+        value.push_str(word);
+    }
+    value
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn lines(text: &str) -> Vec<String> {
-        text.lines().map(str::to_owned).collect()
-    }
 
     const FRAME: &str = "@@uptime
 3600.50
@@ -373,7 +379,7 @@ tmpfs              100        10        90      10% /run
 
     #[test]
     fn a_full_frame_is_read() {
-        let reading = parse(&lines(FRAME));
+        let reading = parse(FRAME);
         assert_eq!(reading.clock, Some(3600.5));
         let host = reading.host.unwrap();
         assert_eq!(host.os, "Ubuntu 24.04 LTS");
@@ -416,14 +422,99 @@ tmpfs              100        10        90      10% /run
 
     #[test]
     fn missing_sections_stay_unknown() {
-        let reading = parse(&lines(
-            "@@uptime\n12.0\n@@meminfo\nMemTotal: 100\nMemFree: 10\nCached: 20\n",
-        ));
+        let reading = parse("@@uptime\n12.0\n@@meminfo\nMemTotal: 100\nMemFree: 10\nCached: 20\n");
         assert_eq!(reading.memory, Some((102_400, 30_720)));
         assert_eq!(reading.cpu, None);
         assert_eq!(reading.network, None);
         assert_eq!(reading.filesystems, None);
         assert_eq!(reading.host, None);
+    }
+
+    #[test]
+    fn full_reports_keep_the_first_eligible_mount_and_numeric_field_rules() {
+        let report = parse(
+            "@@loadavg\n0.1 skipped 0.2 0.3\n10 20 30 40\n\
+             @@netdev\neth0: 10 bad 1 2 3 4 5 6 7 20 99\n\
+             @@diskstats\n8 0 sda 1 2 7 4 5 6 11\n8 1 sdb 1 2 invalid 4 5 6 99\n\
+             @@blocks\nsda\nsdb\n\
+             @@df\n/dev/sda1 1000 2 3 80% /proc/subdir\n\
+             /dev/sda1 1000 2 3 80% /mnt/First  Mount\n\
+             @@df\n/dev/sda1 999 2 3 80% /mnt/Secondary\n\
+             /dev/sdb1 1000 2 3 80% /proc\n\
+             /dev/sdb1 1000 2 3 80% /proc unrelated\n\
+             /dev/sdc1 1000 2 3 80% /proc-sim\n\
+             @@temp\n45000    coretemp\tPackage  0\n45001 \n",
+        );
+        assert_eq!(report.load, Some([0.1, 0.2, 0.3]));
+        assert_eq!(
+            report.network,
+            Some(NetworkCounters {
+                received: 10,
+                sent: 20
+            })
+        );
+        assert_eq!(
+            report.disk_io,
+            Some(DiskCounters {
+                read: 7 * 512,
+                written: 11 * 512
+            })
+        );
+        let mounts = report.filesystems.unwrap();
+        let names = mounts
+            .iter()
+            .map(|entry| entry.mount.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["/mnt/First Mount", "/proc unrelated", "/proc-sim"]);
+        let temperatures = report.temperatures.unwrap();
+        assert_eq!(temperatures[0].label, "coretemp Package 0");
+        assert!(temperatures[1].label.is_empty());
+    }
+
+    #[test]
+    #[ignore = "manual release benchmark for full Linux monitoring reports"]
+    fn full_linux_report_benchmark() {
+        use std::{
+            fmt::Write as _,
+            hint::black_box,
+            io::Write as _,
+            time::{Duration, Instant},
+        };
+
+        for rows in [2, 128] {
+            let mut frame = String::from(FRAME);
+            writeln!(frame, "@@df").unwrap();
+            for index in 0..rows {
+                for mount in ["Primary", "Duplicate"] {
+                    writeln!(
+                        frame,
+                        "/dev/probe{index} 1000 200 300 67% /mnt/{mount} Mount {index}"
+                    )
+                    .unwrap();
+                }
+            }
+            writeln!(frame, "@@netdev").unwrap();
+            for index in 0..rows {
+                writeln!(frame, "eth{index}: 10 1 2 3 4 5 6 7 20 9 10 11 12 13 14 15").unwrap();
+            }
+            let mut timings = [Duration::ZERO; 7];
+            for elapsed in &mut timings {
+                let start = Instant::now();
+                for _ in 0..4_000 {
+                    let reading = black_box(parse(black_box(&frame)));
+                    assert_eq!(reading.filesystems.unwrap().len(), rows + 2);
+                    assert_eq!(reading.network.unwrap().sent, 20 * rows as u64);
+                }
+                *elapsed = start.elapsed();
+            }
+            timings.sort_unstable();
+            writeln!(
+                std::io::stderr(),
+                "{rows} rows, {:.2} µs per report",
+                timings[3].as_secs_f64() * 250.
+            )
+            .unwrap();
+        }
     }
 
     #[test]
