@@ -2,11 +2,12 @@
 use super::*;
 use russh::keys::HashAlg;
 use std::{fs, io, path::Path};
+use zeroize::Zeroizing;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(super) struct Snapshot {
     path: PathBuf,
-    bytes: Option<Vec<u8>>,
+    bytes: Option<Zeroizing<Vec<u8>>>,
     stamp: Option<Stamp>,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -36,17 +37,23 @@ impl Snapshot {
             stamp: None,
         }
     }
-    pub(super) fn capture(path: &Path, bytes: Vec<u8>) -> io::Result<Self> {
+    pub(super) fn capture(path: &Path, bytes: Zeroizing<Vec<u8>>) -> io::Result<Self> {
         Ok(Self {
             path: path.to_owned(),
             bytes: Some(bytes),
             stamp: Some(Stamp::new(&fs::metadata(path)?)),
         })
     }
+    pub(super) fn bytes(&self) -> &[u8] {
+        self.bytes
+            .as_ref()
+            .expect("snapshot captured from present file")
+            .as_slice()
+    }
     fn unchanged(&self) -> bool {
         match crate::file::read(&self.path, MAX_STORE) {
             Ok(bytes) => {
-                self.bytes.as_deref() == Some(bytes.as_slice())
+                self.bytes.as_ref().map(|data| data.as_slice()) == Some(bytes.as_slice())
                     && fs::metadata(&self.path)
                         .is_ok_and(|metadata| Some(Stamp::new(&metadata)) == self.stamp)
             }
@@ -121,7 +128,10 @@ impl HostKeys {
         if records.is_empty() {
             return Some("There are no conflicting records to replace.".into());
         }
-        if records.iter().any(|record| record.file != self.writable) {
+        if records
+            .iter()
+            .any(|record| record.file.as_ref() != self.writable)
+        {
             return Some("A conflicting key is in a read-only SSH trust file. Update that file yourself after verifying the new fingerprint, or connect once.".into());
         }
         if records

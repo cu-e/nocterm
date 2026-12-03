@@ -6,9 +6,30 @@ use std::{
     path::{Path, PathBuf},
 };
 
+const MAX_SOURCE_CHUNK: usize = 32 * 1024;
+#[cfg(target_os = "linux")]
+const SMALL_SOURCE_LIMIT: usize = 4 * 1024;
+
 struct Source {
     file: File,
     path: PathBuf,
+    #[cfg(target_os = "linux")]
+    small: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl Source {
+    // Keep the scratch buffer off the path for ordinary large reads.
+    #[inline(never)]
+    fn read_small(&mut self, max_bytes: usize) -> LocalResult<Vec<u8>> {
+        let mut scratch = [std::mem::MaybeUninit::uninit(); MAX_SOURCE_CHUNK];
+        let (bytes, _) = rustix::io::read(&self.file, &mut scratch[..max_bytes])
+            .map_err(|error| LocalFsError::from_io(&self.path, error.into()))?;
+        // A source can grow after opening. Return this read in full and then
+        // read directly into the returned buffer for subsequent chunks.
+        self.small = bytes.len() <= SMALL_SOURCE_LIMIT;
+        Ok(bytes.to_vec())
+    }
 }
 pub(crate) fn open(path: &Path) -> LocalResult<Box<dyn LocalSource>> {
     let (directory, name) = parent(path)?;
@@ -75,6 +96,8 @@ pub(crate) fn open_relative(
     Ok(Box::new(Source {
         file,
         path: path.to_owned(),
+        #[cfg(target_os = "linux")]
+        small: metadata.len() <= SMALL_SOURCE_LIMIT as u64,
     }))
 }
 impl LocalSource for Source {
@@ -85,8 +108,12 @@ impl LocalSource for Source {
             .map_err(|error| LocalFsError::from_io(&self.path, error))
     }
     fn read(&mut self, max_bytes: usize) -> LocalResult<Vec<u8>> {
-        if max_bytes == 0 || max_bytes > 32 * 1024 {
+        if max_bytes == 0 || max_bytes > MAX_SOURCE_CHUNK {
             return Err(LocalFsError::BoundExceeded("source chunk"));
+        }
+        #[cfg(target_os = "linux")]
+        if self.small && max_bytes > SMALL_SOURCE_LIMIT {
+            return self.read_small(max_bytes);
         }
         let mut bytes = vec![0; max_bytes];
         let count = self

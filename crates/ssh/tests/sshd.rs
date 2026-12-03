@@ -30,8 +30,14 @@ mod file_operations;
 #[path = "cases/download.rs"]
 mod download;
 
+#[path = "cases/performance.rs"]
+mod performance;
+
 #[path = "cases/proxy.rs"]
 mod proxy;
+
+#[path = "cases/recovery.rs"]
+mod recovery;
 
 #[path = "cases/exec.rs"]
 mod exec;

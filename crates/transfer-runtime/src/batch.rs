@@ -6,6 +6,7 @@ use nocterm_transfers::{
 };
 use parking_lot::Mutex;
 use std::sync::Arc;
+use tokio::sync::Notify;
 
 pub(crate) struct Batch {
     sequence: u64,
@@ -13,6 +14,7 @@ pub(crate) struct Batch {
     request: Request,
     tracker: Mutex<ProgressTracker>,
     cancellation: CancelFlag,
+    cancel_waiters: Notify,
     reservations: Arc<ReservationBook>,
 }
 impl Batch {
@@ -29,6 +31,7 @@ impl Batch {
             tracker: Mutex::new(ProgressTracker::new(id, &request, limits)),
             request,
             cancellation: CancelFlag::default(),
+            cancel_waiters: Notify::new(),
             reservations: Arc::new(ReservationBook::default()),
         }
     }
@@ -54,9 +57,18 @@ impl Batch {
     pub(crate) fn cancelled(&self) -> bool {
         self.cancellation.is_cancelled()
     }
+    pub(crate) async fn wait_cancelled(&self) {
+        let notified = self.cancel_waiters.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        if !self.cancelled() {
+            notified.await;
+        }
+    }
     pub(crate) fn cancel(&self) {
         self.cancellation.cancel();
         self.event(TransferEvent::CancelRequested);
+        self.cancel_waiters.notify_waiters();
     }
     pub(crate) fn reservations(&self) -> &Arc<ReservationBook> {
         &self.reservations

@@ -7,7 +7,7 @@ use nocterm_transfers::{
     CollisionPolicy, TransferCause, TransferError, TransferOperation, TransferPath,
     TransferService, TransferState, UploadRequest,
 };
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 #[test]
 fn many_files_stream_with_four_writers_and_bounded_acknowledgement_batches() {
@@ -254,6 +254,51 @@ fn same_basename_sources_reserve_distinct_rename_destinations() {
     assert_eq!(bytes, [b"first".to_vec(), b"second".to_vec()]);
 }
 #[test]
+fn replace_waits_for_the_reserved_remote_name_without_repeated_requests() {
+    let fixture = Fixture::new();
+    let first = native("input/a/same.txt");
+    let second = native("input/b/same.txt");
+    fixture
+        .local
+        .seed_native_file(&first, b"first".to_vec())
+        .unwrap();
+    fixture
+        .local
+        .seed_native_file(&second, b"second".to_vec())
+        .unwrap();
+    let hold = Gate::pending();
+    fixture
+        .remote
+        .suspend_next(FsOperation::Write, "/dest/same.txt", hold.clone());
+    let before = fixture.remote.activity().requests;
+    let id = fixture.upload(vec![first, second], CollisionPolicy::Replace);
+
+    wait(|| {
+        nocterm_transfers::TransferRequests::progress(fixture.runtime.as_ref(), id)
+            .unwrap()
+            .discovery_complete
+            && fixture.remote.activity().live_uploads == 1
+    });
+    // Keep the writer alive long enough for a polling waiter to re-probe repeatedly.
+    std::thread::sleep(Duration::from_millis(120));
+    let held = fixture.remote.activity();
+    hold.release();
+
+    let progress = fixture.finished(id);
+    assert_eq!(progress.state, TransferState::Completed);
+    assert_eq!(progress.completed_files, 2);
+    assert_eq!(held.completed_uploads, 0);
+    assert_eq!(held.live_uploads, 1);
+    assert!(
+        held.requests - before <= 4,
+        "expected at most a stat for each source and one open/write while reserved, saw {}",
+        held.requests - before
+    );
+    let contents = fixture.remote.bytes("/dest/same.txt").unwrap();
+    assert!(contents == b"first" || contents == b"second");
+}
+
+#[test]
 fn strict_upload_discovery_skips_links_special_entries_and_preserves_empty_directories() {
     let fixture = Fixture::new();
     let folder = native("input/tree");
@@ -466,6 +511,57 @@ fn acknowledged_upload_directory_survives_later_source_listing_failure() {
             .is_some()
     );
 }
+#[test]
+fn inaccessible_upload_descendants_report_their_paths_and_do_not_stop_the_walk() {
+    use nocterm_session::local_fs::LocalFsError;
+
+    let fixture = Fixture::new();
+    let source = native("input/tree");
+    let blocked = source.join("blocked");
+    let unreadable = source.join("unreadable");
+    fixture.local.seed_native_directory(&source).unwrap();
+    fixture.local.seed_native_directory(&blocked).unwrap();
+    fixture
+        .local
+        .seed_native_file(&unreadable, b"hidden")
+        .unwrap();
+    fixture
+        .local
+        .seed_native_file(&source.join("visible"), b"data")
+        .unwrap();
+    for (operation, path) in [
+        (FsOperation::List, &blocked),
+        (FsOperation::Metadata, &unreadable),
+    ] {
+        fixture.local.fail_next_local(
+            operation,
+            path.clone(),
+            LocalFsError::PermissionDenied(path.clone()),
+        );
+    }
+
+    let progress = fixture.finished(fixture.upload(vec![source], CollisionPolicy::Skip));
+    assert_eq!(progress.state, TransferState::Failed);
+    assert_eq!(progress.prepared_directories, 2);
+    assert_eq!(progress.failed_files, 2);
+    assert_eq!(progress.completed_files, 1);
+    assert_eq!(progress.sent_bytes, 4);
+    assert_eq!(fixture.remote.bytes("/dest/tree/visible").unwrap(), b"data");
+    assert_eq!(progress.errors.len(), 2);
+    for path in [blocked, unreadable] {
+        let expected = TransferPath::Local(path.clone());
+        let issue = progress
+            .errors
+            .iter()
+            .find(|issue| issue.path() == Some(&expected))
+            .unwrap();
+        assert_eq!(issue.operation(), TransferOperation::Discover);
+        assert!(
+            matches!(issue.cause(), TransferCause::Local(LocalFsError::PermissionDenied(actual)) if actual == &path)
+        );
+    }
+}
+
 #[test]
 fn acknowledged_upload_directory_survives_cancellation_before_file_completion() {
     let fixture = Fixture::new();

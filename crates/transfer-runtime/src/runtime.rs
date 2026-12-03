@@ -122,13 +122,16 @@ impl TransferRuntime {
             .build()
             .map_err(TransferRuntimeError::Executor)?;
         let (sender, receiver) = mpsc::channel(deps.limits.queue().queued());
+        let parallel_files = deps.limits.queue().parallel();
         let state = Arc::new(RuntimeState {
             batches: Mutex::new(BTreeMap::new()),
             revision: Arc::default(),
             local: deps.local,
             limits: deps.limits,
-            blocking: BlockingDispatcher::new(deps.limits.queue().parallel()),
-            file_slots: Arc::new(tokio::sync::Semaphore::new(deps.limits.queue().parallel())),
+            // Each file worker can occupy one blocking slot. Leave room for discovery
+            // when all file workers are waiting for native I/O.
+            blocking: BlockingDispatcher::new(parallel_files + 1),
+            file_slots: Arc::new(tokio::sync::Semaphore::new(parallel_files)),
             backlog_slots: Arc::new(tokio::sync::Semaphore::new(deps.limits.queue().backlog())),
             completion: Completion {
                 done: AtomicBool::new(false),

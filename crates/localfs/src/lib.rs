@@ -73,6 +73,16 @@ impl LocalFs for LocalFilesystem {
     ) -> LocalResult<LocalListing> {
         listing::browse(&self.resolve(path), limits, cancel)
     }
+    #[cfg(target_os = "linux")]
+    fn browse_entries(
+        &self,
+        path: &Path,
+        limits: ListingLimits,
+        cancel: &CancelFlag,
+        purpose: BrowsePurpose,
+    ) -> LocalResult<LocalEntries> {
+        listing::browse_entries(&self.resolve(path), limits, cancel, purpose)
+    }
     fn open_directory(&self, path: &Path) -> LocalResult<Arc<dyn LocalDirectory>> {
         Ok(Arc::new(directory::DirectoryCapability::strict(
             &self.resolve(path),

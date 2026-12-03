@@ -1,4 +1,7 @@
-use crate::scheduler::{DownloadJob, Work};
+use crate::{
+    changes::Changes,
+    scheduler::{DownloadJob, Work},
+};
 use nocterm_session::{fs::path, local_fs::DirectoryIdentity};
 use nocterm_transfers::{CollisionDecision, LimitKind, TransferCause, collision_decision, renamed};
 use parking_lot::Mutex;
@@ -8,6 +11,7 @@ use std::{collections::HashSet, ffi::OsString, sync::Arc};
 pub(crate) struct ReservationBook {
     remote: Mutex<HashSet<String>>,
     local: Mutex<HashSet<(DirectoryIdentity, OsString)>>,
+    released: Changes,
 }
 enum Key {
     Remote(String),
@@ -30,9 +34,17 @@ impl Drop for Reservation {
                     .remove(&(identity.clone(), name.clone()));
             }
         }
+        self.book.released.advance();
     }
 }
 impl ReservationBook {
+    async fn wait_for_release(&self, revision: u64, work: &Work) -> Result<(), TransferCause> {
+        tokio::select! {
+            () = self.released.since(revision) => Ok(()),
+            () = work.cancelled() => Err(TransferCause::Cancelled),
+        }
+    }
+
     fn remote_reserved(&self, path: &str) -> bool {
         self.remote.lock().contains(path)
     }
@@ -73,6 +85,7 @@ pub(crate) async fn remote(
     let mut number = start;
     loop {
         work.check()?;
+        let revision = book.released.revision();
         let candidate = if number == 0 {
             original.to_owned()
         } else {
@@ -94,9 +107,7 @@ pub(crate) async fn remote(
                 }
             }
             CollisionDecision::Rename => number = next_number(work, number)?,
-            CollisionDecision::Wait => {
-                tokio::select! {()=work.cancelled()=>return Err(TransferCause::Cancelled),()=tokio::time::sleep(std::time::Duration::from_millis(10))=>{}}
-            }
+            CollisionDecision::Wait => book.wait_for_release(revision, work).await?,
         }
     }
 }
@@ -110,6 +121,7 @@ pub(crate) async fn local(
     let mut number = start;
     loop {
         work.check()?;
+        let revision = book.released.revision();
         let original = job.name().to_str().ok_or(TransferCause::InvalidName)?;
         let name: OsString = if number == 0 {
             original.to_owned()
@@ -137,9 +149,7 @@ pub(crate) async fn local(
                 }
             }
             CollisionDecision::Rename => number = next_number(work, number)?,
-            CollisionDecision::Wait => {
-                tokio::select! {()=work.cancelled()=>return Err(TransferCause::Cancelled),()=tokio::time::sleep(std::time::Duration::from_millis(10))=>{}}
-            }
+            CollisionDecision::Wait => book.wait_for_release(revision, work).await?,
         }
     }
 }

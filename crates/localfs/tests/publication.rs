@@ -6,6 +6,56 @@ use nocterm_session::{
 use std::ffi::OsStr;
 
 #[test]
+#[ignore = "manual native staging and publication performance fixture"]
+fn measure_small_publications_and_streamed_writes() {
+    use std::{
+        io::{self, Write},
+        time::{Duration, Instant},
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let fs = LocalFilesystem::with_base(root.path().to_owned()).unwrap();
+    let directory = fs.open_directory(root.path()).unwrap();
+    for (files, chunks, chunk_size) in [(128, 1, 128), (2, 256, 32 * 1024)] {
+        let chunk = vec![0x5a; chunk_size];
+        let mut create = Duration::ZERO;
+        let mut write = Duration::ZERO;
+        let mut file_sync = Duration::ZERO;
+        let mut publish = Duration::ZERO;
+        for index in 0..files {
+            let name = format!("output-{chunks}-{index}");
+            let began = Instant::now();
+            let mut stage = directory.stage().unwrap();
+            create += began.elapsed();
+            let began = Instant::now();
+            for _ in 0..chunks {
+                stage.write(&chunk).unwrap();
+            }
+            write += began.elapsed();
+            let began = Instant::now();
+            stage.sync().unwrap();
+            file_sync += began.elapsed();
+            let began = Instant::now();
+            assert!(matches!(
+                stage
+                    .publish(OsStr::new(&name), UploadMode::Create)
+                    .unwrap(),
+                PublicationOutcome::Published
+            ));
+            publish += began.elapsed();
+            let contents = std::fs::read(root.path().join(name)).unwrap();
+            assert_eq!(contents.len(), chunks * chunk_size);
+            assert!(contents.iter().all(|&byte| byte == 0x5a));
+        }
+        writeln!(
+            io::stdout().lock(),
+            "{files} files, {chunks} chunks of {chunk_size} B: create={create:?}, write={write:?}, file sync={file_sync:?}, publish={publish:?}"
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn staging_preserves_old_file_handles_collision_and_does_not_publish_on_drop() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("file"), b"old").unwrap();

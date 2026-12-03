@@ -87,3 +87,51 @@ fn skipped_symlinks_cannot_bypass_the_entry_walk_limit() {
     assert_eq!(result.inaccessible, 1);
     assert!(result.complete);
 }
+
+#[test]
+#[ignore = "manual timing of native recursive directory statistics"]
+fn measure_native_folder_statistics() {
+    use std::{io::Write as _, time::Instant};
+
+    for (count, nested) in [(32, false), (16_384, false), (16_384, true)] {
+        let root = tempfile::tempdir().unwrap();
+        let fs = LocalFilesystem::with_base(root.path().to_owned()).unwrap();
+        let policy = ScanPolicy::new(vec![], 100_000, 256).unwrap();
+        for index in 0..count {
+            let directory = if nested {
+                let path = root.path().join(format!("group-{}", index / 256));
+                if index % 256 == 0 {
+                    std::fs::create_dir(&path).unwrap();
+                }
+                path
+            } else {
+                root.path().to_owned()
+            };
+            std::fs::write(directory.join(format!("file-{index:05}")), b"x").unwrap();
+        }
+
+        let mut elapsed = Vec::new();
+        for _ in 0..10 {
+            let start = Instant::now();
+            let result = fs
+                .scan(root.path(), &policy, &CancelFlag::default(), &|_| {})
+                .unwrap();
+            elapsed.push(start.elapsed());
+            assert!(result.complete);
+            assert!(result.errors.is_empty());
+            let (files, directories) = if nested { (0, count / 256) } else { (count, 0) };
+            assert_eq!(
+                (result.files, result.directories, result.bytes),
+                (files, directories, count)
+            );
+        }
+        elapsed.sort_unstable();
+        writeln!(
+            std::io::stdout().lock(),
+            "{count} files, nested={nested}, scan p50={:?}, max={:?}",
+            elapsed[elapsed.len() / 2],
+            elapsed.last().unwrap(),
+        )
+        .unwrap();
+    }
+}
