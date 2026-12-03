@@ -1,3 +1,4 @@
+// Modified by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
 use crate::{
     ActiveTheme, Disableable, FocusableExt, Side, Sizable, Size, StyledExt, ThemeStyled as _,
     text::Text, tooltip::ComponentTooltip,
@@ -202,6 +203,12 @@ impl RenderOnce for Switch {
         // documented precedence, which left the travel visible in one direction
         // only. The spring owns it end to end and reverses from wherever the
         // thumb is when the switch is toggled again mid-travel.
+        let motion = cx.theme().motion_tokens().spring_move;
+        // At rest both displacement and velocity / natural frequency are
+        // within epsilon. Their hypotenuse bounds all subsequent displacement
+        // for a passive damped spring: settle within half a physical pixel,
+        // while respecting a theme that already permits earlier settling.
+        let epsilon = 0.5 * std::f32::consts::FRAC_1_SQRT_2 / window.scale_factor();
         let thumb_x = spring(
             (self.id.clone(), "thumb"),
             if checked {
@@ -209,7 +216,7 @@ impl RenderOnce for Switch {
             } else {
                 px(0.)
             },
-            cx.theme().motion_tokens().spring_move,
+            motion.with_epsilon(motion.epsilon().max(epsilon)),
             window,
             cx,
         );
@@ -301,11 +308,12 @@ impl RenderOnce for Switch {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, rc::Rc};
+    use std::{cell::Cell, rc::Rc, time::Duration};
 
     use gpui::{
         Context, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, Render,
-        StatefulInteractiveElement as _, TestAppContext, VisualTestContext, point,
+        StatefulInteractiveElement as _, TestAppContext, VisualTestContext, WindowHandle, point,
+        size,
     };
 
     use super::*;
@@ -549,6 +557,129 @@ mod tests {
                 }
             }
         }
+    }
+
+    struct MovingSwitch {
+        checked: Rc<Cell<bool>>,
+    }
+
+    impl Render for MovingSwitch {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().child(Switch::new("moving-switch").checked(self.checked.get()))
+        }
+    }
+
+    struct MotionFixture {
+        window: WindowHandle<MovingSwitch>,
+        checked: Rc<Cell<bool>>,
+    }
+
+    impl MotionFixture {
+        fn open(cx: &mut TestAppContext) -> Self {
+            let checked = Rc::new(Cell::new(false));
+            let window = cx.open_window(size(px(100.), px(100.)), {
+                let checked = checked.clone();
+                move |_, _| MovingSwitch { checked }
+            });
+            cx.run_until_parked();
+            Self { window, checked }
+        }
+
+        fn toggle(&self, cx: &mut TestAppContext) {
+            self.checked.set(!self.checked.get());
+            self.window
+                .update(cx, |_, window, _| window.refresh())
+                .unwrap();
+            cx.run_until_parked();
+        }
+
+        fn thumb_x(&self, cx: &mut TestAppContext) -> f32 {
+            self.window
+                .update(cx, |_, window, _| {
+                    let extent = 16. * window.scale_factor();
+                    window
+                        .painted_quads()
+                        .into_iter()
+                        .find(|quad| {
+                            quad.bounds.size.width.0 == extent
+                                && quad.bounds.size.height.0 == extent
+                        })
+                        .expect("the painted thumb")
+                        .bounds
+                        .origin
+                        .x
+                        .0
+                })
+                .unwrap()
+        }
+
+        fn frame(&self, cx: &mut TestAppContext, interval: Duration) -> usize {
+            cx.executor().advance_clock(interval);
+            let count = self
+                .window
+                .update(cx, |_, window, cx| window.simulate_next_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+            count
+        }
+    }
+
+    #[gpui::test]
+    fn switch_stops_requesting_frames_within_a_subpixel_of_rest(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        for (scale, hz, max_frames) in [(1., 160, 35), (2., 160, 37), (1., 60, 14), (2., 60, 15)] {
+            let fixture = MotionFixture::open(cx);
+            cx.simulate_window_scale_factor_change(*fixture.window, scale);
+            cx.run_until_parked();
+            let start = fixture.thumb_x(cx);
+            let travel = 16. * scale;
+            fixture.toggle(cx);
+            let interval = Duration::from_secs_f64(1. / f64::from(hz));
+            let mut frames = 0;
+            while fixture.frame(cx, interval) != 0 {
+                frames += 1;
+                assert!(frames < 100, "the switch must stop animating");
+                if frames == 4 {
+                    let x = fixture.thumb_x(cx);
+                    assert!(
+                        start < x && x < start + travel,
+                        "visible travel must animate"
+                    );
+                }
+            }
+            eprintln!("switch scale={scale} hz={hz} frames={frames}");
+            assert_eq!(fixture.thumb_x(cx), start + travel);
+            assert!(frames <= max_frames, "{hz} Hz: {frames} animation frames");
+            fixture.toggle(cx);
+            for _ in 0..frames + 1 {
+                fixture.frame(cx, interval);
+            }
+            assert_eq!(fixture.thumb_x(cx), start);
+            assert_eq!(fixture.frame(cx, interval), 0);
+        }
+    }
+
+    #[gpui::test]
+    fn switch_reversal_carries_momentum_and_reduced_motion_stops_it(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let fixture = MotionFixture::open(cx);
+        let start = fixture.thumb_x(cx);
+        fixture.toggle(cx);
+        for _ in 0..6 {
+            assert_eq!(fixture.frame(cx, Duration::from_millis(16)), 1);
+        }
+        let before = fixture.thumb_x(cx);
+        fixture.toggle(cx);
+        assert_eq!(fixture.thumb_x(cx), before);
+        fixture.frame(cx, Duration::from_millis(8));
+        assert!(
+            fixture.thumb_x(cx) > before,
+            "the reversal must retain velocity"
+        );
+        cx.update(|cx| cx.set_reduce_motion(true));
+        fixture.frame(cx, Duration::from_millis(16));
+        assert_eq!(fixture.thumb_x(cx), start);
+        assert_eq!(fixture.frame(cx, Duration::from_millis(16)), 0);
     }
 
     #[gpui::test]

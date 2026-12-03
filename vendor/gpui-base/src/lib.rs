@@ -4,6 +4,8 @@
 //! colors, sizing, and motion belong to applications or the
 //! `gpui-component` façade.
 
+// Nocterm: export a window-frame driver for continuous interactions.
+
 mod accordion;
 pub mod actions;
 mod alert_dialog;
@@ -25,6 +27,7 @@ pub mod dock;
 mod element_ext;
 mod event;
 mod focus_trap;
+mod frame_loop;
 mod geometry;
 mod global_state;
 mod history;
@@ -111,6 +114,7 @@ pub use event::{InteractiveElementExt, OngoingScrollExt};
 pub use focus_trap::FocusTrapElement;
 #[doc(hidden)]
 pub use focus_trap::active_focus_trap;
+pub use frame_loop::FrameLoop;
 pub use geometry::*;
 pub use global_state::{DeferredPopover, GlobalState};
 pub use history::History;

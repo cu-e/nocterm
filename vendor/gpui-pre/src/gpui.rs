@@ -1,3 +1,4 @@
+// Modified for Nocterm: expose membership in the window's rendered view tree.
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 #![allow(clippy::type_complexity)] // Not useful, GPUI makes heavy use of callbacks
@@ -184,6 +185,19 @@ pub use text_system::*;
 pub use util::{FutureExt, Timeout};
 pub use view::*;
 pub use window::*;
+
+/// Returns whether an entity's view was part of this window's most recent frame.
+///
+/// Reading an entity during rendering does not put its view in the frame.
+/// A rendered view may still be clipped or covered.
+pub fn is_view_rendered(window: &Window, view: EntityId) -> bool {
+    window
+        .rendered_frame
+        .dispatch_tree
+        .view_path_reversed(view)
+        .next()
+        .is_some()
+}
 
 #[cfg(not(target_family = "wasm"))]
 pub use pollster::block_on;

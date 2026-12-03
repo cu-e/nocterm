@@ -24,6 +24,8 @@ use crate::util::atomic_incr_if_not_zero;
 #[cfg(any(test, feature = "leak-detection"))]
 use collections::HashMap;
 
+mod read; // Nocterm adds an explicitly untracked entity read.
+
 slotmap::new_key_type! {
     /// A unique identifier for a entity across the application.
     pub struct EntityId;
@@ -148,14 +150,6 @@ impl EntityMap {
         self.end_lease_erased(lease.id, lease.inner);
     }
 
-    #[inline(always)]
-    pub fn read<T: 'static>(&self, entity: &Entity<T>) -> &T {
-        self.assert_valid_context(entity);
-        self.read_inner(entity.entity_id)
-            .and_then(|entity| entity.downcast_ref())
-            .unwrap_or_else(|| double_lease_panic("read", type_name::<T>()))
-    }
-
     #[track_caller]
     pub(super) fn lease_erased(&mut self, pointer: &AnyEntity, entity_type: &str) -> LeaseInner {
         self.assert_valid_context(pointer);
@@ -206,13 +200,6 @@ impl EntityMap {
                 Some((entity_id, self.entities.remove(entity_id)?))
             })
             .collect()
-    }
-
-    #[inline(never)]
-    fn read_inner(&self, entity_id: EntityId) -> Option<&dyn Any> {
-        let mut accessed_entities = self.accessed_entities.borrow_mut();
-        accessed_entities.insert(entity_id);
-        self.entities.get(entity_id).map(Box::as_ref)
     }
 
     #[inline(never)]
@@ -478,12 +465,6 @@ impl<T: 'static> Entity<T> {
     #[inline]
     pub fn into_any(self) -> AnyEntity {
         self.any_entity
-    }
-
-    /// Grab a reference to this entity from the context.
-    #[inline]
-    pub fn read<'a>(&self, cx: &'a App) -> &'a T {
-        cx.entities.read(self)
     }
 
     /// Read the entity referenced by this handle with the given function.

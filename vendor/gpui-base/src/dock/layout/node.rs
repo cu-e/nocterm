@@ -1,3 +1,5 @@
+// Nocterm: document the canonical layout invariant.
+
 use gpui::{Axis, EntityId, Pixels};
 
 /// Stable container identity. Survives structural edits and normalization so
@@ -36,8 +38,8 @@ impl From<EntityId> for PanelId {
     }
 }
 
-/// The shape of one container. Private: every mutation goes through
-/// [`PaneTree`] so normalization always runs.
+/// The shape of one container. Private: edits go through [`PaneTree`],
+/// which maintains the normalized shape.
 ///
 /// [`PaneTree`]: super::PaneTree
 #[derive(Clone, PartialEq, Debug)]

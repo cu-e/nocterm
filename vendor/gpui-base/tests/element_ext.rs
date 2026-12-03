@@ -1,7 +1,14 @@
+// Nocterm modifications, licensed under the upstream Apache-2.0 license.
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{Context, IntoElement, Render, Styled as _, TestAppContext, Window, div, px};
 use gpui_base::ElementExt as _;
+
+mod flow_layout;
+mod inline_layout_sweeps;
+mod inline_pointer;
+mod paragraph_layout;
+mod selection_highlight;
 
 struct PrepaintHarness {
     captured: Rc<RefCell<Option<gpui::Bounds<gpui::Pixels>>>>,

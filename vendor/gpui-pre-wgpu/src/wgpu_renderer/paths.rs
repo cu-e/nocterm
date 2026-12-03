@@ -36,7 +36,7 @@ impl WgpuRendererCore {
         );
         let resources = self.resources();
         pass.set_pipeline(&resources.pipelines.paths);
-        pass.set_bind_group(0, &resources.globals_bind_group, &[]);
+        pass.set_bind_group(0, resources.uniforms.main_binding(), &[]);
         pass.set_bind_group(1, &instances.bind_group, &[]);
         pass.set_bind_group(2, &texture, &[]);
         pass.draw(
@@ -101,7 +101,7 @@ impl WgpuRendererCore {
             });
 
             pass.set_pipeline(&resources.pipelines.path_rasterization);
-            pass.set_bind_group(0, &resources.path_globals_bind_group, &[]);
+            pass.set_bind_group(0, resources.uniforms.path_binding(), &[]);
             pass.set_bind_group(1, &vertex_binding.bind_group, &[]);
             // The path rasterization shader loads records by vertex index
             // rather than instance index, so the allocation's base shifts the

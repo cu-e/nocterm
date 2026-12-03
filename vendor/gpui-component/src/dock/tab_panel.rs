@@ -28,6 +28,7 @@ use gpui_base::{
     spring,
 };
 use rust_i18n::t;
+use smallvec::SmallVec;
 
 use crate::{
     ActiveTheme as _, ElementExt as _, IconName, Selectable as _, Sizable as _,
@@ -243,33 +244,38 @@ impl TabGroupSkin {
     }
 
     /// The visible tabs, by index into the group's panels.
-    fn visible_tabs(group: &TabGroupContext, cx: &App) -> Vec<usize> {
+    fn visible_tabs<'a>(
+        group: &'a TabGroupContext,
+        cx: &'a App,
+    ) -> impl Iterator<Item = usize> + 'a {
         group
             .panels()
             .iter()
             .enumerate()
             .filter(|(_, panel)| panel.visible(cx))
             .map(|(ix, _)| ix)
-            .collect()
+    }
+
+    fn draws_title(group: &TabGroupContext, ix: usize, cx: &App) -> bool {
+        PanelHandle::of(&group.panels()[ix]).is_none_or(|handle| handle.title_bar(cx))
     }
 
     /// Whether this group draws anything above its content: a tab bar, or the
     /// one-panel title.
     fn draws_tab_bar(&self, group: &TabGroupContext, cx: &App) -> bool {
-        match Self::visible_tabs(group, cx).as_slice() {
-            [] => false,
-            [ix] if self.shared.panel_style() == PanelStyle::Auto => {
-                // A panel that draws its own chrome declines the title bar.
-                PanelHandle::of(&group.panels()[*ix]).is_none_or(|handle| handle.title_bar(cx))
-            }
-            _ => true,
-        }
+        let mut visible = Self::visible_tabs(group, cx);
+        visible.next().is_some_and(|ix| {
+            self.shared.panel_style() != PanelStyle::Auto
+                || visible.next().is_some()
+                || Self::draws_title(group, ix, cx)
+        })
     }
 
     /// The full tab bar.
     fn render_tabs(
         &self,
         group: &TabGroupContext,
+        visible: &[usize],
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
@@ -284,7 +290,6 @@ impl TabGroupSkin {
         let tabs_count = group.panels().len();
         let active_ix = group.active_ix();
         let displayed = group.active_panel().map(|panel| panel.panel_id(cx));
-        let visible = Self::visible_tabs(group, cx);
         let displayed_ix = displayed.and_then(|displayed| {
             group
                 .panels()
@@ -307,6 +312,8 @@ impl TabGroupSkin {
             }
         }
 
+        // Nocterm: all handlers for this bar share its ordered panel snapshot.
+        let context = Rc::new(group.clone());
         TabBar::new("tab-bar")
             .track_scroll(&self.scroll_handle)
             // On a card the bar is part of the surface: no fill and no rules,
@@ -334,99 +341,88 @@ impl TabGroupSkin {
                         .children(bottom_button),
                 )
             })
-            .children(
-                visible
-                    .into_iter()
-                    .map(|ix| {
-                        let panel = &group.panels()[ix];
-                        let handle = PanelHandle::of(panel);
-                        let drag = tab_drag(group, ix, cx);
+            .children(visible.iter().copied().map(|ix| {
+                let panel = &group.panels()[ix];
+                let handle = PanelHandle::of(panel);
+                let drag = tab_drag(group, ix, cx);
 
-                        let visual = TabVisual {
-                            panel: panel.clone(),
-                            ix,
-                            has_leading,
-                            floating,
-                            selected: !collapsed && Some(ix) == displayed_ix,
-                            accent: handle.and_then(|handle| handle.tab_accent(cx)),
-                            close: !collapsed
-                                && self.shared.close_button_visible.get()
-                                && group.is_panel_closable(panel.panel_id(cx), cx),
-                        };
-                        let source = PaintedSource::default();
-                        visual
-                            .render(Some(group), window, cx)
-                            .observe_bounds({
-                                let source = source.clone();
-                                move |bounds, window, _| source.capture(bounds, window)
-                            })
-                            .on_click({
-                                let group = group.clone();
-                                let area = self.shared.area().clone();
-                                move |_, window, cx| {
-                                    group.select_tab(ix, window, cx);
+                let visual = TabVisual {
+                    panel: panel.clone(),
+                    ix,
+                    has_leading,
+                    floating,
+                    selected: !collapsed && Some(ix) == displayed_ix,
+                    accent: handle.and_then(|handle| handle.tab_accent(cx)),
+                    close: !collapsed
+                        && self.shared.close_button_visible.get()
+                        && group.is_panel_closable(panel.panel_id(cx), cx),
+                };
+                let source = PaintedSource::default();
+                visual
+                    .render(Some(&context), window, cx)
+                    .observe_bounds({
+                        let source = source.clone();
+                        move |bounds, window, _| source.capture(bounds, window)
+                    })
+                    .on_click({
+                        let group = Rc::clone(&context);
+                        let area = self.shared.area().clone();
+                        move |_, window, cx| {
+                            group.select_tab(ix, window, cx);
 
-                                    // Clicking the strip of a collapsed bottom
-                                    // dock is how it is opened again.
-                                    if is_bottom_dock && collapsed {
-                                        _ = area.update(cx, |area, cx| {
-                                            area.toggle_dock(DockPlacement::Bottom, window, cx)
-                                        });
-                                    }
+                            // Clicking the strip of a collapsed bottom
+                            // dock is how it is opened again.
+                            if is_bottom_dock && collapsed {
+                                _ = area.update(cx, |area, cx| {
+                                    area.toggle_dock(DockPlacement::Bottom, window, cx)
+                                });
+                            }
+                        }
+                    })
+                    // A collapsed group is a strip of tabs with no
+                    // content, so there is nothing to rearrange in it.
+                    .when(!collapsed, |this| {
+                        this.when_some(drag, |this, drag| {
+                            this.on_drag(drag, {
+                                let visual = visual.clone();
+                                move |drag, offset, _, cx| {
+                                    source.start(
+                                        drag,
+                                        offset,
+                                        PreviewContent::Tab(visual.clone()),
+                                        cx,
+                                    )
                                 }
                             })
-                            // A collapsed group is a strip of tabs with no
-                            // content, so there is nothing to rearrange in it.
-                            .when(!collapsed, |this| {
-                                this.when_some(drag, |this, drag| {
-                                    this.on_drag(drag, {
-                                        let visual = visual.clone();
-                                        move |drag, offset, _, cx| {
-                                            source.start(
-                                                drag,
-                                                offset,
-                                                PreviewContent::Tab(visual.clone()),
-                                                cx,
-                                            )
-                                        }
-                                    })
-                                })
-                                .when(droppable, |this| {
-                                    this.drag_over::<DragPanel>(|this, _, _, cx| {
-                                        this.rounded_l_none()
-                                            .border_l_2()
-                                            .border_r_0()
-                                            .border_color(cx.theme().drag_border)
-                                    })
-                                    .on_drop({
-                                        let group = group.clone();
-                                        move |drag: &DragPanel, window, cx| {
-                                            group.drop_panel(
-                                                drag.clone(),
-                                                Some(ix),
-                                                true,
-                                                window,
-                                                cx,
-                                            );
-                                        }
-                                    })
-                                    .drag_over::<AnyDrag>(|this, _, _, cx| {
-                                        this.rounded_l_none()
-                                            .border_l_2()
-                                            .border_r_0()
-                                            .border_color(cx.theme().drag_border)
-                                    })
-                                    .on_drop({
-                                        let group = group.clone();
-                                        move |item: &AnyDrag, window, cx| {
-                                            group.drop_item(item.clone(), None, window, cx);
-                                        }
-                                    })
-                                })
+                        })
+                        .when(droppable, |this| {
+                            this.drag_over::<DragPanel>(|this, _, _, cx| {
+                                this.rounded_l_none()
+                                    .border_l_2()
+                                    .border_r_0()
+                                    .border_color(cx.theme().drag_border)
                             })
+                            .on_drop({
+                                let group = Rc::clone(&context);
+                                move |drag: &DragPanel, window, cx| {
+                                    group.drop_panel(drag.clone(), Some(ix), true, window, cx);
+                                }
+                            })
+                            .drag_over::<AnyDrag>(|this, _, _, cx| {
+                                this.rounded_l_none()
+                                    .border_l_2()
+                                    .border_r_0()
+                                    .border_color(cx.theme().drag_border)
+                            })
+                            .on_drop({
+                                let group = Rc::clone(&context);
+                                move |item: &AnyDrag, window, cx| {
+                                    group.drop_item(item.clone(), None, window, cx);
+                                }
+                            })
+                        })
                     })
-                    .collect::<Vec<_>>(),
-            )
+            }))
             .last_empty_space(
                 // Empty space so a panel can be moved past the last tab.
                 div()
@@ -445,7 +441,7 @@ impl TabGroupSkin {
                             this.bg(cx.theme().tokens.drop_target)
                         })
                         .on_drop({
-                            let group = group.clone();
+                            let group = Rc::clone(&context);
                             let node = group.node();
                             move |drag: &DragPanel, window, cx| {
                                 // A panel dropped past its own last tab lands
@@ -459,7 +455,7 @@ impl TabGroupSkin {
                             this.bg(cx.theme().tokens.drop_target)
                         })
                         .on_drop({
-                            let group = group.clone();
+                            let group = Rc::clone(&context);
                             move |item: &AnyDrag, window, cx| {
                                 group.drop_item(item.clone(), None, window, cx);
                             }
@@ -576,14 +572,17 @@ impl TabGroupRenderer for TabGroupSkin {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        if !self.draws_tab_bar(group, cx) {
-            return Empty.into_any_element();
-        }
-        match Self::visible_tabs(group, cx).as_slice() {
+        let visible: SmallVec<[usize; 8]> = Self::visible_tabs(group, cx).collect();
+        match visible.as_slice() {
+            [] => Empty.into_any_element(),
             [ix] if self.shared.panel_style() == PanelStyle::Auto => {
-                self.render_title(group, *ix, window, cx)
+                if Self::draws_title(group, *ix, cx) {
+                    self.render_title(group, *ix, window, cx)
+                } else {
+                    Empty.into_any_element()
+                }
             }
-            _ => self.render_tabs(group, window, cx),
+            _ => self.render_tabs(group, &visible, window, cx),
         }
     }
 

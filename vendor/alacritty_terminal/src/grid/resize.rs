@@ -1,6 +1,8 @@
+// Modified by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
 //! Grid resize and reflow.
 
 use std::cmp::{Ordering, max, min};
+use std::collections::VecDeque;
 use std::mem;
 
 use crate::index::{Boundary, Column, Line};
@@ -16,6 +18,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
         T: ResetDiscriminant<D>,
         D: PartialEq,
     {
+        if lines != self.lines || columns != self.columns {
+            self.mark_content_changed();
+        }
+
         // Use empty template cell for resetting cells due to resize.
         let template = mem::take(&mut self.cursor.template);
 
@@ -147,22 +153,15 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             let len = min(row.len(), num_wrapped);
 
             // Insert leading spacer when there's not enough room for reflowing wide char.
-            let mut cells = if row[Column(len - 1)].flags().contains(Flags::WIDE_CHAR) {
+            if row[Column(len - 1)].flags().contains(Flags::WIDE_CHAR) {
                 num_wrapped -= 1;
-
-                let mut cells = row.front_split_off(len - 1);
-
+                last_row.append_prefix_from(&mut row, len - 1);
                 let mut spacer = T::default();
                 spacer.flags_mut().insert(Flags::LEADING_WIDE_CHAR_SPACER);
-                cells.push(spacer);
-
-                cells
+                last_row.push(spacer);
             } else {
-                row.front_split_off(len)
-            };
-
-            // Add removed cells to previous row and reflow content.
-            last_row.append(&mut cells);
+                last_row.append_prefix_from(&mut row, len);
+            }
 
             let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
 
@@ -251,7 +250,18 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             self.cursor.point.column += 1;
         }
 
-        let mut new_raw = Vec::with_capacity(self.raw.len());
+        // Reflow visits rows from oldest to newest. Retain only the rows
+        // that can survive in the grid under the scrollback limit.
+        let limit = self.max_scroll_limit + self.lines;
+        let mut new_raw = VecDeque::with_capacity(self.raw.len().min(limit));
+        let push_row = |rows: &mut VecDeque<_>, row| {
+            if rows.len() == limit {
+                rows.pop_front();
+            } else if rows.len() == rows.capacity() {
+                rows.reserve_exact(rows.capacity().min(limit - rows.len()).max(1));
+            }
+            rows.push_back(row);
+        };
         let mut buffered: Option<Vec<T>> = None;
 
         let mut rows = self.raw.take_all();
@@ -270,7 +280,12 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
 
             loop {
                 // Remove all cells which require reflowing.
-                let mut wrapped = match row.shrink(columns) {
+                let overflow = if reflow {
+                    row.shrink_for_reflow(columns)
+                } else {
+                    row.shrink(columns)
+                };
+                let mut wrapped = match overflow {
                     Some(wrapped) if reflow => wrapped,
                     _ => {
                         let cursor_buffer_line = self.lines - self.cursor.point.line.0 as usize - 1;
@@ -280,7 +295,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                             Vec::new()
                         } else {
                             // Since it fits, just push the existing line without any reflow.
-                            new_raw.push(row);
+                            push_row(&mut new_raw, row);
                             break;
                         }
                     },
@@ -302,7 +317,7 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                 if len > 0 && wrapped[len - 1].flags().contains(Flags::LEADING_WIDE_CHAR_SPACER) {
                     if len == 1 {
                         row[Column(columns - 1)].flags_mut().insert(Flags::WRAPLINE);
-                        new_raw.push(row);
+                        push_row(&mut new_raw, row);
                         break;
                     } else {
                         // Remove the leading spacer from the end of the wrapped row.
@@ -311,10 +326,10 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
                     }
                 }
 
-                new_raw.push(row);
+                push_row(&mut new_raw, row);
 
                 // Set line as wrapped if cells got removed.
-                if let Some(cell) = new_raw.last_mut().and_then(|r| r.last_mut()) {
+                if let Some(cell) = new_raw.back_mut().and_then(|r| r.last_mut()) {
                     cell.flags_mut().insert(Flags::WRAPLINE);
                 }
 
@@ -363,10 +378,9 @@ impl<T: GridCell + Default + PartialEq> Grid<T> {
             }
         }
 
-        // Reverse iterator and use it as the new grid storage.
-        let mut reversed: Vec<Row<T>> = new_raw.drain(..).rev().collect();
-        reversed.truncate(self.max_scroll_limit + self.lines);
-        self.raw.replace_inner(reversed);
+        let mut rows = Vec::from(new_raw);
+        rows.reverse();
+        self.raw.replace_inner(rows);
 
         // Clamp display offset in case some lines went off.
         self.display_offset = min(self.display_offset, self.history_size());

@@ -11,6 +11,44 @@ commit `0c830f4d257e69fdd17200650533ab4ca9a40cc0`, path `crates/component`.
 The upstream source, copyright notices and Apache-2.0 license are retained.
 This is an internal Cargo patch; the crate is excluded from Nocterm's workspace.
 
+`src/command` folds each search query once. When editing it keeps the same
+built-in rows, the component reuses their measured heights. Custom rows
+still measure their children, and changes to layout inputs or the installed
+model still invalidate measurement.
+
+Hosts with fixed choices can install a `Command` before mounting its
+`CommandState`. The dialog then renders the state directly for its lifetime.
+Dynamic command builders continue to install their model through rendering.
+
+List search applies already-completed delegate queries without scheduling a
+loading animation or a completion timer. Pending delegates keep their loading
+indicator while running. Issuing another query cancels the current task, including
+when the user returns to a previously completed query. The List element wrapper
+and its tests live in separate modules from the list state.
+
+Shared plain-choice pickers can use viewport measurement for large result
+sets. Offscreen row heights are estimated until the rows are laid out.
+Small results still measure intrinsic height, and the unrestricted command
+palette constructor keeps the exact layout path. The shared interaction
+state continues to own filtering, keyboard navigation and the selected
+index. Remove this option when upstream can bound initial row layout
+without changing short-list sizing.
+
+`src/dock/tab_panel.rs` shares the current bar's interaction snapshot with all
+tab handlers. Each click, close and drop callback retains the same snapshot,
+keeping a full copy of the panel list out of each individual callback.
+
+`src/tooltip.rs` skips the slide transition when the previous and current
+triggers share the same horizontal center. Hover delay and fades still use
+the toolkit's existing transitions.
+
+`src/shimmer.rs` limits redraw requests for a repeating text shimmer to 60 per
+second. The sweep follows the existing synchronized clock and one-shot timing
+is unchanged.
+
+`src/spinner.rs` applies the same redraw limit to decorative loading spinners.
+The rotation still follows the configured duration and easing.
+
 `src/menu/app_menu_bar.rs` changes menu behavior. `AppMenuBar::set_menus`
 updates a closed menu bar's snapshot in place, retaining existing menu entities,
 button identities and keyboard focus. `is_open` lets the window preserve an open
@@ -98,7 +136,36 @@ built-in jump-to-latest control keep their existing ownership. Remove this
 forwarder when upstream exposes an equivalent query.
 
 
+`src/command/command.rs` exposes lazy row measurement for ungrouped command
+palettes. Nocterm's workspace palette uses the same viewport measurement as
+plain choice lists, including exact sizing for short search results. Remove
+this constructor when upstream exposes equivalent sizing.
+
 `Cargo.toml` lists `log` under `[package.metadata.cargo-machete] ignored`.
 Nocterm runs cargo-machete over the whole repository; the upstream dependency
 is kept unchanged so the manifest does not drift from upstream. Remove the
 entry when upstream drops or uses the dependency.
+
+Tab panels collect the visible logical tab indices once per strip and pass
+the resulting tabs directly to the tab bar. Tab bars build overflow menu
+metadata only when their menu is enabled. The content corner policy stops
+counting once it knows whether the title is visible.
+
+Tabs resolve their variant colors from one borrowed theme and build semantic
+style refinements only for the selected or disabled states they apply. The
+variant geometry and color rules live in one module shared with the tab bar.
+
+Switch thumb travel keeps the theme's spring and full display cadence while
+moving. Its settling criterion also allows a scale-aware half-physical-pixel
+remaining displacement envelope, stopping otherwise unnecessary redraws of the
+host. The final thumb position, early reversal momentum and reduced-motion
+behavior are unchanged. Remove this patch when upstream uses equivalent
+physical-pixel settling.
+
+Styled buttons resolve their variant colors from one borrowed theme and build
+selected and disabled refinements only when those controlled states apply.
+An interactive button also reuses its hover colors for group highlighting.
+The variant and visual policy live together in `button/button/variant.rs`;
+existing tests moved to `button/button/tests.rs`. The Base control still owns
+semantic precedence, focus, interaction and accessibility. Remove this patch
+when upstream prepares only the applied visual states.

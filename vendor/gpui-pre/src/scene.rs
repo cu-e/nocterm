@@ -2,11 +2,18 @@
 // todo("windows"): remove
 #![cfg_attr(windows, allow(dead_code))]
 
+mod batches;
 mod damage;
+mod paint_replay;
+#[cfg(test)]
+mod tests;
+pub use batches::PrimitiveBatch;
 pub use damage::{
     ReusableSceneSnapshot, SceneComparisonMemo, SceneDamage, SceneDamageRect, SceneScrollPlan,
     SceneSnapshot,
 };
+use paint_replay::PaintReplay;
+pub use paint_replay::WindowSceneId;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -17,9 +24,7 @@ use crate::{
 };
 use std::{
     fmt::Debug,
-    iter::Peekable,
     ops::{Add, Range, Sub},
-    slice,
 };
 
 #[allow(non_camel_case_types, unused)]
@@ -46,7 +51,7 @@ impl From<bool> for PaddedBool32 {
 #[derive(Default)]
 #[expect(missing_docs)]
 pub struct Scene {
-    pub(crate) paint_operations: Vec<PaintOperation>,
+    paint_replay: PaintReplay,
     primitive_bounds: BoundsTree<ScaledPixels>,
     layer_stack: Vec<DrawOrder>,
     pub shadows: Vec<Shadow>,
@@ -61,8 +66,15 @@ pub struct Scene {
 
 #[expect(missing_docs)]
 impl Scene {
+    pub(crate) fn for_window() -> Self {
+        Self {
+            paint_replay: PaintReplay::for_window(),
+            ..Self::default()
+        }
+    }
+
     pub fn clear(&mut self) {
-        self.paint_operations.clear();
+        self.paint_replay.clear();
         self.primitive_bounds.clear();
         self.layer_stack.clear();
         self.paths.clear();
@@ -76,23 +88,22 @@ impl Scene {
     }
 
     pub fn len(&self) -> usize {
-        self.paint_operations.len()
+        self.paint_replay.len()
     }
 
     pub fn push_layer(&mut self, bounds: Bounds<ScaledPixels>) {
         let order = self.primitive_bounds.insert(bounds);
         self.layer_stack.push(order);
-        self.paint_operations
-            .push(PaintOperation::StartLayer(bounds));
+        self.paint_replay.push_layer(bounds);
     }
 
     pub fn pop_layer(&mut self) {
         self.layer_stack.pop();
-        self.paint_operations.push(PaintOperation::EndLayer);
+        self.paint_replay.pop_layer();
     }
 
     pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
-        let mut primitive = primitive.into();
+        let primitive = primitive.into();
         let clipped_bounds = primitive
             .bounds()
             .intersect(&primitive.content_mask().bounds);
@@ -106,106 +117,111 @@ impl Scene {
             .last()
             .copied()
             .unwrap_or_else(|| self.primitive_bounds.insert(clipped_bounds));
-        match &mut primitive {
-            Primitive::Shadow(shadow) => {
-                shadow.order = order;
-                self.shadows.push(*shadow);
+        match primitive {
+            Primitive::Shadow(mut value) => {
+                value.order = order;
+                self.paint_replay
+                    .insert(PrimitiveKind::Shadow, &mut self.shadows, value);
             }
-            Primitive::Quad(quad) => {
-                quad.order = order;
-                self.quads.push(*quad);
+            Primitive::Quad(mut value) => {
+                value.order = order;
+                self.paint_replay
+                    .insert(PrimitiveKind::Quad, &mut self.quads, value);
             }
-            Primitive::Path(path) => {
-                path.order = order;
-                path.id = PathId(self.paths.len());
-                self.paths.push(path.clone());
+            Primitive::Path(mut value) => {
+                value.order = order;
+                value.id = PathId(self.paths.len());
+                self.paint_replay
+                    .insert(PrimitiveKind::Path, &mut self.paths, value);
             }
-            Primitive::Underline(underline) => {
-                underline.order = order;
-                self.underlines.push(*underline);
+            Primitive::Underline(mut value) => {
+                value.order = order;
+                self.paint_replay
+                    .insert(PrimitiveKind::Underline, &mut self.underlines, value);
             }
-            Primitive::MonochromeSprite(sprite) => {
-                sprite.order = order;
-                self.monochrome_sprites.push(*sprite);
+            Primitive::MonochromeSprite(mut value) => {
+                value.order = order;
+                self.paint_replay.insert(
+                    PrimitiveKind::MonochromeSprite,
+                    &mut self.monochrome_sprites,
+                    value,
+                );
             }
-            Primitive::SubpixelSprite(sprite) => {
-                sprite.order = order;
-                self.subpixel_sprites.push(*sprite);
+            Primitive::SubpixelSprite(mut value) => {
+                value.order = order;
+                self.paint_replay.insert(
+                    PrimitiveKind::SubpixelSprite,
+                    &mut self.subpixel_sprites,
+                    value,
+                );
             }
-            Primitive::PolychromeSprite(sprite) => {
-                sprite.order = order;
-                self.polychrome_sprites.push(*sprite);
+            Primitive::PolychromeSprite(mut value) => {
+                value.order = order;
+                self.paint_replay.insert(
+                    PrimitiveKind::PolychromeSprite,
+                    &mut self.polychrome_sprites,
+                    value,
+                );
             }
-            Primitive::Surface(surface) => {
-                surface.order = order;
-                self.surfaces.push(surface.clone());
+            Primitive::Surface(mut value) => {
+                value.order = order;
+                self.paint_replay
+                    .insert(PrimitiveKind::Surface, &mut self.surfaces, value);
             }
         }
-        self.paint_operations
-            .push(PaintOperation::Primitive(primitive));
     }
 
     pub fn replay(&mut self, range: Range<usize>, prev_scene: &Scene) {
-        for operation in &prev_scene.paint_operations[range] {
-            match operation {
-                PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
-                PaintOperation::StartLayer(bounds) => self.push_layer(*bounds),
-                PaintOperation::EndLayer => self.pop_layer(),
-            }
-        }
+        prev_scene.paint_replay.replay(range, prev_scene, self);
     }
 
     pub fn finish(&mut self) {
-        self.shadows.sort_by_key(|shadow| shadow.order);
-        self.quads.sort_by_key(|quad| quad.order);
-        self.paths.sort_by_key(|path| path.order);
-        self.underlines.sort_by_key(|underline| underline.order);
-        self.monochrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
-        self.subpixel_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
-        self.polychrome_sprites
-            .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
-        self.surfaces.sort_by_key(|surface| surface.order);
+        self.paint_replay
+            .sort(PrimitiveKind::Shadow, &mut self.shadows, |value| {
+                value.order
+            });
+        self.paint_replay
+            .sort(PrimitiveKind::Quad, &mut self.quads, |value| value.order);
+        self.paint_replay
+            .sort(PrimitiveKind::Path, &mut self.paths, |value| value.order);
+        self.paint_replay
+            .sort(PrimitiveKind::Underline, &mut self.underlines, |value| {
+                value.order
+            });
+        self.paint_replay.sort(
+            PrimitiveKind::MonochromeSprite,
+            &mut self.monochrome_sprites,
+            |value| (value.order, value.tile.tile_id),
+        );
+        self.paint_replay.sort(
+            PrimitiveKind::SubpixelSprite,
+            &mut self.subpixel_sprites,
+            |value| (value.order, value.tile.tile_id),
+        );
+        self.paint_replay.sort(
+            PrimitiveKind::PolychromeSprite,
+            &mut self.polychrome_sprites,
+            |value| (value.order, value.tile.tile_id),
+        );
+        self.paint_replay
+            .sort(PrimitiveKind::Surface, &mut self.surfaces, |value| {
+                value.order
+            });
+        self.paint_replay.finish();
     }
 
-    #[cfg_attr(
-        all(
-            any(target_os = "linux", target_os = "freebsd"),
-            not(any(feature = "x11", feature = "wayland"))
-        ),
-        allow(dead_code)
-    )]
+    /// Identifies a finalized window draw list across repeated presentations.
+    /// Standalone scenes have mutable public arrays and never have an identity.
+    pub fn window_scene_id(&self) -> Option<WindowSceneId> {
+        self.paint_replay.window_scene_id()
+    }
+
     pub fn batches(&self) -> impl Iterator<Item = PrimitiveBatch> + '_ {
-        BatchIterator {
-            shadows_start: 0,
-            shadows_iter: self.shadows.iter().peekable(),
-            quads_start: 0,
-            quads_iter: self.quads.iter().peekable(),
-            paths_start: 0,
-            paths_iter: self.paths.iter().peekable(),
-            underlines_start: 0,
-            underlines_iter: self.underlines.iter().peekable(),
-            monochrome_sprites_start: 0,
-            monochrome_sprites_iter: self.monochrome_sprites.iter().peekable(),
-            subpixel_sprites_start: 0,
-            subpixel_sprites_iter: self.subpixel_sprites.iter().peekable(),
-            polychrome_sprites_start: 0,
-            polychrome_sprites_iter: self.polychrome_sprites.iter().peekable(),
-            surfaces_start: 0,
-            surfaces_iter: self.surfaces.iter().peekable(),
-        }
+        batches::iter(self)
     }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Default)]
-#[cfg_attr(
-    all(
-        any(target_os = "linux", target_os = "freebsd"),
-        not(any(feature = "x11", feature = "wayland"))
-    ),
-    allow(dead_code)
-)]
 pub(crate) enum PrimitiveKind {
     Shadow,
     #[default]
@@ -216,12 +232,6 @@ pub(crate) enum PrimitiveKind {
     SubpixelSprite,
     PolychromeSprite,
     Surface,
-}
-
-pub(crate) enum PaintOperation {
-    Primitive(Primitive),
-    StartLayer(Bounds<ScaledPixels>),
-    EndLayer,
 }
 
 #[derive(Clone)]
@@ -262,276 +272,6 @@ impl Primitive {
             Primitive::SubpixelSprite(sprite) => &sprite.content_mask,
             Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
             Primitive::Surface(surface) => &surface.content_mask,
-        }
-    }
-}
-
-#[cfg_attr(
-    all(
-        any(target_os = "linux", target_os = "freebsd"),
-        not(any(feature = "x11", feature = "wayland"))
-    ),
-    allow(dead_code)
-)]
-struct BatchIterator<'a> {
-    shadows_start: usize,
-    shadows_iter: Peekable<slice::Iter<'a, Shadow>>,
-    quads_start: usize,
-    quads_iter: Peekable<slice::Iter<'a, Quad>>,
-    paths_start: usize,
-    paths_iter: Peekable<slice::Iter<'a, Path<ScaledPixels>>>,
-    underlines_start: usize,
-    underlines_iter: Peekable<slice::Iter<'a, Underline>>,
-    monochrome_sprites_start: usize,
-    monochrome_sprites_iter: Peekable<slice::Iter<'a, MonochromeSprite>>,
-    subpixel_sprites_start: usize,
-    subpixel_sprites_iter: Peekable<slice::Iter<'a, SubpixelSprite>>,
-    polychrome_sprites_start: usize,
-    polychrome_sprites_iter: Peekable<slice::Iter<'a, PolychromeSprite>>,
-    surfaces_start: usize,
-    surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
-}
-
-impl<'a> Iterator for BatchIterator<'a> {
-    type Item = PrimitiveBatch;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        let mut orders_and_kinds = [
-            (
-                self.shadows_iter.peek().map(|s| s.order),
-                PrimitiveKind::Shadow,
-            ),
-            (self.quads_iter.peek().map(|q| q.order), PrimitiveKind::Quad),
-            (self.paths_iter.peek().map(|q| q.order), PrimitiveKind::Path),
-            (
-                self.underlines_iter.peek().map(|u| u.order),
-                PrimitiveKind::Underline,
-            ),
-            (
-                self.monochrome_sprites_iter.peek().map(|s| s.order),
-                PrimitiveKind::MonochromeSprite,
-            ),
-            (
-                self.subpixel_sprites_iter.peek().map(|s| s.order),
-                PrimitiveKind::SubpixelSprite,
-            ),
-            (
-                self.polychrome_sprites_iter.peek().map(|s| s.order),
-                PrimitiveKind::PolychromeSprite,
-            ),
-            (
-                self.surfaces_iter.peek().map(|s| s.order),
-                PrimitiveKind::Surface,
-            ),
-        ];
-        orders_and_kinds.sort_by_key(|(order, kind)| (order.unwrap_or(u32::MAX), *kind));
-
-        let first = orders_and_kinds[0];
-        let second = orders_and_kinds[1];
-        let (batch_kind, max_order_and_kind) = if first.0.is_some() {
-            (first.1, (second.0.unwrap_or(u32::MAX), second.1))
-        } else {
-            return None;
-        };
-
-        match batch_kind {
-            PrimitiveKind::Shadow => {
-                let shadows_start = self.shadows_start;
-                let mut shadows_end = shadows_start + 1;
-                self.shadows_iter.next();
-                while self
-                    .shadows_iter
-                    .next_if(|shadow| (shadow.order, batch_kind) < max_order_and_kind)
-                    .is_some()
-                {
-                    shadows_end += 1;
-                }
-                self.shadows_start = shadows_end;
-                Some(PrimitiveBatch::Shadows(shadows_start..shadows_end))
-            }
-            PrimitiveKind::Quad => {
-                let quads_start = self.quads_start;
-                let mut quads_end = quads_start + 1;
-                self.quads_iter.next();
-                while self
-                    .quads_iter
-                    .next_if(|quad| (quad.order, batch_kind) < max_order_and_kind)
-                    .is_some()
-                {
-                    quads_end += 1;
-                }
-                self.quads_start = quads_end;
-                Some(PrimitiveBatch::Quads(quads_start..quads_end))
-            }
-            PrimitiveKind::Path => {
-                let paths_start = self.paths_start;
-                let mut paths_end = paths_start + 1;
-                self.paths_iter.next();
-                while self
-                    .paths_iter
-                    .next_if(|path| (path.order, batch_kind) < max_order_and_kind)
-                    .is_some()
-                {
-                    paths_end += 1;
-                }
-                self.paths_start = paths_end;
-                Some(PrimitiveBatch::Paths(paths_start..paths_end))
-            }
-            PrimitiveKind::Underline => {
-                let underlines_start = self.underlines_start;
-                let mut underlines_end = underlines_start + 1;
-                self.underlines_iter.next();
-                while self
-                    .underlines_iter
-                    .next_if(|underline| (underline.order, batch_kind) < max_order_and_kind)
-                    .is_some()
-                {
-                    underlines_end += 1;
-                }
-                self.underlines_start = underlines_end;
-                Some(PrimitiveBatch::Underlines(underlines_start..underlines_end))
-            }
-            PrimitiveKind::MonochromeSprite => {
-                let texture_id = self.monochrome_sprites_iter.peek().unwrap().tile.texture_id;
-                let sprites_start = self.monochrome_sprites_start;
-                let mut sprites_end = sprites_start + 1;
-                self.monochrome_sprites_iter.next();
-                while self
-                    .monochrome_sprites_iter
-                    .next_if(|sprite| {
-                        (sprite.order, batch_kind) < max_order_and_kind
-                            && sprite.tile.texture_id == texture_id
-                    })
-                    .is_some()
-                {
-                    sprites_end += 1;
-                }
-                self.monochrome_sprites_start = sprites_end;
-                Some(PrimitiveBatch::MonochromeSprites {
-                    texture_id,
-                    range: sprites_start..sprites_end,
-                })
-            }
-            PrimitiveKind::SubpixelSprite => {
-                let texture_id = self.subpixel_sprites_iter.peek().unwrap().tile.texture_id;
-                let sprites_start = self.subpixel_sprites_start;
-                let mut sprites_end = sprites_start + 1;
-                self.subpixel_sprites_iter.next();
-                while self
-                    .subpixel_sprites_iter
-                    .next_if(|sprite| {
-                        (sprite.order, batch_kind) < max_order_and_kind
-                            && sprite.tile.texture_id == texture_id
-                    })
-                    .is_some()
-                {
-                    sprites_end += 1;
-                }
-                self.subpixel_sprites_start = sprites_end;
-                Some(PrimitiveBatch::SubpixelSprites {
-                    texture_id,
-                    range: sprites_start..sprites_end,
-                })
-            }
-            PrimitiveKind::PolychromeSprite => {
-                let texture_id = self.polychrome_sprites_iter.peek().unwrap().tile.texture_id;
-                let sprites_start = self.polychrome_sprites_start;
-                let mut sprites_end = sprites_start + 1;
-                self.polychrome_sprites_iter.next();
-                while self
-                    .polychrome_sprites_iter
-                    .next_if(|sprite| {
-                        (sprite.order, batch_kind) < max_order_and_kind
-                            && sprite.tile.texture_id == texture_id
-                    })
-                    .is_some()
-                {
-                    sprites_end += 1;
-                }
-                self.polychrome_sprites_start = sprites_end;
-                Some(PrimitiveBatch::PolychromeSprites {
-                    texture_id,
-                    range: sprites_start..sprites_end,
-                })
-            }
-            PrimitiveKind::Surface => {
-                let surfaces_start = self.surfaces_start;
-                let mut surfaces_end = surfaces_start + 1;
-                self.surfaces_iter.next();
-                while self
-                    .surfaces_iter
-                    .next_if(|surface| (surface.order, batch_kind) < max_order_and_kind)
-                    .is_some()
-                {
-                    surfaces_end += 1;
-                }
-                self.surfaces_start = surfaces_end;
-                Some(PrimitiveBatch::Surfaces(surfaces_start..surfaces_end))
-            }
-        }
-    }
-}
-
-#[derive(Debug)]
-#[cfg_attr(
-    all(
-        any(target_os = "linux", target_os = "freebsd"),
-        not(any(feature = "x11", feature = "wayland"))
-    ),
-    allow(dead_code)
-)]
-#[allow(missing_docs)]
-pub enum PrimitiveBatch {
-    Shadows(Range<usize>),
-    Quads(Range<usize>),
-    Paths(Range<usize>),
-    Underlines(Range<usize>),
-    MonochromeSprites {
-        texture_id: AtlasTextureId,
-        range: Range<usize>,
-    },
-    #[cfg_attr(target_os = "macos", allow(dead_code))]
-    SubpixelSprites {
-        texture_id: AtlasTextureId,
-        range: Range<usize>,
-    },
-    PolychromeSprites {
-        texture_id: AtlasTextureId,
-        range: Range<usize>,
-    },
-    Surfaces(Range<usize>),
-}
-
-impl PrimitiveBatch {
-    #[expect(missing_docs)]
-    pub fn label(&self) -> String {
-        match self {
-            Self::Shadows(range) => format!("shadows ({})", range.len()),
-            Self::Quads(range) => format!("quads ({})", range.len()),
-            Self::Paths(range) => format!("paths ({})", range.len()),
-            Self::Underlines(range) => format!("underlines ({})", range.len()),
-            Self::MonochromeSprites { texture_id, range } => {
-                format!(
-                    "monochrome sprites ({}) on atlas {}",
-                    range.len(),
-                    texture_id.index
-                )
-            }
-            Self::SubpixelSprites { texture_id, range } => {
-                format!(
-                    "subpixel sprites ({}) on atlas {}",
-                    range.len(),
-                    texture_id.index
-                )
-            }
-            Self::PolychromeSprites { texture_id, range } => {
-                format!(
-                    "polychrome sprites ({}) on atlas {}",
-                    range.len(),
-                    texture_id.index
-                )
-            }
-            Self::Surfaces(range) => format!("surfaces ({})", range.len()),
         }
     }
 }

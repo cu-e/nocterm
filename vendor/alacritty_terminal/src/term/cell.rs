@@ -302,22 +302,22 @@ pub trait LineLength {
 
 impl LineLength for grid::Row<Cell> {
     fn line_length(&self) -> Column {
-        let mut length = Column(0);
-
-        if self[Column(self.len() - 1)].flags.contains(Flags::WRAPLINE) {
+        let has_text = |cell: &Cell| {
+            cell.c != ' '
+                || cell.extra.as_ref().is_some_and(|extra| !extra.zerowidth.is_empty())
+        };
+        let last = &self[Column(self.len() - 1)];
+        if last.flags.contains(Flags::WRAPLINE) || has_text(last) {
             return Column(self.len());
         }
 
-        for (index, cell) in self[..].iter().rev().enumerate() {
-            if cell.c != ' '
-                || cell.extra.as_ref().map(|extra| extra.zerowidth.is_empty()) == Some(false)
-            {
-                length = Column(self.len() - index);
-                break;
-            }
-        }
-
-        length
+        // Only the occupied prefix may contain text added since reset.
+        Column(
+            self[..Column(self.occupied_end())]
+                .iter()
+                .rposition(has_text)
+                .map_or(0, |index| index + 1),
+        )
     }
 }
 
@@ -363,6 +363,16 @@ mod tests {
         row[Column(5)].c = 'a';
 
         assert_eq!(row.line_length(), Column(6));
+    }
+
+    #[test]
+    fn line_length_keeps_combining_marks_and_ignores_background_after_growth() {
+        let mut row = Row::<Cell>::new(10);
+        row[Column(3)].push_zerowidth('\u{301}');
+        row[Column(4)].bg = Color::Named(NamedColor::Red);
+        row.grow(500);
+
+        assert_eq!(row.line_length(), Column(4));
     }
 
     #[test]

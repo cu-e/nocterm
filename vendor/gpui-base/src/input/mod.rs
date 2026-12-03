@@ -1,3 +1,4 @@
+// Nocterm modifications, licensed under the upstream Apache-2.0 license.
 //! Text input: the shared editing engine and the three states built on it.
 //!
 //! Nothing here should be `pub` unless it is reachable from outside the crate.
@@ -28,6 +29,8 @@ mod display_map;
 mod editor;
 #[path = "base/element.rs"]
 mod element;
+#[path = "base/highlight_shape.rs"]
+mod highlight_shape;
 #[path = "editor/highlighting.rs"]
 mod highlighting;
 #[path = "editor/indent.rs"]

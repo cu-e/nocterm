@@ -12,7 +12,9 @@ tests remain intact; Nocterm's additional coverage lives beside the modified
 engine methods and in `crates/vt/src/emulator.rs`. This is an internal Cargo patch,
 not a new published terminal library.
 
-`src/term/cell.rs`, `src/term/mod.rs`, `src/term/keyboard.rs` and `src/tty/unix.rs` differ from the
+`src/grid/mod.rs`, `src/grid/storage.rs`, `src/grid/resize.rs`, `src/grid/row.rs`,
+`src/term/cell.rs`, `src/term/mod.rs`,
+`src/term/keyboard.rs`, `src/term/selection_text.rs` and `src/tty/unix.rs` differ from the
 distribution's library sources. The Unix shell-user lookup uses equivalent `?`
 error propagation to satisfy current Clippy without changing environment-variable
 fallback behavior. Cargo uses the original normalized package dependencies.
@@ -22,6 +24,13 @@ be run from its complete source distribution; it is not claimed as part of
 Nocterm's verification.
 
 ## Behavior and memory
+
+Selection availability uses the same character traversal as clipboard
+extraction. It stops as soon as the copied text would be nonempty and
+allocates no text buffer. Regular copying appends directly into its result
+without assembling intermediate strings for each row.
+Consumers can request a prefix bounded by Unicode scalars using the same
+character traversal and final newline rules.
 
 Metadata is disabled by default. `Term::set_output_timestamp_ms` opts in and
 supplies the host's observation time. Nocterm calls it when feeding the parser.
@@ -39,8 +48,23 @@ removing hyperlink/underline data. A bounded, one-entry cache shares the same
 `Arc<CellExtra>` between ordinary characters of a logical line and attribute
 template; it does not retain an unbounded map of old lines. The scrollback limit
 still bounds retained cells and metadata. Marked output blanks count as occupied
-for resize, so explicit blank lines are preserved. Without opt-in, upstream
+for resize, so explicit blank lines are preserved. A row with zero occupied
+cells has no lineage to look up. The existing row occupancy bookkeeping lets
+the first write on such a row skip scanning the cells. Without opt-in, upstream
 cell emptiness and terminal behavior are unchanged.
+
+Column reflow transfers cells directly between adjacent rows when widening.
+When narrowing, the row drops empty trailing cells before allocating space for
+the cells that wrap. A short suffix at the end of a logical line can reserve
+room for its new row up front. As narrowing visits rows from oldest to newest,
+the temporary buffer discards rows as soon as they exceed the scrollback limit.
+Wide character spacers and the occupied range follow the same reflow rules.
+
+Scrollback starts with a batch of at most 16 initialized rows and increases
+the batch as history fills, up to the existing 1,000-row growth ceiling. The
+history-growth path also caps each batch at the remaining configured capacity.
+Rows retain their existing ring order and remain immediately usable after a
+rotation. Resize keeps using spare rows from the same ring.
 
 Untrusted output cannot grow one cell's combining-character vector indefinitely:
 the engine retains at most 64 zero-width scalars per cell and ignores further
@@ -82,6 +106,23 @@ changing kitty support clear negotiated state. Input encoding remains in
 `nocterm-vt`; this fork does not infer application names or inject key sequences
 into rendered output. The GPUI adapter uses only available logical/shifted key
 metadata and never invents physical layout, keypad or modifier handedness.
+
+## Searchable grid changes
+
+The grid records mutable cell access and operations that change their coordinates,
+including buffer switches, scrollback eviction and reflow. The emulator consumes
+this flag after parsing so cursor movement and protocol replies preserve active
+search work. Review direct grid storage writes when updating the fork.
+Top-origin upward scrolling also counts the rotation of retained history,
+independently of viewport offset and history size.
+`Row::occupied_end` exposes the existing dirty bound. For terminal cells the
+untouched suffix has blank text and no line metadata, regardless of background.
+Readers that preserve soft-wrap spacing still use the physical row width.
+Clipboard extraction uses the dirty bound when finding the last text cell
+on an unwrapped row, so increasing terminal width only adds work for cells
+that were actually modified.
+The term separately versions actual palette overrides so the host can invalidate
+paint after color changes without comparing every slot.
 
 ## Verification and updates
 

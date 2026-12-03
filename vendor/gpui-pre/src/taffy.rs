@@ -1,3 +1,4 @@
+// Modified by Nocterm contributors; see NOCTERM_PATCH.md. Licensed under Apache-2.0.
 use crate::{
     AbsoluteLength, App, Bounds, DefiniteLength, Edges, GridTemplate, Length, Pixels, Point, Size,
     Style, Window, size,
@@ -25,16 +26,21 @@ type MeasureFn =
     dyn FnMut(Size<Option<Pixels>>, Size<AvailableSpace>, &mut Window, &mut App) -> Size<Pixels>;
 type NodeMeasureFn = StackSafe<Box<MeasureFn>>;
 
-struct NodeContext {
-    measure: NodeMeasureFn,
-}
 pub struct TaffyLayoutEngine {
-    taffy: TaffyTree<NodeContext>,
-    absolute_layout_bounds: FxHashMap<LayoutId, Bounds<Pixels>>,
-    /// Unrounded absolute border-box top-left per-node coordinate in device pixels.
-    absolute_outer_origins: FxHashMap<LayoutId, Point<f32>>,
+    taffy: TaffyTree<usize>,
+    // Taffy retains its context slots after clear. Store only indices there so
+    // this frame's measure closures and captures can be released together.
+    measurements: Vec<NodeMeasureFn>,
+    resolved_layouts: FxHashMap<LayoutId, ResolvedLayout>,
     computed_layouts: FxHashSet<LayoutId>,
     layout_bounds_scratch_space: Vec<LayoutId>,
+}
+
+#[derive(Clone, Copy)]
+struct ResolvedLayout {
+    bounds: Bounds<Pixels>,
+    /// Unrounded absolute border-box top-left in device pixels.
+    outer_origin: Point<f32>,
 }
 
 const EXPECT_MESSAGE: &str = "we should avoid taffy layout errors by construction if possible";
@@ -45,8 +51,8 @@ impl TaffyLayoutEngine {
         taffy.disable_rounding();
         TaffyLayoutEngine {
             taffy,
-            absolute_layout_bounds: FxHashMap::default(),
-            absolute_outer_origins: FxHashMap::default(),
+            measurements: Vec::new(),
+            resolved_layouts: FxHashMap::default(),
             computed_layouts: FxHashSet::default(),
             layout_bounds_scratch_space: Vec::new(),
         }
@@ -54,8 +60,8 @@ impl TaffyLayoutEngine {
 
     pub fn clear(&mut self) {
         self.taffy.clear();
-        self.absolute_layout_bounds.clear();
-        self.absolute_outer_origins.clear();
+        self.measurements.clear();
+        self.resolved_layouts.clear();
         self.computed_layouts.clear();
     }
 
@@ -100,8 +106,11 @@ impl TaffyLayoutEngine {
         #[cfg(feature = "stacker")]
         let measure = StackSafe::new(measure);
 
+        let measure_index = self.measurements.len();
+        self.measurements.push(measure);
+
         self.taffy
-            .new_leaf_with_context(taffy_style, NodeContext { measure })
+            .new_leaf_with_context(taffy_style, measure_index)
             .expect(EXPECT_MESSAGE)
             .into()
     }
@@ -206,15 +215,8 @@ impl TaffyLayoutEngine {
             let stack = &mut self.layout_bounds_scratch_space;
             stack.push(id);
             while let Some(id) = stack.pop() {
-                self.absolute_layout_bounds.remove(&id);
-                self.absolute_outer_origins.remove(&id);
-                stack.extend(
-                    self.taffy
-                        .children(id.into())
-                        .expect(EXPECT_MESSAGE)
-                        .into_iter()
-                        .map(LayoutId::from),
-                );
+                self.resolved_layouts.remove(&id);
+                stack.extend(self.taffy.child_ids(id.into()).map(LayoutId::from));
             }
         }
 
@@ -232,12 +234,13 @@ impl TaffyLayoutEngine {
             transform(available_space.height),
         );
 
+        let measurements = &mut self.measurements;
         self.taffy
             .compute_layout_with_measure(
                 id.into(),
                 available_space.into(),
                 |known_dimensions, available_space, _id, node_context, _style| {
-                    let Some(node_context) = node_context else {
+                    let Some(measure_index) = node_context else {
                         return taffy::geometry::Size::default();
                     };
 
@@ -260,7 +263,7 @@ impl TaffyLayoutEngine {
                     );
 
                     let measured_size: Size<Pixels> =
-                        (node_context.measure)(known_dimensions, available_space, window, cx);
+                        measurements[*measure_index](known_dimensions, available_space, window, cx);
                     snap_measured_size_to_device_pixels(measured_size, scale_factor).into()
                 },
             )
@@ -343,7 +346,11 @@ impl TaffyLayoutEngine {
     // 1dp residual into descendants.
 
     pub fn layout_bounds(&mut self, id: LayoutId, scale_factor: f32) -> Bounds<Pixels> {
-        if let Some(layout) = self.absolute_layout_bounds.get(&id).cloned() {
+        self.resolve_layout(id, scale_factor).bounds
+    }
+
+    fn resolve_layout(&mut self, id: LayoutId, scale_factor: f32) -> ResolvedLayout {
+        if let Some(layout) = self.resolved_layouts.get(&id).copied() {
             return layout;
         }
 
@@ -354,28 +361,24 @@ impl TaffyLayoutEngine {
 
         let absolute_outer_origin = match parent {
             Some(parent_id) => {
-                let parent_id = LayoutId::from(parent_id);
-                self.layout_bounds(parent_id, scale_factor);
-                let parent_origin = *self
-                    .absolute_outer_origins
-                    .get(&parent_id)
-                    .expect("parent absolute outer origin should be cached");
-                parent_origin + Point::from(layout_location)
+                self.resolve_layout(LayoutId::from(parent_id), scale_factor)
+                    .outer_origin
+                    + Point::from(layout_location)
             }
             None => Point::from(layout_location),
         };
-        self.absolute_outer_origins
-            .insert(id, absolute_outer_origin);
-
         let absolute_far = absolute_outer_origin + Point::from(Size::from(layout_size));
         let snapped_bounds = Bounds::from_corners(
             absolute_outer_origin.map(round_half_toward_zero),
             absolute_far.map(round_half_toward_zero),
         );
 
-        let bounds = (snapped_bounds / scale_factor).map(Pixels);
-        self.absolute_layout_bounds.insert(id, bounds);
-        bounds
+        let layout = ResolvedLayout {
+            bounds: (snapped_bounds / scale_factor).map(Pixels),
+            outer_origin: absolute_outer_origin,
+        };
+        self.resolved_layouts.insert(id, layout);
+        layout
     }
 }
 

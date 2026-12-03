@@ -1,0 +1,28 @@
+diff --git a/NOCTERM.md b/NOCTERM.md
+index f5ba00a29fa0b8687d12c692d253fd8542abc060..685e52ddae9511f8c9e22f92f54946fb4f5a4a6a 100644
+GIT binary patch
+delta 268
+zcmW;GF;2rk6og@k(l<yq2Y~d1o&!Ym<Yjkkud>-)z4shDRjxyc#0hA)1sw-LaX<R!
+z`+oj-`TW`34*NRqb~S{lCB}D_cmS7HjRqeHF3CKV0Wqmxaja8`TfA0<Q_rbLMqtkC
+zxSNXCDU6J;sqfQ*Q4Gf{<pk&AkP=ZUaw^1`E>UhSk5CSxG1CmS$5Fy*(DkR=QzG>q
+z7e`YX^+H(f{b^QduqNS-Gfz2VGOp$}UM&U5&^lvI(Z_A~HgXli*hIydueeaZem8#)
+E|3Cg@=Kufz
+
+delta 12
+UcmZ2seb92lG0DwqrG7I304Mnc<NyEw
+
+diff --git a/src/grid/row.rs b/src/grid/row.rs
+index 7d7d0a97d9609d7e08360a46e46defbc36674d3a..c6f06fea9eb99deea0a9935a163e5e6974ed53a7 100644
+GIT binary patch
+delta 244
+zcmXYoF-pWh6o!#igxzFx*?@&2FOBS~Y``{PXXyoOLVWXr4`yd#W)f6bJb{S3i-<XZ
+zcd!*~tUQB_tom0UeBb|-Kb$_7@p+bIaCU>H_1qD(bxjRiy4GrN6@)7SBx5`*oaTy2
+zgJ+8bY&mdg_^u4>EVu?5@)YECYd3O;ZOx<$vRV#f7&t`vP-)-ACu`eWLD~_{*%!2^
+z!>v4y_T)a<kVuVo;0RXEke$x*A^dMCPjS+}sr`XmtVd}<*Xh)gspbyx7=DSZrRMK9
+Y%U8L4k3VIZY)YiY@-jK-)#QEn1BvEQjsO4v
+
+delta 56
+zcmV-80LTB0KIuEKVGWaw6A_a@3Iwwm4l)6g{}2U}7Z4J&pARtulgtwflMxf+1uH!u
+OF*}pd6f3hb6x#|6JrUUe
+
+# End of generated Nocterm binary patch.

@@ -1,0 +1,26 @@
+diff --git a/NOCTERM.md b/NOCTERM.md
+index 773fe1623b67164da49a24ff557a61ae1d5fb4ee..6003df412b1a5711cc214524000f89cef9018f8d 100644
+GIT binary patch
+delta 178
+zcmXZTv26lD5CzbLhz3Z1LI`qX<US~X)$ZqZ<hz+;X3&8Xci{qDfhG6m7zz31@9*&a
+z_S09N(Pf(Gdyf-FnIr?w=4FBNa%E)TY>oow%#xx5lDEYFLmFORFw@t;YTEWVb|MyX
+z#@WWvmOyrbH;LztyVmZe^1+6>9j(5jXoD$t(JhfOi4JQCT($P11KaOu^|g5bhoM4C
+
+delta 12
+TcmZ2v`OSPo2Fqp<);@6nBO?Ts
+
+diff --git a/src/shimmer.rs b/src/shimmer.rs
+index 39d92cee0f17d1b41cb7f38895bc01deda4518bf..db1fe2741f87870cbdd31dc75b1fae3a2cd280e3 100644
+GIT binary patch
+delta 265
+zcmcb=jPddcMlXGR1;6~{lGLJHh1~p<%(Tqp#FEVXykZ@NoXq6ZyyDaph0?r~)FOqF
+zj8uivg5r{*)Wlo`$AZM<j8t7CJp-6BJ+2Mw84Y|LBjSTSJbis#gW`i+U4k6LgX05S
+zgW`i-o&Eh>tQ69WjTCGZ%nbCbxsvnqic2OpSc+^u#5lzyj7tFt=oO_Fq$ZZc7gy#b
+zr>1CVqDq!$mSn`|CRW6!6%=dWw{df-nWPM7aDHy8hM9q$=H#ZJo0BCR_$OxvNpXPe
+JtL3WY0su+4QfdGI
+
+delta 54
+zcmcb-g7N+`#*JR<87DJY3U9V$nqtDQSCm?inphHFT$z`gnxe5;-CR<J#V<cEb+Tvh
+KO_o}&S}p)9v=ayb
+
+# End of generated Nocterm binary patch.

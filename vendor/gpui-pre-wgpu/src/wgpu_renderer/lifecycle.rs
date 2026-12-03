@@ -216,11 +216,17 @@ impl WgpuRenderer {
             width: DevicePixels(frame.texture.width() as i32),
             height: DevicePixels(frame.texture.height() as i32),
         };
-        let frame_view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
         let premultiplied_alpha =
             self.surface_config.alpha_mode == wgpu::CompositeAlphaMode::PreMultiplied;
+        let render_direct = |core: &mut WgpuRendererCore| {
+            core.render_frame(
+                scene,
+                &frame.texture.create_view(&Default::default()),
+                size,
+                premultiplied_alpha,
+                wgpu::Color::TRANSPARENT,
+            )
+        };
         #[cfg(target_os = "linux")]
         let result = if self
             .surface_config
@@ -236,22 +242,19 @@ impl WgpuRenderer {
             )
         } else {
             core.retained.invalidate();
-            core.render_frame(
-                scene,
-                &frame_view,
-                size,
-                premultiplied_alpha,
-                wgpu::Color::TRANSPARENT,
-            )
+            render_direct(core)
         };
         #[cfg(not(target_os = "linux"))]
-        let result = core.render_frame(
-            scene,
-            &frame_view,
-            size,
-            premultiplied_alpha,
-            wgpu::Color::TRANSPARENT,
-        );
+        let result = render_direct(core);
+        #[cfg(target_os = "linux")]
+        if self.device_errors.device_lost() {
+            // wgpu rejects present and discard on a lost device before it
+            // releases the acquired image. Release it before recovery drops
+            // the swapchain, then consume the frame to skip discard on drop.
+            frame.texture.destroy();
+            frame.present();
+            return false;
+        }
         if let Err(error) = result {
             #[cfg(target_os = "linux")]
             core.retained.invalidate();
@@ -269,7 +272,9 @@ impl WgpuRenderer {
             return false;
         }
         frame.present();
-        true
+        // Wayland waits for a frame callback after a successful draw. Device
+        // loss during submission or presentation can leave it without a commit.
+        !cfg!(target_os = "linux") || !self.device_lost()
     }
     /// Mark the surface as unconfigured so rendering is skipped until a new
     /// surface is provided via [`replace_surface`](Self::replace_surface).
@@ -313,7 +318,7 @@ impl WgpuRenderer {
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
 
-        let surface = create_surface(instance, window_handle.as_raw())?;
+        let surface = native_surface(instance, window_handle.as_raw())?;
 
         let width = (config.size.width.0 as u32).max(1);
         let height = (config.size.height.0 as u32).max(1);
@@ -384,9 +389,9 @@ impl WgpuRenderer {
         std::mem::take(&mut self.needs_redraw)
     }
 
-    /// Recovers from a lost GPU device by recreating the renderer with a new context.
-    ///
-    /// Call this after detecting `device_lost()` returns true.
+    /// Advances recovery from a lost GPU device. On Linux a deferred retry returns
+    /// `Ok(())` while `device_lost()` remains true. Keep requesting a frame so the
+    /// renderer can try again once the driver has had time to recover.
     ///
     /// This method coordinates recovery across multiple windows:
     /// - The first window to call this will recreate the shared context
@@ -396,7 +401,7 @@ impl WgpuRenderer {
     where
         W: HasWindowHandle + HasDisplayHandle + std::fmt::Debug + Send + Sync + Clone + 'static,
     {
-        let gpu_context = self.context.as_ref().expect("recover requires gpu_context");
+        let gpu_context = Rc::clone(self.context.as_ref().expect("recover requires gpu_context"));
 
         // Check if another window already recovered the context
         let needs_new_context = gpu_context
@@ -408,29 +413,33 @@ impl WgpuRenderer {
             .window_handle()
             .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
 
-        let surface = if needs_new_context {
-            log::warn!("GPU device lost, recreating context...");
-
-            // Drop old resources to release Arc<Device>/Arc<Queue> and GPU resources
+        let (fresh_context, surface) = if needs_new_context {
+            // Drop this window's surface and other resources even when another
+            // window has already scheduled the next attempt.
             self.state = RendererState::Released;
-            *gpu_context.borrow_mut() = None;
+            #[cfg(target_os = "linux")]
+            let Some((context, surface)) = recover_native_window(
+                &self.device_errors,
+                window,
+                window_handle.as_raw(),
+                self.compositor_gpu,
+            )?
+            else {
+                return Ok(());
+            };
 
-            // Wait briefly for the GPU driver to stabilize, then try to
-            // recreate the context without software renderers. If this fails
-            // the caller should request another frame and retry — the real GPU
-            // may need more time to come back (e.g. after suspend/resume).
-            std::thread::sleep(std::time::Duration::from_millis(350));
-
-            let instance = WgpuContext::instance(Some(Box::new(window.clone())));
-            let surface = create_surface(&instance, window_handle.as_raw())?;
-            let new_context =
-                WgpuContext::new_rejecting_software(instance, &surface, self.compositor_gpu)?;
-            *gpu_context.borrow_mut() = Some(new_context);
-            surface
+            #[cfg(not(target_os = "linux"))]
+            let (context, surface) = {
+                log::warn!("GPU device lost, recreating context...");
+                *gpu_context.borrow_mut() = None;
+                std::thread::sleep(std::time::Duration::from_millis(350));
+                open_native_window(window, window_handle.as_raw(), self.compositor_gpu, true)?
+            };
+            (Some(context), surface)
         } else {
             let ctx_ref = gpu_context.borrow();
             let instance = &ctx_ref.as_ref().unwrap().instance;
-            create_surface(instance, window_handle.as_raw())?
+            (None, native_surface(instance, window_handle.as_raw())?)
         };
 
         let config = WgpuSurfaceConfig {
@@ -441,22 +450,29 @@ impl WgpuRenderer {
             transparent: self.surface_config.alpha_mode != wgpu::CompositeAlphaMode::Opaque,
             preferred_present_mode: Some(self.surface_config.present_mode),
         };
-        let gpu_context = Rc::clone(gpu_context);
         let ctx_ref = gpu_context.borrow();
-        let context = ctx_ref.as_ref().expect("context should exist");
+        let context = fresh_context
+            .as_ref()
+            .or(ctx_ref.as_ref())
+            .expect("context should exist");
 
         self.state = RendererState::Released;
-        self.atlas.handle_device_lost(context);
 
         let is_bgr = self.is_bgr;
-        *self = Self::new_internal(
-            Some(gpu_context.clone()),
+        let recovered = Self::new_internal(
+            Some(Rc::clone(&gpu_context)),
             context,
             surface,
             config,
             self.compositor_gpu,
             self.atlas.clone(),
         )?;
+        self.atlas.handle_device_lost(context);
+        drop(ctx_ref);
+        if let Some(context) = fresh_context {
+            *gpu_context.borrow_mut() = Some(context);
+        }
+        *self = recovered;
         self.set_subpixel_layout(is_bgr);
 
         log::info!("GPU recovery complete");

@@ -115,7 +115,10 @@ fn the_last_group_in_a_dock_offers_no_drag(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     log.borrow_mut().draggable.clear();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
 
     assert_eq!(
         log.borrow().draggable,
@@ -143,7 +146,10 @@ fn a_group_beside_another_offers_a_drag(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     log.borrow_mut().draggable.clear();
-    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.update(|window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
 
     assert_eq!(
         log.borrow().draggable,

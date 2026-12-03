@@ -1,3 +1,4 @@
+// Nocterm modifications, licensed under the upstream Apache-2.0 license.
 use crate::input::{InputExtras as _, InputModeKind};
 use gpui::Corners;
 use gpui::Half;
@@ -22,6 +23,7 @@ use crate::{
 
 use super::{
     InputBaseState, RangeDecorationStyle, TextDecoration,
+    highlight_shape::{SelectionHighlight, frame_outline_points, outline_path},
     layout::{LastLayout, WhitespaceIndicators},
     mode::LayoutMode,
 };
@@ -716,15 +718,8 @@ impl<M: InputModeKind> TextElement<M> {
         bounds: &Bounds<Pixels>,
     ) -> Option<Path<Pixels>> {
         let corners = Self::layout_range_corners(&range, last_layout)?;
-        let points = frame_outline_points(&corners);
         let origin = bounds.origin + point(last_layout.line_number_width, px(0.));
-        let mut builder = gpui::PathBuilder::fill();
-        builder.move_to(origin + *points.first()?);
-        for point in points.iter().skip(1) {
-            builder.line_to(origin + *point);
-        }
-        builder.close();
-        builder.build().ok()
+        outline_path(&corners, origin)
     }
 
     /// Project a buffer range through the visible (non-folded) shaped lines.
@@ -921,14 +916,19 @@ impl<M: InputModeKind> TextElement<M> {
         bounds: &mut Bounds<Pixels>,
         window: &mut Window,
         cx: &mut App,
-    ) -> Vec<Path<Pixels>> {
+    ) -> Vec<SelectionHighlight> {
         let state = self.state.read(cx);
         if !state.focus_handle.is_focused(window) {
             return vec![];
         }
 
         let active_id = state.active_selection().id;
-        let mut paths = Vec::new();
+        let mut highlights = Vec::new();
+        let origin = bounds.origin + point(last_layout.line_number_width, px(0.));
+        let highlight = |range| {
+            let corners = Self::layout_range_corners(&range, last_layout)?;
+            SelectionHighlight::new(&corners, origin, window.scale_factor())
+        };
 
         for selection in state.selections.iter() {
             let is_active = selection.id == active_id;
@@ -976,25 +976,17 @@ impl<M: InputModeKind> TextElement<M> {
                     .take_while(|s| s.range().start < range.end)
                 {
                     if start < span.range().start {
-                        paths.extend(Self::layout_match_range(
-                            start..span.range().start,
-                            last_layout,
-                            bounds,
-                        ));
+                        highlights.extend(highlight(start..span.range().start));
                     }
                     start = span.range().end.max(start);
                 }
             }
             if start < range.end {
-                paths.extend(Self::layout_match_range(
-                    start..range.end,
-                    last_layout,
-                    bounds,
-                ));
+                highlights.extend(highlight(start..range.end));
             }
         }
 
-        paths
+        highlights
     }
 
     /// Calculate the visible range of lines in the viewport.
@@ -2194,7 +2186,7 @@ pub(super) struct PrepaintState {
     cursor_scroll_offset: Point<Pixels>,
     /// row index (zero based), no wrap, same line as the cursor.
     current_row: Option<usize>,
-    selection_paths: Vec<Path<Pixels>>,
+    selection_highlights: Vec<SelectionHighlight>,
     hover_highlight_path: Option<Path<Pixels>>,
     search_match_paths: Vec<(Path<Pixels>, bool)>,
     document_color_paths: Vec<(Path<Pixels>, Hsla)>,
@@ -2270,40 +2262,6 @@ fn print_points_as_svg_path(
             println!("L{},{}", p.x.as_f32() as i32, p.y.as_f32() as i32);
         }
     }
-}
-
-fn frame_outline_points(corners: &[Corners<Point<Pixels>>]) -> Vec<Point<Pixels>> {
-    let rects = corners
-        .iter()
-        .map(|corners| (corners.top_left, corners.bottom_right))
-        .collect::<Vec<_>>();
-    let mut points = Vec::with_capacity(rects.len() * 4);
-    let first = rects[0];
-    let last = rects[rects.len() - 1];
-    points.push(first.0);
-    points.push(point(first.1.x, first.0.y));
-    for pair in rects.windows(2) {
-        let current = pair[0];
-        let next = pair[1];
-        points.push(current.1);
-        points.push(point(next.1.x, current.1.y));
-        points.push(point(next.1.x, next.1.y));
-    }
-    if points.last() != Some(&last.1) {
-        points.push(last.1);
-    }
-    points.push(point(last.0.x, last.1.y));
-    for pair in rects.windows(2).rev() {
-        let current = pair[1];
-        let next = pair[0];
-        points.push(point(current.0.x, current.0.y));
-        points.push(point(next.0.x, current.0.y));
-        points.push(point(next.0.x, next.0.y));
-    }
-    if points.last() != points.first() {
-        points.push(points[0]);
-    }
-    points
 }
 
 fn pad_frame_corners(
@@ -2768,7 +2726,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             .map(|info| info.bounds);
 
         let search_match_paths = self.layout_search_matches(&last_layout, &mut bounds, cx);
-        let selection_paths = self.layout_selections(&last_layout, &mut bounds, window, cx);
+        let selection_highlights = self.layout_selections(&last_layout, &mut bounds, window, cx);
         let hover_highlight_path = self.layout_hover_highlight(&last_layout, &mut bounds, cx);
         let document_color_paths =
             self.layout_document_colors(&document_colors, &last_layout, &bounds, cx);
@@ -2862,7 +2820,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             cursor_infos,
             cursor_scroll_offset,
             current_row,
-            selection_paths,
+            selection_highlights,
             search_match_paths,
             hover_highlight_path,
             hover_definition_hitbox,
@@ -3020,8 +2978,8 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 }
             }
 
-            for path in prepaint.selection_paths.drain(..) {
-                window.paint_path(path, editor_style.selection);
+            for highlight in prepaint.selection_highlights.drain(..) {
+                highlight.paint(editor_style.selection, window);
             }
 
             // Paint hover highlight

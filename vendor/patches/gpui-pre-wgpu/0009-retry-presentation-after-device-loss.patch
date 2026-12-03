@@ -1,0 +1,28 @@
+diff --git a/NOCTERM_PATCH.md b/NOCTERM_PATCH.md
+index b1aac5c0430c117a84375a841503748fbc00716b..215775a90a6d72ecd3901b5f3af63003573686b3 100644
+GIT binary patch
+delta 268
+zcmYk0K}rKb5Jf?<nzaY01IU1Q3c-~Ku4}sgqzgJ-ZB_S-S>+H}hg?DMf|5bO-RD2}
+z|6L!?PhaQV=|xKaq-eZ48LC>NnI(4vtqFx9773uN?j%k+Ic!0s*iFiwyiW&l7cHbV
+zRD+{5ZlYzR=lMU*>Wx~$@8ZLj?Sv9xFfwGY!?&8lM;AjJ<iLB-gjo$6@s(>xEafH>
+sO>0FQ=`CTizIhq1l+m2t`Ixyx@{kaF#$X7#z>ecEy#C#OUv_u*Kluw{#Q*>R
+
+delta 12
+TcmbPiJl}A`WR}hCtUMwBAcF)w
+
+diff --git a/src/wgpu_renderer/lifecycle.rs b/src/wgpu_renderer/lifecycle.rs
+index e67f0927b15e285323287b9cac56d46d067854e1..aa2bd1227c398e9037d8834acf1efc93ce22ac44 100644
+GIT binary patch
+delta 497
+zcmZ9JJxc>Y5Qa$=u(4246y*&het_PU3W6Zm3pSQI*_%sN?{?3fy_`WMm6eTfrGG-m
+zAF%Z&X(b!KGu6({&hzfP^YqZTe{4MOcIwwwyS|&7tq=F+N4S~6pNL~ry`qHU3szoG
+zI2JY@WD+D=6uAV}fRI`7NO+(Xqsysv4DF{;jx#1<f$uX&U6tB#0-aNjBb<cdNJ8H?
+z!LhOfc0(l27BWo>5UHq8ebQz-qz1|wDRZ9GQb*xrA(y)N``bW^{?R5+BhT0MPIIYV
+z-dL^Q*W2}RvpGKKyfsE~j8htBVd#pq7o^sKz62CyS(nr$DD@n!rBsSV(lSHhsETkj
+zvE@fFj)Pl*q;%T!AZ0h#BH9{Q_iZrwkSj9Cm^y=rDV6qpTY3<b&2#O4M`)?E*Q#Gu
+a78Y@Pi<WSfMxVPl3wznz8t-qMuYCaVCZI9^
+
+delta 28
+kcmZpjz&N{`af7+)<W;OZn;)uuVPq*ODox$IR5L*i0HLZ23IG5A
+
+# End of generated Nocterm binary patch.
