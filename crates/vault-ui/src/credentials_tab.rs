@@ -2,9 +2,10 @@
 //! server. A password can be added under a name of its own (in a dialog) and then sign in to
 //! several servers, which are listed under it; any credential can be renamed or deleted, and a
 //! password detached from a server.
+use gpui_kit::base::TestSupportExt as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, ClipboardItem, Context, Entity, SharedString, Subscription,
-    Window,
+    AnyElement, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, SharedString,
+    Subscription, Window,
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
@@ -12,7 +13,7 @@ use gpui_kit::{
         input::{Input, InputEvent, InputState},
         v_flex,
     },
-    div,
+    div, list,
     prelude::*,
     rems,
 };
@@ -21,9 +22,12 @@ use nocterm_ui::{IconName, form};
 use nocterm_vault::{CredentialBinding, CredentialInfo, VaultAccess, VaultFuture};
 use std::sync::Arc;
 
+mod catalog;
+use catalog::{Catalog, RenameFocus};
+
 pub(crate) struct CredentialsTab {
     service: Arc<dyn VaultAccess>,
-    records: Vec<CredentialInfo>,
+    catalog: Catalog,
     /// Bumped when the vault locks or the page closes, so that a late answer is dropped.
     generation: u64,
     busy: bool,
@@ -49,14 +53,17 @@ impl CredentialsTab {
     ) -> Self {
         let query =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search by name or server"));
-        let subscriptions = vec![cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
+        let subscriptions = vec![cx.subscribe(&query, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
-                cx.notify();
+                let rename = this.rename_focus(cx);
+                if this.catalog.search(&input.read(cx).value(), rename) {
+                    cx.notify();
+                }
             }
         })];
         Self {
             service,
-            records: Vec::new(),
+            catalog: Catalog::default(),
             generation: 0,
             busy: false,
             message: None,
@@ -77,7 +84,10 @@ impl CredentialsTab {
                     return;
                 }
                 match result {
-                    Ok(records) => this.records = records,
+                    Ok(records) => {
+                        let rename = this.rename_focus(cx);
+                        this.catalog.replace(records, rename);
+                    }
                     Err(error) => this.message = Some((error.to_string().into(), true)),
                 }
                 cx.notify();
@@ -89,7 +99,7 @@ impl CredentialsTab {
     /// Forgets what the vault showed and every draft: it locked or the page closed.
     pub(crate) fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
-        self.records.clear();
+        self.catalog.clear();
         self.busy = false;
         self.message = None;
         self.renaming = None;
@@ -98,26 +108,14 @@ impl CredentialsTab {
         cx.notify();
     }
 
-    /// The records whose name or server has the searched text.
-    fn matching(&self, cx: &gpui_kit::App) -> Vec<CredentialInfo> {
-        let query = self.query.read(cx).value().trim().to_lowercase();
-        self.records
-            .iter()
-            .filter(|record| {
-                query.is_empty()
-                    || record.label.to_lowercase().contains(&query)
-                    || record
-                        .binding
-                        .targets()
-                        .iter()
-                        .any(|target| target.to_string().to_lowercase().contains(&query))
-            })
-            .cloned()
-            .collect()
+    fn rename_focus(&self, cx: &gpui_kit::App) -> Option<RenameFocus> {
+        self.renaming
+            .as_ref()
+            .map(|rename| (rename.id, rename.input.read(cx).focus_handle(cx)))
     }
 
     fn start_rename(&mut self, id: CredentialId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(record) = self.records.iter().find(|record| record.id == id) else {
+        let Some(record) = self.catalog.record(id) else {
             return;
         };
         let label = record.label.clone();
@@ -127,6 +125,8 @@ impl CredentialsTab {
             InputEvent::PressEnter { .. } | InputEvent::Blur => this.finish_rename(cx),
             _ => {}
         });
+        self.catalog
+            .rename_focus(id, Some(input.read(cx).focus_handle(cx)));
         self.renaming = Some(Renaming {
             id,
             input,
@@ -139,8 +139,9 @@ impl CredentialsTab {
         let Some(Renaming { id, input, .. }) = self.renaming.take() else {
             return;
         };
+        self.catalog.rename_focus(id, None);
         let label = input.read(cx).value().trim().to_owned();
-        let Some(record) = self.records.iter().find(|record| record.id == id) else {
+        let Some(record) = self.catalog.record(id) else {
             return;
         };
         if label.is_empty() || label == record.label {
@@ -153,7 +154,7 @@ impl CredentialsTab {
 
     /// Stops the password `id` signing in to its server at `index`.
     fn detach(&mut self, id: CredentialId, index: usize, cx: &mut Context<Self>) {
-        let Some(record) = self.records.iter().find(|record| record.id == id) else {
+        let Some(record) = self.catalog.record(id) else {
             return;
         };
         let mut targets = record.binding.targets().to_vec();
@@ -228,6 +229,9 @@ impl CredentialsTab {
             .w_full()
             .py_3()
             .gap_2()
+            .when(index > 0, |row| {
+                row.border_t_1().border_color(theme.border.opacity(0.5))
+            })
             .items_start()
             .child(
                 v_flex()
@@ -335,25 +339,44 @@ impl Render for CredentialsTab {
                 cx,
             );
         }
-        let records = self.matching(cx);
-        let mut rows: Vec<AnyElement> = records
-            .iter()
-            .enumerate()
-            .map(|(index, record)| self.row(index, record, cx))
-            .collect();
-        if rows.is_empty() {
-            let empty = if self.records.is_empty() {
-                "Nothing saved yet. Add a password, or choose Remember when you sign in to a \
-                 server."
+        let rows = if self.catalog.has_matches() {
+            v_flex()
+                .flex_1()
+                .min_h_0()
+                .child(form::section("Saved credentials", [], cx))
+                .child(
+                    div()
+                        .id("vault-credential-results")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
+                            list(
+                                self.catalog.scroll(),
+                                cx.processor(|this, index, _, cx| {
+                                    this.catalog.row(index).map_or_else(
+                                        || gpui_kit::Empty.into_any_element(),
+                                        |record| this.row(index, record, cx),
+                                    )
+                                }),
+                            )
+                            .size_full(),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            let empty = if self.catalog.is_empty() {
+                "Nothing saved yet. Add a password, or choose Remember when you sign in to a server."
             } else {
                 "No saved credential has this name or server."
             };
-            rows.push(form::note(empty, cx));
-        }
+            form::section("Saved credentials", [form::note(empty, cx)], cx)
+        };
         v_flex()
-            .w_full()
+            .size_full()
+            .min_h_0()
             .child(self.toolbar(cx))
-            .child(form::section("Saved credentials", rows, cx))
+            .child(rows)
             .child(
                 h_flex().pt_2().child(
                     Button::new("vault-refresh")

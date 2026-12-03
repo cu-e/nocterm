@@ -77,6 +77,10 @@ After three non-matches, fingerprint unlock is locked until a successful master
 password unlock re-registers the key. Closing the dialog, cancelling a scan, or
 restarting Nocterm does not reset failed attempts. A successful fingerprint match
 resets a partial count. Reader faults and timeouts preserve earlier failed attempts.
+Current Linux clients receive changes directed to their own D-Bus release call.
+If that client connection closes during a scan, the broker stops the scan
+and releases the reader. The existing registration can be used on restart.
+Clients fall back to periodic queries with brokers that expose the previous progress API.
 Older brokers without attempt reporting still support scans; update the installed
 broker to get persistent lockout and remaining-attempt display.
 

@@ -6,13 +6,11 @@ use super::denied;
 use crate::store::Owner;
 use zbus::fdo;
 
-/// Finds readers for a desktop user and watches the client that asked.
+/// Finds readers for a desktop user.
 pub(super) trait FingerprintBackend: Send + Sync {
     type Device: FingerprintDevice;
     /// A trusted reader with fingers enrolled for `owner`, not yet claimed.
     fn device(&self, owner: &Owner) -> impl Future<Output = fdo::Result<Self::Device>> + Send;
-    /// Whether the client that asked for the scan is still connected.
-    fn client_present(&self, owner: &Owner) -> impl Future<Output = bool> + Send;
 }
 
 /// One reader. Claim separates owners; each scan subscribes afresh.

@@ -118,3 +118,139 @@ fn a_credential_is_renamed_and_a_shared_password_detached_from_one_server(cx: &m
     );
     assert!(block_on(service.get(id, CredentialBinding::password([a]))).is_err());
 }
+
+fn seed_credentials(service: &ScriptedVaultAccess, count: usize) -> nocterm_session::CredentialId {
+    let mut last = None;
+    for index in 0..count {
+        let host = format!("lab-{index:04}.example");
+        last = Some(
+            block_on(service.put(
+                None,
+                format!("Synthetic credential {index:04}"),
+                CredentialBinding::password([Target::new("ops", host, 2222)]),
+                Secret::new("synthetic test password"),
+            ))
+            .unwrap(),
+        );
+    }
+    last.unwrap()
+}
+
+#[gpui_kit::test]
+fn finding_a_server_after_scrolling_renames_its_credential(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, point, px};
+
+    let (handle, service) = unlocked_on_credentials(cx);
+    let last = seed_credentials(&service, 96);
+    click(handle, "vault-refresh", cx);
+    drain(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let search_bounds = window.find("vault-search").bounds();
+        assert!(window.try_find(("vault-rename", 0usize)).is_some());
+        assert!(window.try_find(("vault-rename", 95usize)).is_none());
+        for _ in 0..12 {
+            window.scroll(
+                "vault-credential-results",
+                ScrollDelta::Pixels(point(px(0.), px(-100.))),
+                cx,
+            );
+        }
+        assert!(window.try_find(("vault-rename", 0usize)).is_none());
+        assert_eq!(window.find("vault-search").bounds(), search_bounds);
+    })
+    .unwrap();
+
+    type_field(handle, "vault-search", "OPS@LAB-0095.EXAMPLE:2222", cx);
+    drain(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("vault-rename", 1usize)).is_none());
+        window.click(("vault-rename", 0usize), cx);
+        window.render_frame(cx);
+        window.press("ctrl-a", cx);
+        window.input("Selected by server", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    drain(cx);
+    let renamed = listed(&service)
+        .into_iter()
+        .find(|record| record.id == last)
+        .unwrap();
+    assert_eq!(renamed.label, "Selected by server");
+}
+
+#[gpui_kit::test]
+fn scrolling_a_rename_editor_out_of_view_preserves_its_keyboard_focus(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, point, px, size};
+
+    let (handle, service) = unlocked_on_credentials(cx);
+    cx.simulate_window_resize(handle, size(px(700.), px(390.)));
+    let first = seed_credentials(&service, 1);
+    seed_credentials(&service, 64);
+    click(handle, "vault-refresh", cx);
+    drain(cx);
+
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("vault-rename", 0usize), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("vault-rename", 12usize)).is_none());
+        window.press("ctrl-a", cx);
+        window.input("Still editing", cx);
+        for _ in 0..12 {
+            window.scroll(
+                "vault-credential-results",
+                ScrollDelta::Pixels(point(px(0.), px(-110.))),
+                cx,
+            );
+        }
+        assert!((12usize..65).any(|index| window.try_find(("vault-rename", index)).is_some()));
+        window.input(" after scrolling", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    drain(cx);
+    let renamed = listed(&service)
+        .into_iter()
+        .find(|record| record.id == first)
+        .unwrap();
+    assert_eq!(renamed.label, "Still editing after scrolling");
+}
+
+#[gpui_kit::test]
+#[ignore = "manual large credentials performance measurement"]
+fn measure_search_in_large_credentials_tab(cx: &mut TestAppContext) {
+    use std::{io::Write as _, time::Instant};
+
+    let (handle, service) = unlocked_on_credentials(cx);
+    seed_credentials(&service, 512);
+    click(handle, "vault-refresh", cx);
+    drain(cx);
+    click(handle, "vault-search", cx);
+    let start = Instant::now();
+    for letter in "synthetic".chars() {
+        cx.simulate_input(handle, letter.encode_utf8(&mut [0; 4]));
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+    }
+    let elapsed = start.elapsed();
+    cx.update_window(handle, |_, window, _| {
+        assert!(window.try_find(("vault-rename", 1usize)).is_some());
+    })
+    .unwrap();
+    type_field(handle, "vault-search", "ops@lab-0511.example:2222", cx);
+    drain(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("vault-rename", 0usize)).is_some());
+        assert!(window.try_find(("vault-rename", 1usize)).is_none());
+    })
+    .unwrap();
+    writeln!(
+        std::io::stdout().lock(),
+        "512 credentials, 9 rendered query edits: {elapsed:.2?}"
+    )
+    .unwrap();
+}
