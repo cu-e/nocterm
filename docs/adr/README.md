@@ -34,7 +34,7 @@ acceptance; a later record supersedes an earlier one.
 | [0032](0032-narrow-terminal-ports.md) | Separate terminal ports bind approvals and secret answers to original Item/session/prompt epochs |
 | [0033](0033-native-agent-sandbox-capabilities.md) | Inject native workspace preparation and fail-closed sandbox launch capabilities |
 | [0034](0034-chat-config-composer-owners.md) | Per-chat configuration and composer transitions have private feature owners |
-| [0035](0035-injected-image-codecs.md) | Inject bounded native image codecs and bind preview delivery to request generations |
+| [0035](0035-injected-image-codecs.md) | Inject bounded native image codecs and bind preview delivery to request generations. Display representation amended by [0176](0176-agent-previews-use-bounded-pixels.md) |
 | [0036](0036-connection-profile-native-boundary.md) | Connection documents and native values use explicit domain ports |
 | [0037](0037-chat-document-semantic-revisions.md) | Durable chat revisions, pending candidates and capture have separate ownership |
 | [0038](0038-private-terminal-state-owners.md) | Private terminal state owners commit input and presentation after captured session admission |
@@ -161,3 +161,16 @@ acceptance; a later record supersedes an earlier one.
 | [0163](0163-windows-agents-start-hidden-with-the-systems-search-path.md) | Windows agents start without a console window, the agent environment matches Windows names without case, and bare commands such as `npx` are also looked for in the usual Node.js locations |
 | [0164](0164-chat-history-capacity.md) | Installation history capacity is separate from a single document; larger byte and row ceilings supersede numeric limits in 0022, 0031 and 0142 |
 | [0165](0165-windows-ancestry-publication-guards.md) | Windows pins native ancestry, preserves full file identity and guards publication against reparse conversion (supersedes the guarantees in 0162) |
+| [0166](0166-settings-pages-can-own-a-bounded-scroll-viewport.md) | Settings pages can request a bounded viewport and own their scrolling |
+| [0167](0167-local-listings-project-observed-entry-types.md) | Local listings project the native entry types needed for file rows or directory completion |
+| [0168](0168-plugin-views-carry-validation-to-the-renderer.md) | The plugin host hands the renderer an immutable validated view |
+| [0169](0169-single-image-previews-reuse-the-inspection-decode.md) | Single image previews reuse the inspection decode under the existing work permit. Display representation amended by [0176](0176-agent-previews-use-bounded-pixels.md). Selection scope amended by [0177](0177-attachment-batches-reuse-one-inspection-decode.md) |
+| [0170](0170-code-plugins-can-borrow-storage-for-keyed-reads.md) | Code plugins can borrow storage for keyed reads during one call |
+| [0171](0171-container-watches-recover-once-without-waiting.md) | Container watches can immediately recover after a stream break and wait between repeated short streams |
+| [0172](0172-runtime-calls-borrow-host-snapshot-data.md) | Runtime calls can borrow the host’s snapshot data |
+| [0173](0173-fingerprint-progress-is-addressed-to-the-release-caller.md) | Linux fingerprint progress goes only to the original D-Bus release caller |
+| [0174](0174-terminal-paste-waits-without-blocking-the-window.md) | Terminal paste preserves the session's input order while the window remains responsive |
+| [0175](0175-remote-walks-skip-link-target-metadata.md) | Remote walks skip link target metadata and preserve browsing resolution |
+| [0176](0176-agent-previews-use-bounded-pixels.md) | Agent previews transport bounded pixels across the native display path, amending [0035](0035-injected-image-codecs.md) and [0169](0169-single-image-previews-reuse-the-inspection-decode.md) |
+| [0177](0177-attachment-batches-reuse-one-inspection-decode.md) | Attachment batches may reuse the final inspection decode, amending the selection scope of [0169](0169-single-image-previews-reuse-the-inspection-decode.md) |
+| [0178](0178-acp-budgets-inbound-and-outbound-lines-separately.md) | ACP reserves outbound line space for the Base64 expansion of an admitted image collection |

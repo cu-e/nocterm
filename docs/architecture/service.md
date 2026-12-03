@@ -44,9 +44,14 @@ and keeps its agent transfers in a private `OwnedTransfers` book bound to the or
 
 `nocterm-containers-service` owns `ContainerHosts`, the one watch of each host
 connection's containers and images, shared by every window. Each watch is keyed by its
-`HostExec`. It follows one engine event stream, lists only what `EventReader` reports
-changed (once per burst), and stops its programs when the last holder lets it go
-([ADR 0131](../adr/0131-one-container-watch-per-host-connection.md)).
+`HostExec`. It follows one engine event stream in the background and publishes completed
+listings to the host entity. The first relevant event or refresh request starts a fixed
+settle window. The watch lists only what changed and stops its programs when the last
+holder lets it go.
+A broken event stream can reopen immediately and refresh both lists. Repeated short
+streams use the ordinary retry interval until a subscription stays open for that interval
+([ADR 0131](../adr/0131-one-container-watch-per-host-connection.md),
+[ADR 0171](../adr/0171-container-watches-recover-once-without-waiting.md)).
 
 `nocterm-project-service` owns the durable workspace catalog and the
 open-window registry used to focus an already opened workspace. It uses
@@ -236,6 +241,17 @@ feed the later one stands ([ADR 0149](../adr/0149-agent-access-connects-with-sav
 Feed acquisition runs off the foreground before planning, capped at 256 pages, 16,384 changes,
 16 MiB of encoded payload plus metadata and a two-minute deadline. Non-progress, repeated or
 oversized cursors fail without advancing the agreed cursor or applying a partial plan.
+Planning borrows the local document and agreed snapshot in one foreground turn.
+The in-memory Hub mirror applies a pass of new profiles in groups of up to 64.
+The round prepares one group at a time on the background executor using the
+domain profile size check, then checks expected absence at publication. A group
+publishes its accepted entries together and records their agreement before the
+next foreground turn. Rejected entries remain ahead of the cursor.
+Agreed snapshots share their profile map until it changes. An unchanged cursor
+skips persistence admission when the document is clean, while dirty state can retry.
+Detaching clears the mirror in one checked publication, preserving remembered
+folders and applying the usual recent-destination effects. The next attachment
+starts its watch and feed only after successful clearing and agreement reset.
 See [ADR 0101](../adr/0101-profiles-synchronize-through-a-replica-beside-the-local-document.md).
 
 ## Raw connection facts
@@ -256,8 +272,10 @@ and alternating raw flag/probe lanes. There is no native cancellation guarantee,
 production pool, hidden runtime/global lookup or waiting filesystem request queue.
 
 Raw CountryCode flag requests are independent of live sessions and detection policy:
-persisted startup keys, manual saved choices and editor drafts keep their previous
-behavior. DNS/GeoIP and OS require an original connected matching session. A terminal
+startup batches distinct persisted keys and reads manual choices once. Subsequent
+manual choices are admitted when the committed profile projection advances.
+Editor drafts can request a country directly. DNS/GeoIP and OS require an original
+connected matching session. A terminal
 flag negative result is cached; image decoding/presentation stays in the feature.
 Known capture reuses Persisted/ShutdownCoordinator; closing blocks admissions and
 late completions from mutating captured data. See [ADR0048](../adr/0048-guarded-connection-facts.md).
@@ -328,7 +346,7 @@ physical write. Typed section edits register/read their section, apply the callb
 to a clone and insert its sanitized value only on success. Memory edits publish
 synchronously; durable receipts retain the existing queue/backend timing and return
 semantic settings revisions, including unchanged revisions for successful no-ops.
-The original infallible edits and their consumers retain their behavior. Dev-only
+The original infallible edits and their consumers retain their behavior. Typed section observers retain one immutable section snapshot and skip unrelated published revisions; global revision observers remain available for receipts and multi-section consumers. Dev-only
 store test-support supplies the shared first-write gate and snapshot recording used
 by service and UI persistence fixtures.
 
@@ -358,8 +376,16 @@ queue with gesture tokens, rate limits and the apply-time re-check, fault counti
 installed/enabled plugins and renders, and the `PluginRecords` and `PluginData` ports with
 their documents. Production receives prepared native packages/runtime instances; accepted
 management results await actual persistence receipts. Destructive data changes hold affected
-host mutations through physical completion. See
+host mutations through physical completion. A successful render hands off the checked view
+to the renderer ([ADR 0168](../adr/0168-plugin-views-carry-validation-to-the-renderer.md)). See
 [ADR0141](../adr/0141-versioned-plugin-publication.md).
+Built-in runtimes borrow the installed plugin's storage during the synchronous call. The host
+assembles the other snapshot fields and resolves guest-visible settings directly from the stored
+fields ([ADR 0172](../adr/0172-runtime-calls-borrow-host-snapshot-data.md)).
+Host-originated events invalidate the views of the guest that handled them. The window driver
+coalesces these refresh requests, and the installed-plugin catalog follows management changes.
+Completed HTTP answers retain their existing in-flight slot until delivery. The host drains
+them in completion order and yields to platform input between slices of slow guest calls.
 Neither does I/O; the application implements the two storage ports over the shared persistence
 service. For a developer session (`nocterm plugin dev`) the host also offers `SessionRecords` and
 `SessionData`, in-memory implementations of the same two ports: composing them leaves the host no
@@ -382,7 +408,7 @@ crates are in the [guardrails](guardrails.md#isolation-of-the-plugin-crates).
 reaches a hub only through the `HubTrust`, `HubSignIn`, `AccountDevices` and `AccountKeyLock`
 ports of `nocterm-hubs-model`, passed in `Deps` by the composition, and reads and edits the `[hubs]`
 section through `SettingsHandle`. `install` registers the section and returns an `Installed`
-with the one `Hubs` entity every window shares ([ADR 0099](../adr/0099-windows-have-no-environments.md)).
+with the one `Hubs` entity every window shares ([ADR 0099](../adr/0099-windows-have-no-environments.md)). The registry subscribes to the hubs section only; metadata edits keep existing entries in place, and membership changes reconcile by canonical address while retaining current status and attempts.
 
 - `Hubs` lists the known servers in the order of the settings with a `HubStatus` for each:
   `SignedOut`, `Connecting`, `Online`, `Offline` with the time of the next attempt, `Revoked`,
@@ -432,7 +458,10 @@ agents and agent servers as last listed (a failed listing keeps the last lists a
 problem), the follow of the hub's chat list (re-subscribed with growing delays, ending when the
 hub is untracked) and the launches of its agents as ordinary `AgentLaunch`es, which the agent
 installation offers in that hub's windows only. It emits `Changed` when a hub's lists change and
-`ChatsChanged` on every chat hint, so a history of that hub reads its chats again. Agent access
+`ChatsChanged` on server hints, so history requests a fresh catalog for that hub. It emits
+`ChatCatalogPublished` when that hub's local cache is updated, so history can read the published
+rows directly. A pending server hint retains its captured login and takes precedence over cache
+publications while that login is current. Agent access
 of a saved server is a transition of the same entity: `session_open` says whether a session to
 it is open, `grant_access` writes the agent key's line through that session (`AgentHosts` of
 `nocterm-ssh-keys`) and only then records the
@@ -447,4 +476,7 @@ scope. Consumer subscriptions contribute metrics and cadence; the union and fast
 select one generation-bound watch. One latest raw reading is shared, while feature models
 retain their own histories and samplers. The last subscriber cancels native work and the
 installation registry retains weak references. Descriptive host names cannot merge authority.
+A collector that produced spaced readings gets a retry after one second when it ends.
+Short-lived collectors use the ten-second interval after that attempt.
+A collector can earn another early retry by reporting data over ten seconds.
 See [ADR0138](../adr/0138-shared-captured-monitor-collection.md).
