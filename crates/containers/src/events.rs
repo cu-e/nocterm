@@ -9,7 +9,7 @@
 //! change. A line it cannot read changes both: being unsure costs a listing,
 //! never a stale one.
 
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap, ops::Deref};
 
 use serde::Deserialize;
 
@@ -162,7 +162,7 @@ impl EventReader {
             Some((name, detail)) => (name.trim(), Some(detail.trim())),
             None => (action.trim(), None),
         };
-        match event.kind.as_str() {
+        match &*event.kind {
             "container" => self.container(&event, name, detail),
             "image" => image(name),
             // Only containers and images are asked for.
@@ -170,7 +170,7 @@ impl EventReader {
         }
     }
 
-    fn container(&mut self, event: &Event, name: &str, detail: Option<&str>) -> Changes {
+    fn container(&mut self, event: &Event<'_>, name: &str, detail: Option<&str>) -> Changes {
         let id = event.id();
         if name == HEALTH {
             let status = event.health.as_deref().or(detail);
@@ -215,36 +215,46 @@ fn image(name: &str) -> Changes {
     }
 }
 
+/// Serde borrows plain strings here even inside optional event fields.
+#[derive(Default, Deserialize)]
+#[serde(transparent)]
+struct EventText<'a>(#[serde(borrow)] Cow<'a, str>);
+impl Deref for EventText<'_> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
 /// One event, as either engine prints it: Docker names what happened
 /// `Action` (with a deprecated `status`) and the object in `Actor`, Podman
 /// names it `Status` with the object's `ID` and a separate `HealthStatus`.
 #[derive(Deserialize)]
-struct Event {
-    #[serde(rename = "Type", default)]
-    kind: String,
-    #[serde(rename = "Action")]
-    action: Option<String>,
-    #[serde(rename = "Status")]
-    podman_status: Option<String>,
-    #[serde(rename = "status")]
-    docker_status: Option<String>,
-    #[serde(rename = "Actor")]
-    actor: Option<Actor>,
-    #[serde(rename = "ID")]
-    podman_id: Option<String>,
-    #[serde(rename = "id")]
-    docker_id: Option<String>,
-    #[serde(rename = "HealthStatus")]
-    health: Option<String>,
+struct Event<'a> {
+    #[serde(rename = "Type", default, borrow)]
+    kind: EventText<'a>,
+    #[serde(rename = "Action", borrow)]
+    action: Option<EventText<'a>>,
+    #[serde(rename = "Status", borrow)]
+    podman_status: Option<EventText<'a>>,
+    #[serde(rename = "status", borrow)]
+    docker_status: Option<EventText<'a>>,
+    #[serde(rename = "Actor", borrow)]
+    actor: Option<Actor<'a>>,
+    #[serde(rename = "ID", borrow)]
+    podman_id: Option<EventText<'a>>,
+    #[serde(rename = "id", borrow)]
+    docker_id: Option<EventText<'a>>,
+    #[serde(rename = "HealthStatus", borrow)]
+    health: Option<EventText<'a>>,
 }
 
 #[derive(Deserialize)]
-struct Actor {
-    #[serde(rename = "ID")]
-    id: Option<String>,
+struct Actor<'a> {
+    #[serde(rename = "ID", borrow)]
+    id: Option<EventText<'a>>,
 }
 
-impl Event {
+impl Event<'_> {
     fn action(&self) -> Option<&str> {
         [&self.action, &self.podman_status, &self.docker_status]
             .into_iter()

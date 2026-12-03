@@ -32,10 +32,18 @@ pub(super) enum Kind {
     Delete,
     Properties,
 }
+
+pub(super) fn targets_for_paths<P: Clone>(
+    paths: Arc<[P]>,
+    target: impl Fn(P) -> FileTarget,
+) -> impl Fn() -> Vec<FileTarget> {
+    move || paths.iter().cloned().map(&target).collect()
+}
+
 pub(super) fn menu(
     menu: PopupMenu,
     target: FileTarget,
-    selected: Vec<FileTarget>,
+    selected: impl Fn() -> Vec<FileTarget> + 'static,
     refresh: Refresh,
     enabled: bool,
 ) -> PopupMenu {
@@ -75,7 +83,7 @@ pub(super) fn menu(
         PopupMenuItem::new("Delete…")
             .disabled(!enabled || !capabilities.remove)
             .on_click(move |_, window, cx| {
-                open(Kind::Delete, selected.clone(), refresh.clone(), window, cx)
+                open(Kind::Delete, selected(), refresh.clone(), window, cx)
             }),
     )
     .separator()

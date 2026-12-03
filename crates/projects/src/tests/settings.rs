@@ -53,6 +53,10 @@ fn open_container(rig: &Fixture, attach: bool, cx: &mut TestAppContext) {
             },
             cx,
         );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
         window.render_frame(cx);
         if attach {
             window.click(format!("project-container-Docker-{:064x}", 1), cx);

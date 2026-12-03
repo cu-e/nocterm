@@ -84,6 +84,10 @@ fn local_attach_preserves_the_selected_engine_and_full_container_id(cx: &mut Tes
         fill(window, "project-name", "Selected container", cx);
         wizard_field(window, "project-mode-existing", cx);
         window.click("project-mode-existing", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
         window.render_frame(cx);
         assert_rows_fit(window);
         let selected = format!("project-container-Docker-{:064x}", 2);
@@ -207,6 +211,10 @@ fn shaped_container_rows_keep_separate_lines_and_a_reachable_footer() {
         window.render_frame(cx);
         wizard_field(window, "project-mode-existing", cx);
         window.click("project-mode-existing", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click(format!("project-container-Docker-{:064x}", 2), cx);
         window.render_frame(cx);
@@ -246,6 +254,10 @@ fn container_search_matches_name_full_id_image_and_engine_without_changing_selec
     cx.update_window(rig.window, |_, window, cx| {
         window.render_frame(cx);
         window.click("project-mode-existing", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
         window.render_frame(cx);
         fill(window, "project-container-search", "Podman", cx);
         window.render_frame(cx);
@@ -281,6 +293,9 @@ fn container_search_matches_name_full_id_image_and_engine_without_changing_selec
         window.render_frame(cx);
         assert!(window.try_find("project-container-no-matches").is_some());
         fill(window, "project-container-search", "", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("project-container-no-matches").is_none());
+        fill(window, "project-container-search", "Podman", cx);
         window.render_frame(cx);
         assert_eq!(
             window
@@ -318,6 +333,10 @@ fn container_search_keeps_independent_engine_errors_visible(cx: &mut TestAppCont
     cx.update_window(rig.window, |_, window, cx| {
         window.render_frame(cx);
         window.click("project-mode-existing", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
         window.render_frame(cx);
         fill(window, "project-container-search", "missing", cx);
         window.render_frame(cx);
@@ -327,6 +346,306 @@ fn container_search_keeps_independent_engine_errors_visible(cx: &mut TestAppCont
                 .is_some()
         );
         assert!(window.try_find("project-container-no-matches").is_some());
+    })
+    .unwrap();
+}
+
+fn dense_inventory(count: usize) -> EngineInventory {
+    EngineInventory {
+        engine: Engine::Docker,
+        containers: Ok((0..count)
+            .map(|index| Container {
+                id: format!("c{index:05}"),
+                name: format!("audit-workspace-{index:05}"),
+                image: format!("sha256:{index:064x}"),
+                state: State::Running,
+                status: "Up 3 hours".into(),
+                project: None,
+                service: None,
+            })
+            .collect()),
+        images: Ok((0..count)
+            .map(|index| Image {
+                id: format!("sha256:{index:064x}"),
+                repository: Some(format!("registry.example/team/workspace-{index:05}")),
+                tag: Some("stable".into()),
+                size: "2GB".into(),
+                created: "today".into(),
+            })
+            .collect()),
+    }
+}
+
+fn scroll_inventory(window: &mut gpui_kit::Window, steps: usize, cx: &mut App) {
+    use gpui_kit::{ScrollDelta, point, px};
+
+    for _ in 0..steps {
+        window.scroll(
+            "project-container-list",
+            ScrollDelta::Pixels(point(px(0.), px(-84.))),
+            cx,
+        );
+    }
+}
+
+fn row_at_list_center(window: &gpui_kit::Window, index: usize) -> bool {
+    let midpoint = window.find("project-container-list").bounds().center().y;
+    window
+        .try_find(format!("project-container-Docker-{index:064x}"))
+        .is_some_and(|row| {
+            let bounds = row.bounds();
+            bounds.top() <= midpoint && midpoint < bounds.bottom()
+        })
+}
+
+#[gpui_kit::test]
+#[ignore = "manual workstation inventory benchmark"]
+fn measure_filtering_and_scrolling_a_large_container_inventory(cx: &mut TestAppContext) {
+    use std::{io::Write as _, time::Instant};
+
+    let count = std::env::var("NOCTERM_PROJECT_BENCH_ROWS")
+        .map(|value| value.parse::<usize>().unwrap())
+        .unwrap_or(2048);
+    let preparation = FakeProjectPreparation::default();
+    preparation.inventory(vec![dense_inventory(count)]).unwrap();
+    let (rig, _, _) = Fixture::local(preparation, cx);
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("project-new", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let start = Instant::now();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.click("project-mode-existing", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (entry, misses, scroll) = cx
+        .update_window(rig.window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("project-container-Docker-c00000").is_some());
+            let entry = start.elapsed();
+            let start = Instant::now();
+            for index in 0..6 {
+                fill(
+                    window,
+                    "project-container-search",
+                    &format!("absent-{index}"),
+                    cx,
+                );
+                window.render_frame(cx);
+                assert!(window.try_find("project-container-no-matches").is_some());
+            }
+            let misses = start.elapsed();
+            let query = format!("workspace-{:05}:stable", count - 1);
+            fill(window, "project-container-search", &query, cx);
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(format!("project-container-Docker-c{:05}", count - 1))
+                    .is_some()
+            );
+            fill(window, "project-container-search", "", cx);
+            window.render_frame(cx);
+            let start = Instant::now();
+            scroll_inventory(window, 12, cx);
+            (entry, misses, start.elapsed())
+        })
+        .unwrap();
+    writeln!(
+        std::io::stdout().lock(),
+        "{count} containers and images: open {entry:?}, 6 search misses {misses:?}, 12 scroll steps {scroll:?}"
+    )
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_offscreen_container_can_be_scrolled_to_and_used_after_filtering_it_out(
+    cx: &mut TestAppContext,
+) {
+    let preparation = FakeProjectPreparation::default();
+    let mut inventory = dense_inventory(120);
+    for (index, container) in inventory
+        .containers
+        .as_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        container.id = format!("{index:064x}");
+    }
+    preparation.inventory(vec![inventory]).unwrap();
+    preparation
+        .respond(Ok(PreparedProject {
+            target: definition(20).target().clone(),
+            owned: None,
+        }))
+        .unwrap();
+    let (rig, exec, _) = Fixture::local(preparation.clone(), cx);
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("project-new", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.click("project-mode-existing", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let selected = cx
+        .update_window(rig.window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(format!("project-container-Docker-{:064x}", 0))
+                    .is_some()
+            );
+            assert!(
+                window
+                    .try_find(format!("project-container-Docker-{:064x}", 15))
+                    .is_none()
+            );
+            scroll_inventory(window, 14, cx);
+            assert!(
+                window
+                    .try_find(format!("project-container-Docker-{:064x}", 0))
+                    .is_none()
+            );
+            let selected = (1..120)
+                .find(|index| row_at_list_center(window, *index))
+                .unwrap();
+            window.click(format!("project-container-Docker-{selected:064x}"), cx);
+            fill(
+                window,
+                "project-container-search",
+                "no-matching-inventory-entry",
+                cx,
+            );
+            window.render_frame(cx);
+            assert!(window.try_find("project-container-no-matches").is_some());
+            assert!(
+                window
+                    .find("project-container-selected")
+                    .label()
+                    .unwrap()
+                    .contains(&format!("audit-workspace-{selected:05}"))
+            );
+            window.click("project-next", cx);
+            window.render_frame(cx);
+            fill(window, "project-name", "Offscreen workspace", cx);
+            window.click("project-save", cx);
+            selected
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(matches!(&preparation.requests().unwrap()[0].mode,
+        SetupMode::Attach { engine: Engine::Docker, container, .. } if container == &format!("{selected:064x}")));
+    assert!(Arc::ptr_eq(&preparation.prepared().unwrap()[0], &exec));
+}
+
+#[gpui_kit::test]
+fn refreshing_the_host_replaces_search_aliases_and_updates_the_selected_name(
+    cx: &mut TestAppContext,
+) {
+    let preparation = FakeProjectPreparation::default();
+    let initial = inventory(Engine::Docker);
+    let mut refreshed = inventory(Engine::Docker);
+    refreshed.containers.as_mut().unwrap()[0].name = "renamed container".into();
+    let images = refreshed.images.as_mut().unwrap();
+    let mut new_alias = images[0].clone();
+    new_alias.tag = Some("refreshed-tag".into());
+    images[0].tag = Some("primary-tag".into());
+    images.push(new_alias);
+    preparation.inventory(vec![initial]).unwrap();
+    preparation.inventory(vec![refreshed]).unwrap();
+    let (rig, _, _) = Fixture::local(preparation, cx);
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("project-new", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let id = format!("project-container-Docker-{:064x}", 1);
+    cx.update_window(rig.window, |_, window, cx| {
+        window.click("project-mode-existing", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        fill(window, "project-container-search", "development:stable", cx);
+        window.render_frame(cx);
+        window.click(id.clone(), cx);
+        window.click("project-container-refresh", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(id.clone()).is_none());
+        assert!(window.try_find("project-container-no-matches").is_some());
+        assert!(
+            window
+                .find("project-container-selected")
+                .label()
+                .unwrap()
+                .contains("renamed container")
+        );
+        fill(
+            window,
+            "project-container-search",
+            "DEVELOPMENT:REFRESHED-TAG",
+            cx,
+        );
+        window.render_frame(cx);
+        assert_eq!(window.find(id).checked(), Some(true));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn an_inserted_container_during_refresh_keeps_the_current_rows_in_view(cx: &mut TestAppContext) {
+    let preparation = FakeProjectPreparation::default();
+    let count = 80;
+    preparation.inventory(vec![dense_inventory(count)]).unwrap();
+    let mut updated = dense_inventory(count);
+    let rows = updated.containers.as_mut().unwrap();
+    let mut before_first = rows[0].clone();
+    before_first.id = "inserted".into();
+    rows.insert(0, before_first);
+    preparation.inventory(vec![updated]).unwrap();
+    let (rig, _, _) = Fixture::local(preparation, cx);
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("project-new", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.click("project-mode-existing", cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let (row, top) = cx
+        .update_window(rig.window, |_, window, cx| {
+            window.render_frame(cx);
+            scroll_inventory(window, 9, cx);
+            let center = window.find("project-container-list").bounds().center().y;
+            let visible = (1..count).find_map(|index| {
+                let id = format!("project-container-Docker-c{index:05}");
+                let bounds = window.try_find(id.clone())?.bounds();
+                (bounds.top() <= center && center < bounds.bottom()).then_some((id, bounds.top()))
+            });
+            window.click("project-container-refresh", cx);
+            visible.unwrap()
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(row).bounds().top(), top);
     })
     .unwrap();
 }

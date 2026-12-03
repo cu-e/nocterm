@@ -62,7 +62,7 @@ use nocterm_workspace::{
 use operations::FileTarget;
 use remote::{Browser, listing};
 use selection::RowSelection;
-use std::{path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 pub use host_capabilities::TransferCounts;
 pub use registration::{
@@ -110,6 +110,7 @@ pub fn settings_page(installed: &Installed) -> nocterm_ui::SettingsPageSpec {
         cx.new(|cx| ExplorerPage::new(settings.clone(), window, cx))
     })
     .with_icon(IconName::FolderTree)
+    .with_viewport()
 }
 
 use gpui_kit::EventEmitter;
@@ -123,9 +124,9 @@ struct PaneHost {
 }
 enum PaneIntent {
     Upload {
-        sources: Vec<PathBuf>,
+        sources: Arc<[PathBuf]>,
         destination: Option<String>,
-        source: Option<ExplorerSource>,
+        source: Option<Box<ExplorerSource>>,
     },
     Download {
         files: RemotePaths,
@@ -133,10 +134,6 @@ enum PaneIntent {
     },
     Collision(CollisionPolicy),
     Changed,
-}
-struct PanelObservers {
-    _subscriptions: Vec<Subscription>,
-    _tick: Task<()>,
 }
 pub struct FilesPanel {
     focus: FocusHandle,
@@ -146,7 +143,7 @@ pub struct FilesPanel {
     divider: Entity<ResizableState>,
     collisions: CollisionPolicy,
     window: AnyWindowHandle,
-    _observers: PanelObservers,
+    _subscriptions: Vec<Subscription>,
     installed: Installed,
 }
 /// A directory listing as presented by Explorer; paths retain native identity.
@@ -230,35 +227,21 @@ impl FilesPanel {
             .filter(|source| source.is_local())
             .and_then(ExplorerSource::initial_directory)
         {
-            local.update(cx, |local, cx| local.load_local(directory.into(), cx));
+            local.update(cx, |local, cx| local.follow(directory.into(), cx));
         }
         let remote = cx.new(|cx| RemotePane::new(host, source, window, cx));
         let local_events = cx.subscribe(&local, |this, _, event, cx| this.intent(event, cx));
         let remote_events = cx.subscribe(&remote, |this, _, event, cx| this.intent(event, cx));
-        let workspace_events = cx.subscribe(&workspace, |this, workspace, event, cx| {
-            if matches!(
-                event,
-                WorkspaceEvent::ActiveSessionChanged
-                    | WorkspaceEvent::ContextChanged
-                    | WorkspaceEvent::SurfaceItemsChanged(_)
-            ) {
-                let workspace = workspace.clone();
-                let panel = cx.entity().downgrade();
-                cx.defer(move |cx| {
-                    let source = workspace.read(cx).explorer_source(cx);
-                    let _ = panel.update(cx, |this, cx| {
-                        if let Some(directory) = this
-                            .remote
-                            .update(cx, |remote, cx| remote.follow(source, cx))
-                        {
-                            this.local
-                                .update(cx, |local, cx| local.load_local(directory, cx));
-                        }
-                    });
-                });
-            } else if *event == WorkspaceEvent::LocalDirectoryChanged {
-                this.local.update(cx, |_, cx| cx.notify());
+        let workspace_events = cx.subscribe(&workspace, |this, workspace, event, cx| match event {
+            WorkspaceEvent::ActiveSessionChanged
+            | WorkspaceEvent::ContextChanged
+            | WorkspaceEvent::SurfaceItemsChanged(_)
+            | WorkspaceEvent::PanelSelectionChanged
+            | WorkspaceEvent::PanelVisibilityChanged => {
+                Self::follow_workspace(workspace.downgrade(), cx);
             }
+            WorkspaceEvent::LocalDirectoryChanged => this.local.update(cx, |_, cx| cx.notify()),
+            _ => {}
         });
         let transfer_events = cx.observe(installed.projection(), |this, _, cx| {
             this.transfers_changed(cx)
@@ -266,19 +249,6 @@ impl FilesPanel {
         let weak = cx.entity().downgrade();
         cx.defer(move |cx| {
             let _ = weak.update(cx, |this, cx| this.transfers_changed(cx));
-        });
-        let tick = cx.spawn_in(window, async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(150))
-                    .await;
-                if this
-                    .update_in(cx, |this, window, cx| this.poll(window, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
         });
         Self {
             focus: cx.focus_handle(),
@@ -288,17 +258,60 @@ impl FilesPanel {
             divider: cx.new(|_| ResizableState::default()),
             collisions: CollisionPolicy::Skip,
             window: window.window_handle(),
-            _observers: PanelObservers {
-                _subscriptions: vec![
-                    local_events,
-                    remote_events,
-                    workspace_events,
-                    transfer_events,
-                ],
-                _tick: tick,
-            },
+            _subscriptions: vec![
+                local_events,
+                remote_events,
+                workspace_events,
+                transfer_events,
+            ],
             installed,
         }
+    }
+    fn follow_workspace(workspace: gpui_kit::WeakEntity<Workspace>, cx: &mut Context<Self>) {
+        let panel = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let Some(workspace) = workspace.upgrade() else {
+                return;
+            };
+            let workspace = workspace.read(cx);
+            let visible = workspace
+                .is_registered(&plugin::EXPLORER.id)
+                .then(|| workspace.panel_is_open(&plugin::EXPLORER.id));
+            let source = workspace.explorer_source(cx);
+            let _ = panel.update(cx, |this, cx| {
+                if visible == Some(false) {
+                    this.set_visible(false, cx);
+                }
+                if let Some(directory) = this
+                    .remote
+                    .update(cx, |remote, cx| remote.follow(source, cx))
+                {
+                    this.local
+                        .update(cx, |local, cx| local.follow(directory, cx));
+                }
+                if visible == Some(true) {
+                    this.set_visible(true, cx);
+                }
+            });
+        });
+    }
+    fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        self.local
+            .update(cx, |local, cx| local.set_visible(visible, cx));
+        self.remote
+            .update(cx, |remote, cx| remote.set_visible(visible, cx));
+    }
+    #[cfg(test)]
+    fn new_presented(
+        installed: Installed,
+        workspace: Entity<Workspace>,
+        source: Option<ExplorerSource>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut panel = Self::new(installed, workspace, source, window, cx);
+        panel.set_visible(true, cx);
+        panel
     }
     fn intent(&mut self, event: &PaneIntent, cx: &mut Context<Self>) {
         match event {
@@ -323,7 +336,7 @@ impl FilesPanel {
                     })
                     .map(|(fs, host, destination)| {
                         self.installed.transfers().enqueue(UploadRequest {
-                            sources: sources.clone(),
+                            sources: sources.to_vec(),
                             host,
                             destination,
                             fs,
@@ -350,7 +363,7 @@ impl FilesPanel {
                         self.installed
                             .transfers()
                             .enqueue_download(DownloadRequest {
-                                sources: files.sources.clone(),
+                                sources: files.sources.to_vec(),
                                 host: files.host.clone(),
                                 local_destination,
                                 fs: files.fs.clone(),
@@ -393,8 +406,8 @@ impl FilesPanel {
             );
         });
     }
-    fn synchronize(&mut self, finished: &[nocterm_transfers::Progress], cx: &mut Context<Self>) {
-        let jobs = self.installed.projection().read(cx).entries().to_vec();
+    fn synchronize(&mut self, finished: &[&nocterm_transfers::Progress], cx: &mut Context<Self>) {
+        let jobs = self.installed.projection().read(cx).entries().clone();
         self.local.update(cx, |local, cx| {
             local.transfers(
                 jobs.iter()
@@ -410,21 +423,15 @@ impl FilesPanel {
         });
         let ready = self.local.read(cx).ready();
         self.remote.update(cx, |remote, cx| {
-            remote.transfers(jobs, finished, ready, self.collisions, cx)
+            remote.transfers(&jobs, finished, ready, self.collisions, cx)
         });
     }
     fn transfers_changed(&mut self, cx: &mut Context<Self>) {
-        let snapshot = self.installed.projection().read(cx).entries().to_vec();
-        let (changed, finished) = self.activity.update(snapshot);
+        let snapshot = self.installed.projection().read(cx).entries().clone();
+        let (changed, finished) = self.activity.update(&snapshot);
         if changed {
             self.synchronize(&finished, cx);
         }
-    }
-    fn poll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.local
-            .update(cx, |local, cx| local.poll_statistics(window, cx));
-        self.remote
-            .update(cx, |remote, cx| remote.poll_statistics(cx));
     }
 }
 /// Current published indexing policy from this installation.
