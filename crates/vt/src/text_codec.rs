@@ -1,4 +1,5 @@
 //! Converts session text; transport and terminal protocol messages stay bytes.
+use crate::{Modes, paste::encode_paste_with_enter};
 use encoding_rs::{CoderResult, Decoder, Encoding};
 use nocterm_session::{Charset, TextEncodingError};
 
@@ -39,6 +40,21 @@ impl TextCodec {
         }
         Ok(bytes.into_owned())
     }
+
+    /// Normalizes a paste using negotiated modes, then encodes it for the session.
+    pub fn encode_paste(
+        &self,
+        text: &str,
+        modes: Modes,
+        execute: bool,
+    ) -> Result<Vec<u8>, TextEncodingError> {
+        let bytes = encode_paste_with_enter(text, modes, execute);
+        if self.charset == Charset::Utf8 {
+            return Ok(bytes);
+        }
+        let text = std::str::from_utf8(&bytes).expect("paste wrapping preserves UTF-8");
+        self.encode(text)
+    }
 }
 
 fn encoding(charset: Charset) -> &'static Encoding {
@@ -65,6 +81,26 @@ mod tests {
             "Some characters cannot be sent in Windows-1252. Change the session charset or edit the text."
         );
         assert_eq!(codec.encode("plain text").unwrap(), b"plain text");
+    }
+
+    #[test]
+    fn paste_keeps_protocol_markers_and_encodes_text_for_the_session_charset() {
+        let codec = TextCodec::new(Charset::Windows1251);
+        let modes = Modes {
+            bracketed_paste: true,
+            ..Modes::default()
+        };
+        assert_eq!(
+            codec.encode_paste("Привет\x1b[201~", modes, true).unwrap(),
+            b"\x1b[200~\xcf\xf0\xe8\xe2\xe5\xf2[201~\x1b[201~\r"
+        );
+        assert_eq!(
+            codec
+                .encode_paste("🌙", modes, false)
+                .unwrap_err()
+                .charset(),
+            Charset::Windows1251
+        );
     }
 
     #[test]

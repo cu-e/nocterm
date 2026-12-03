@@ -9,9 +9,8 @@ use nocterm_workspace::{
 
 impl TerminalView {
     /// Commands for the whole view, so they also reach it from the Find bar.
-    pub(super) fn on_commands(&self, element: Div, cx: &mut Context<Self>) -> Div {
+    pub(super) fn on_commands(&self, element: Div, selected: bool, cx: &mut Context<Self>) -> Div {
         let terminal = self.terminal.read(cx);
-        let selected = terminal.emulator().selection_text().is_some();
         let selecting = terminal.emulator().selection_start().is_some();
         let closed = matches!(terminal.status(), Status::Closed(_));
         let command = terminal.is_command();
@@ -46,9 +45,13 @@ impl TerminalView {
     }
 
     /// The edit commands of the screen, which native text fields also answer.
-    pub(super) fn on_edit_commands(&self, element: Div, cx: &mut Context<Self>) -> Div {
+    pub(super) fn on_edit_commands(
+        &self,
+        element: Div,
+        selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let terminal = self.terminal.read(cx);
-        let selected = terminal.emulator().selection_text().is_some();
         let connected = terminal.is_connected();
         element
             .on_action(cx.listener(|this, _: &native_input::SelectAll, _, cx| {
@@ -84,9 +87,9 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         cx.defer_in(window, |this, window, cx| {
-            let text = this.terminal.read(cx).emulator().selection_text();
-            if text.is_some() {
-                this.open_find(text, true, window, cx);
+            let query = this.terminal.read(cx).emulator().selected_search_query();
+            if query.is_some() {
+                this.open_find(query, true, window, cx);
             }
         });
     }

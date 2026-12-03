@@ -81,11 +81,12 @@ impl TerminalSettingsPage {
     ) -> Self {
         let weak = cx.weak_entity();
         let original_window = window.window_handle();
-        let subscription = settings.observe(cx, move |cx| {
-            let _ = original_window.update(cx, |_, _, cx| {
-                let _ = weak.update(cx, |_, cx| cx.notify());
+        let subscription =
+            settings.observe_section::<nocterm_ui::TerminalSettings>(cx, move |cx| {
+                let _ = original_window.update(cx, |_, _, cx| {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                });
             });
-        });
         let mut this = Self {
             settings,
             fields: BTreeMap::new(),
@@ -147,11 +148,12 @@ impl LocalShellSettingsPage {
     ) -> Self {
         let weak = cx.weak_entity();
         let original_window = window.window_handle();
-        let subscription = settings.observe(cx, move |cx| {
-            let _ = original_window.update(cx, |_, _, cx| {
-                let _ = weak.update(cx, |_, cx| cx.notify());
+        let subscription =
+            settings.observe_section::<nocterm_session::LocalShellSettings>(cx, move |cx| {
+                let _ = original_window.update(cx, |_, _, cx| {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                });
             });
-        });
         let mut this = Self {
             settings,
             fields: BTreeMap::new(),

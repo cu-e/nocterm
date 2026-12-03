@@ -11,6 +11,7 @@ layer = "domain"
 
 [dependencies]
 encoding_rs.workspace = true
+memchr.workspace = true
 nocterm-session.workspace = true
 alacritty_terminal.workspace = true
 regex.workspace = true

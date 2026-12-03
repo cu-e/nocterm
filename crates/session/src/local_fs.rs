@@ -4,7 +4,7 @@ mod error;
 mod policy;
 mod statistics;
 
-use crate::{FileMetadata, FsCapabilities, fs::UploadMode};
+use crate::{EntryKind, FileMetadata, FsCapabilities, fs::UploadMode};
 pub use error::{DurabilityWarning, LocalFsError, LocalResult, PublicationOutcome};
 pub use policy::{
     CancelFlag, DirectoryIdentity, ListingLimits, RemovalLimits, ScanPolicy, valid_native_name,
@@ -31,6 +31,19 @@ pub trait LocalFs: Send + Sync + 'static {
         limits: ListingLimits,
         cancel: &CancelFlag,
     ) -> LocalResult<LocalListing>;
+    /// Read the ordered native names and types needed for presentation or completion.
+    /// Both purposes respect the full enumeration bounds. Observed types can go
+    /// stale and confer no authority for subsequent filesystem operations.
+    fn browse_entries(
+        &self,
+        path: &Path,
+        limits: ListingLimits,
+        cancel: &CancelFlag,
+        purpose: BrowsePurpose,
+    ) -> LocalResult<LocalEntries> {
+        self.browse(path, limits, cancel)
+            .map(|listing| listing.project(purpose))
+    }
     /// Acquire a strict capability: reject links in every component. Operations
     /// retain held native identity where the platform supports it. A path-based
     /// adapter must document and recheck its active-ancestor race limitation.
@@ -106,6 +119,42 @@ pub struct LocalDirEntry {
 pub struct LocalListing {
     pub directory: PathBuf,
     pub entries: Vec<LocalDirEntry>,
+}
+impl LocalListing {
+    pub fn project(self, purpose: BrowsePurpose) -> LocalEntries {
+        LocalEntries {
+            directory: self.directory,
+            entries: self
+                .entries
+                .into_iter()
+                .filter(|entry| purpose == BrowsePurpose::Files || entry.completion_directory)
+                .map(|entry| LocalEntry {
+                    name: entry.name,
+                    kind: entry.metadata.kind,
+                    is_symlink: entry.metadata.is_symlink,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowsePurpose {
+    Files,
+    /// Only directories and links resolving to directories.
+    DirectoryCompletion,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct LocalEntry {
+    pub name: OsString,
+    /// The entry's own kind, even in directory completion.
+    pub kind: EntryKind,
+    pub is_symlink: bool,
+}
+#[derive(Debug, PartialEq, Eq)]
+pub struct LocalEntries {
+    pub directory: PathBuf,
+    pub entries: Vec<LocalEntry>,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RemovalOutcome {

@@ -6,6 +6,8 @@ use nocterm_session::{
 };
 use nocterm_workspace::SessionSpec;
 
+mod clipboard;
+
 fn fixture(cx: &mut TestAppContext, local: bool) -> (Entity<Terminal>, SessionDriver) {
     fixture_with_charset(cx, local, Charset::Utf8)
 }

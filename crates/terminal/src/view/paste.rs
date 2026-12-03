@@ -3,8 +3,9 @@
 use super::*;
 use crate::file_drop::FileDropError;
 use nocterm_workspace::FileDrag;
+use std::borrow::Cow;
 
-pub(super) fn dropped_paths(files: &FileDrag) -> Result<Vec<String>, FileDropError> {
+pub(super) fn dropped_paths(files: &FileDrag) -> Result<Cow<'_, [String]>, FileDropError> {
     match files {
         FileDrag::Local(paths) => paths
             .iter()
@@ -13,8 +14,9 @@ pub(super) fn dropped_paths(files: &FileDrag) -> Result<Vec<String>, FileDropErr
                     .map(str::to_owned)
                     .ok_or(FileDropError::NonUtf8Path)
             })
-            .collect(),
-        FileDrag::Remote(files) => Ok(files.sources.clone()),
+            .collect::<Result<_, _>>()
+            .map(Cow::Owned),
+        FileDrag::Remote(files) => Ok(Cow::Borrowed(&files.sources)),
     }
 }
 
@@ -117,7 +119,10 @@ mod tests {
 
     #[test]
     fn local_paths_preserve_order_for_any_receiving_terminal() {
-        let files = FileDrag::Local(vec!["/home/a".into(), "/home/b".into()]);
-        assert_eq!(dropped_paths(&files).unwrap(), ["/home/a", "/home/b"]);
+        let files = FileDrag::Local(vec!["/home/a".into(), "/home/b".into()].into());
+        assert_eq!(
+            dropped_paths(&files).unwrap().as_ref(),
+            ["/home/a", "/home/b"]
+        );
     }
 }

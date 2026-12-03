@@ -1,5 +1,6 @@
 use super::*;
 use gpui_kit::{AppContext as _, TestAppContext};
+use nocterm_session::testing::Gate;
 use nocterm_session::{Auth, Command, Reply, SecretRequest, Target};
 #[gpui_kit::test]
 fn oversized_bracketed_paste_is_rejected_without_a_partial_protocol_sequence(
@@ -64,6 +65,7 @@ fn oversized_bracketed_paste_is_rejected_without_a_partial_protocol_sequence(
 }
 fn setup_recording_test(
     directory: &std::path::Path,
+    create_gate: Gate,
     cx: &mut gpui_kit::TestAppContext,
 ) -> (
     gpui_kit::Entity<Terminal>,
@@ -90,7 +92,7 @@ fn setup_recording_test(
             directory.join("session.log"),
         ));
         log_factory.enqueue(
-            nocterm_session::testing::Gate::open(),
+            create_gate,
             Ok(log.clone() as std::sync::Arc<dyn nocterm_session::recording::OutputLog>),
         );
         log.enqueue_append(
@@ -143,7 +145,8 @@ fn automatic_logs_exclude_authentication_and_input_and_drain_on_disconnect(
     cx: &mut TestAppContext,
 ) {
     let directory = tempfile::tempdir().unwrap();
-    let (terminal, _session, driver, _log) = setup_recording_test(directory.path(), cx);
+    let (terminal, _session, driver, _log) =
+        setup_recording_test(directory.path(), Gate::open(), cx);
     let (reply, answer) = Reply::channel();
     cx.update(|cx| {
         terminal.update(cx, |terminal, cx| {
@@ -201,9 +204,135 @@ fn recorded(log: &nocterm_session::testing::recording::ScriptedOutputLog) -> Vec
 }
 
 #[gpui_kit::test]
+fn recording_device_replies_preserves_bytes_without_repainting_the_grid(cx: &mut TestAppContext) {
+    use futures::FutureExt as _;
+    use std::{cell::Cell, rc::Rc};
+
+    let directory = tempfile::tempdir().unwrap();
+    let (terminal, _session, driver, log) =
+        setup_recording_test(directory.path(), Gate::open(), cx);
+    terminal.update(cx, |terminal, cx| {
+        terminal.handle_event(Event::Connected, cx)
+    });
+    cx.run_until_parked();
+    let outputs = Rc::new(Cell::new(0));
+    let _subscription = cx.update(|cx| {
+        let outputs = outputs.clone();
+        cx.subscribe(&terminal, move |_, event, _| {
+            if *event == TerminalEvent::Output {
+                outputs.set(outputs.get() + 1);
+            }
+        })
+    });
+
+    let queries = b"\x1b[6n\x1b[6n\x1b[6n\x1b[6n\x1b[6n\x1b[m";
+    terminal.update(cx, |terminal, cx| {
+        terminal.handle_event(Event::Output(queries.to_vec()), cx);
+    });
+    cx.run_until_parked();
+    for _ in 0..5 {
+        assert_eq!(
+            driver.next_command().now_or_never(),
+            Some(Some(Command::Input(b"\x1b[1;1R".to_vec())))
+        );
+    }
+    assert_eq!(recorded(&log), queries);
+    assert_eq!(
+        terminal.read_with(cx, |terminal, _| terminal
+            .recording_status()
+            .unwrap()
+            .bytes()),
+        23
+    );
+    assert_eq!(outputs.get(), 0);
+}
+
+#[gpui_kit::test]
+fn recording_publishes_its_path_and_error_while_the_screen_is_idle(cx: &mut TestAppContext) {
+    use nocterm_session::recording::{AppendOutcome, PhysicalPrefix, RecordingError};
+    use std::{cell::RefCell, rc::Rc};
+
+    let directory = tempfile::tempdir().unwrap();
+    let create_gate = Gate::pending();
+    let (terminal, _session, _driver, log) =
+        setup_recording_test(directory.path(), create_gate.clone(), cx);
+    let path = directory.path().join("session.log");
+    let error = RecordingError::append(&path, 23, std::io::ErrorKind::StorageFull.into());
+    log.enqueue_append(
+        Gate::open(),
+        AppendOutcome::new(
+            PhysicalPrefix::new(1, 23, 0, false, false),
+            Some(error.clone()),
+        ),
+    );
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        let events = events.clone();
+        cx.subscribe(&terminal, move |terminal, event, cx| {
+            if *event == TerminalEvent::RecordingChanged {
+                events
+                    .borrow_mut()
+                    .push(terminal.read(cx).recording_status().unwrap());
+            }
+        })
+    });
+
+    terminal.update(cx, |terminal, cx| {
+        terminal.handle_event(Event::Connected, cx)
+    });
+    cx.run_until_parked();
+    assert!(events.borrow().is_empty());
+    create_gate.release();
+    cx.run_until_parked();
+
+    terminal.update(cx, |terminal, cx| {
+        terminal.handle_event(Event::Output(vec![b' '; 23]), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        events.borrow().len(),
+        1,
+        "byte progress leaves the metadata unchanged"
+    );
+    terminal.update(cx, |terminal, cx| {
+        terminal.handle_event(Event::Output(b"\x1b[?1000h".to_vec()), cx);
+    });
+    cx.run_until_parked();
+    let statuses = events.borrow();
+    assert_eq!(statuses.len(), 2);
+    assert_eq!(statuses[0].path(), Some(path.clone()));
+    assert_eq!(statuses[0].error(), None);
+    assert_eq!(statuses[1].path(), Some(path));
+    assert_eq!(statuses[1].error(), Some(error.to_string().as_str()));
+}
+
+#[gpui_kit::test]
+fn stopping_recording_retires_pending_file_notifications(cx: &mut TestAppContext) {
+    let directory = tempfile::tempdir().unwrap();
+    let gate = Gate::pending();
+    let (terminal, _session, _driver, log) =
+        setup_recording_test(directory.path(), gate.clone(), cx);
+    let _subscription = cx.update(|cx| {
+        cx.subscribe(&terminal, |_, event, _| {
+            assert_ne!(*event, TerminalEvent::RecordingChanged);
+        })
+    });
+    terminal.update(cx, |terminal, cx| {
+        terminal.handle_event(Event::Connected, cx)
+    });
+    cx.run_until_parked();
+    terminal.update(cx, Terminal::stop_recording);
+    gate.release();
+    cx.run_until_parked();
+    assert_eq!(log.seal_count(), 1);
+    assert!(!terminal.read_with(cx, |terminal, _| terminal.is_recording()));
+}
+
+#[gpui_kit::test]
 fn restored_screens_are_not_recorded_as_program_output(cx: &mut TestAppContext) {
     let directory = tempfile::tempdir().unwrap();
-    let (terminal, _session, _driver, log) = setup_recording_test(directory.path(), cx);
+    let (terminal, _session, _driver, log) =
+        setup_recording_test(directory.path(), Gate::open(), cx);
     cx.update(|cx| {
         terminal.update(cx, |terminal, cx| {
             terminal.handle_event(Event::Connected, cx);
@@ -221,7 +350,8 @@ fn connected_again_after_a_reconnect_does_not_start_another_automatic_recording(
     cx: &mut TestAppContext,
 ) {
     let directory = tempfile::tempdir().unwrap();
-    let (terminal, _session, _driver, _log) = setup_recording_test(directory.path(), cx);
+    let (terminal, _session, _driver, _log) =
+        setup_recording_test(directory.path(), Gate::open(), cx);
     cx.update(|cx| {
         terminal.update(cx, |terminal, cx| {
             terminal.handle_event(Event::Connected, cx);

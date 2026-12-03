@@ -23,6 +23,101 @@ fn watch(
 }
 
 #[gpui_kit::test]
+fn device_status_queries_reply_without_invalidating_the_visible_grid(cx: &mut TestAppContext) {
+    let (handle, view, transport) = fixture(cx);
+    let driver = scripted_driver(&transport, 0);
+    emit(cx, &transport, 0, Event::Output(b"visible".to_vec()));
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    drain(&driver);
+    let element = cx.update(|cx| element(&view, cx));
+    let (notifications, outputs, _subscriptions) = watch(cx, &view);
+
+    for _ in 0..32 {
+        emit(cx, &transport, 0, Event::Output(b"\x1b[6".to_vec()));
+        emit(cx, &transport, 0, Event::Output(b"n".to_vec()));
+        assert_eq!(drain(&driver), [b"\x1b[1;8R".to_vec()]);
+        cx.update(|cx| assert!(!element.refresh_frame(cx)));
+    }
+    assert_eq!(outputs.get(), 0);
+    assert_eq!(notifications.get(), 0);
+
+    emit(cx, &transport, 0, Event::Output(b"\x1b[H\x1b[6n".to_vec()));
+    assert_eq!(drain(&driver), [b"\x1b[1;1R".to_vec()]);
+    assert_eq!(outputs.get(), 1);
+    cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    view.read_with(cx, |view, _| {
+        assert_eq!(view.painted_frame().cursor.unwrap().col, 0);
+        assert_eq!(view.painted_frame().row_text(0), "visible");
+    });
+}
+
+#[gpui_kit::test]
+fn cursor_motion_below_scrollback_replies_without_redrawing(cx: &mut TestAppContext) {
+    let (handle, view, transport) = fixture(cx);
+    let driver = scripted_driver(&transport, 0);
+    emit(cx, &transport, 0, Event::Output(b"history\r\n".repeat(160)));
+    cx.update_window(handle, |_, window, cx| {
+        let terminal = view.read(cx).terminal().clone();
+        terminal.update(cx, |terminal, cx| terminal.scroll(Scroll::Top, cx));
+        window.render_frame(cx);
+        let frame = view.read(cx).painted_frame();
+        assert!(frame.display_offset > usize::from(frame.size.rows));
+        assert!(frame.cursor.is_none());
+    })
+    .unwrap();
+    drain(&driver);
+    let (notifications, outputs, _subscriptions) = watch(cx, &view);
+
+    for (command, reply) in [
+        (b"\x1b[1;2H\x1b[6n", b"\x1b[1;2R"),
+        (b"\x1b[1;4H\x1b[6n", b"\x1b[1;4R"),
+    ] {
+        emit(cx, &transport, 0, Event::Output(command.to_vec()));
+        assert_eq!(drain(&driver), [reply.to_vec()]);
+    }
+    assert_eq!(outputs.get(), 0);
+    assert_eq!(notifications.get(), 0);
+
+    cx.update_window(handle, |_, window, cx| {
+        let terminal = view.read(cx).terminal().clone();
+        terminal.update(cx, |terminal, cx| terminal.scroll(Scroll::Bottom, cx));
+        window.render_frame(cx);
+        assert_eq!(view.read(cx).painted_frame().cursor.unwrap().col, 3);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn device_reply_refusal_publishes_the_input_notice_without_a_grid_change(cx: &mut TestAppContext) {
+    let (handle, view, transport) = fixture(cx);
+    let driver = scripted_driver(&transport, 0);
+    drain(&driver);
+    let (_, outputs, _subscriptions) = watch(cx, &view);
+    view.read_with(cx, |view, cx| {
+        assert!(view.terminal.read(cx).send(vec![b'x'; 4 * 1024 * 1024]));
+    });
+
+    emit(cx, &transport, 0, Event::Output(b"\x1b[6n".to_vec()));
+    assert_eq!(outputs.get(), 0);
+    cx.update_window(handle, |_, window, cx| {
+        let terminal = view.read(cx).terminal.read(cx);
+        assert!(terminal.text_error().unwrap().contains("queue is full"));
+        assert_eq!(nocterm_ui::notice::count(window, cx), 1);
+    })
+    .unwrap();
+    assert_eq!(drain(&driver)[0].len(), 4 * 1024 * 1024);
+
+    emit(cx, &transport, 0, Event::Output(b"\x1b[6n".to_vec()));
+    assert_eq!(drain(&driver), [b"\x1b[1;1R".to_vec()]);
+    assert_eq!(outputs.get(), 0);
+    view.read_with(cx, |view, cx| {
+        assert!(view.terminal.read(cx).text_error().is_none());
+    });
+}
+
+#[gpui_kit::test]
 fn ordinary_typing_waits_for_delayed_echo_without_redrawing(cx: &mut TestAppContext) {
     let (handle, view, transport) = fixture(cx);
     let driver = transport.drivers.lock().unwrap()[0].clone();
@@ -54,6 +149,64 @@ fn ordinary_typing_waits_for_delayed_echo_without_redrawing(cx: &mut TestAppCont
         assert_eq!(frame.combining, [(4, "\u{301}".to_owned())]);
         assert!(!element(&view, cx).refresh_frame(cx));
     });
+}
+
+#[gpui_kit::test]
+fn unrelated_settings_leave_the_terminal_screen_and_active_find_unchanged(cx: &mut TestAppContext) {
+    let (_, view, transport) = fixture(cx);
+    emit(
+        cx,
+        &transport,
+        0,
+        Event::Output(b"needle\r\nneedle".to_vec()),
+    );
+    let terminal = view.read_with(cx, |view, _| view.terminal.clone());
+    terminal.update(cx, |terminal, cx| {
+        terminal.begin_find("needle".into(), SearchDirection::Next, None, cx);
+    });
+    complete(cx, &view);
+    let settings = terminal.read_with(cx, |terminal, _| terminal.installed().settings().clone());
+    let (notifications, outputs, _subscriptions) = watch(cx, &view);
+
+    cx.update(|cx| {
+        settings
+            .update::<nocterm_session::LocalShellSettings>(cx, |settings| {
+                settings.program = Some("settings-test-shell".into());
+            })
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(outputs.get(), 0, "unrelated edits must not publish output");
+    assert_eq!(
+        notifications.get(),
+        0,
+        "unrelated edits must not redraw the terminal view"
+    );
+    terminal.read_with(cx, |terminal, _| {
+        assert_eq!(terminal.find().result().count, 2);
+        assert!(!terminal.find().searching());
+    });
+
+    cx.update(|cx| {
+        settings
+            .update::<nocterm_ui::TerminalSettings>(cx, |settings| {
+                settings.cursor_shape = nocterm_ui::CursorShape::Bar;
+            })
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+    });
+    cx.run_until_parked();
+    assert!(
+        outputs.get() > 0,
+        "emulator option changes still publish output"
+    );
+    assert!(
+        notifications.get() > 0,
+        "emulator option changes still redraw the view"
+    );
 }
 
 #[gpui_kit::test]

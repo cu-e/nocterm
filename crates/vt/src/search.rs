@@ -6,7 +6,6 @@ use alacritty_terminal::{
     term::cell::Flags,
 };
 use std::{
-    collections::{HashMap, VecDeque},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -14,12 +13,25 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod literal;
+mod navigation;
+mod regex_line;
+mod retained;
+use literal::Literal;
+pub use navigation::SearchNavigation;
+use navigation::Summary;
+use regex_line::LogicalLine;
+pub use retained::CompletedSearch;
+use retained::HistoryPrefix;
+
 /// Maximum query length in Unicode scalar values.
 pub const MAX_SEARCH_QUERY: usize = 2_048;
 /// Regexes operate on complete logical lines, joining soft wraps only.
 pub const MAX_REGEX_LINE_BYTES: usize = 64 * 1024;
-/// Matches retained for instant navigation of an unchanged completed search.
-pub const MAX_NAVIGATION_MATCHES: usize = 4_096;
+/// Maximum entries in the 128 KiB navigation span, excluding the saved endpoints.
+pub const MAX_NAVIGATION_MATCHES: usize = 8_192;
+// Live cells keep at most 64 combining scalars. A hard break sorts after them.
+const HARD_BREAK_PART: u16 = u16::MAX;
 const MAX_REGEX_BATCH_BYTES: usize = 64 * 1024;
 const MAX_REGEX_COMPILED_BYTES: usize = 256 * 1024;
 const MAX_REGEX_WORK_TIME: Duration = Duration::from_millis(250);
@@ -65,13 +77,51 @@ impl Default for SearchOptions {
 pub struct SearchPoint {
     pub line: i32,
     pub column: u16,
-    pub(crate) part: usize,
+    pub(crate) part: u16,
+}
+/// Search origin remembered on the emulator that produced it.
+#[derive(Clone, Copy, Debug)]
+pub struct SearchAnchor {
+    point: SearchPoint,
+    history: Option<(u64, u64)>,
+}
+impl SearchAnchor {
+    pub(crate) fn new(point: SearchPoint, layout: u64, scroll: u64) -> Self {
+        Self {
+            point,
+            history: (point.line < 0).then_some((layout, scroll)),
+        }
+    }
+
+    pub(crate) fn resolve(self, layout: u64, scroll: u64, top: i32) -> Option<SearchPoint> {
+        let Some((saved_layout, saved_scroll)) = self.history else {
+            return Some(self.point);
+        };
+        if layout != saved_layout {
+            return None;
+        }
+        let rows = i32::try_from(scroll.wrapping_sub(saved_scroll)).ok()?;
+        let line = self.point.line.checked_sub(rows)?;
+        (line >= top).then_some(SearchPoint { line, ..self.point })
+    }
 }
 /// Inclusive cell range; search never replaces the user selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SearchMatch {
     pub start: SearchPoint,
     pub end: SearchPoint,
+}
+impl SearchMatch {
+    fn translated(self, shift: i32) -> Self {
+        let translate = |point: SearchPoint| SearchPoint {
+            line: point.line - shift,
+            ..point
+        };
+        Self {
+            start: translate(self.start),
+            end: translate(self.end),
+        }
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SearchDirection {
@@ -95,88 +145,6 @@ pub enum SearchProgress {
     Work(RegexWork),
 }
 #[derive(Debug)]
-struct Summary {
-    first: Option<SearchMatch>,
-    last: Option<SearchMatch>,
-    best: Option<(SearchMatch, u64)>,
-    count: u64,
-    matches: Option<Vec<SearchMatch>>,
-}
-impl Default for Summary {
-    fn default() -> Self {
-        Self {
-            first: None,
-            last: None,
-            best: None,
-            count: 0,
-            matches: Some(Vec::new()),
-        }
-    }
-}
-impl Summary {
-    fn record(
-        &mut self,
-        found: SearchMatch,
-        direction: SearchDirection,
-        anchor: Option<SearchPoint>,
-    ) {
-        self.count = self.count.saturating_add(1);
-        if let Some(matches) = &mut self.matches {
-            if matches.len() == MAX_NAVIGATION_MATCHES {
-                self.matches = None;
-            } else {
-                matches.push(found);
-            }
-        }
-        self.first.get_or_insert(found);
-        self.last = Some(found);
-        let eligible = anchor.is_none_or(|a| match direction {
-            SearchDirection::Next => found.start > a,
-            SearchDirection::Previous => found.start < a,
-            SearchDirection::Stay => found.start >= a,
-        });
-        if eligible && (self.best.is_none() || direction == SearchDirection::Previous) {
-            self.best = Some((found, self.count));
-        }
-    }
-    fn append(&mut self, batch: Self, direction: SearchDirection) {
-        match (&mut self.matches, batch.matches) {
-            (Some(current), Some(next)) if current.len() + next.len() <= MAX_NAVIGATION_MATCHES => {
-                current.extend(next)
-            }
-            _ => self.matches = None,
-        }
-        if let Some((found, ordinal)) = batch.best
-            && (self.best.is_none() || direction == SearchDirection::Previous)
-        {
-            self.best = Some((found, self.count.saturating_add(ordinal)));
-        }
-        if self.first.is_none() {
-            self.first = batch.first;
-        }
-        if batch.last.is_some() {
-            self.last = batch.last;
-        }
-        self.count = self.count.saturating_add(batch.count);
-    }
-    fn finish(&self, direction: SearchDirection) -> SearchResult {
-        let chosen = self.best.or_else(|| match direction {
-            SearchDirection::Previous => self.last.map(|m| (m, self.count)),
-            _ => self.first.map(|m| (m, 1)),
-        });
-        SearchResult {
-            active: chosen.map(|(m, _)| m),
-            ordinal: chosen.map_or(0, |(_, n)| n),
-            count: self.count,
-        }
-    }
-}
-#[derive(Debug, Default, PartialEq, Eq)]
-struct LogicalLine {
-    text: String,
-    points: Vec<(usize, SearchPoint)>,
-}
-#[derive(Debug)]
 pub struct RegexWork {
     regex: Arc<regex::Regex>,
     lines: Vec<LogicalLine>,
@@ -184,6 +152,7 @@ pub struct RegexWork {
     direction: SearchDirection,
     anchor: Option<SearchPoint>,
     cancelled: Arc<AtomicBool>,
+    summary: Summary,
 }
 impl PartialEq for RegexWork {
     fn eq(&self, other: &Self) -> bool {
@@ -192,12 +161,14 @@ impl PartialEq for RegexWork {
             && self.generation == other.generation
             && self.direction == other.direction
             && self.anchor == other.anchor
+            && self.summary == other.summary
     }
 }
 impl Eq for RegexWork {}
 #[derive(Debug)]
 pub struct SearchBatch {
     generation: u64,
+    cancelled: Arc<AtomicBool>,
     summary: Summary,
 }
 impl RegexWork {
@@ -211,47 +182,34 @@ impl RegexWork {
         Ok(())
     }
     /// No terminal state is accessed here. Only a bounded navigation list may be retained.
-    pub fn run(self) -> Result<SearchBatch, SearchError> {
+    pub fn run(mut self) -> Result<SearchBatch, SearchError> {
         let started = Instant::now();
-        let mut summary = Summary::default();
+        let mut summary = std::mem::take(&mut self.summary);
+        // The check after each line also guards entry to the next line.
+        self.check_budget(started)?;
         for line in &self.lines {
-            self.check_budget(started)?;
-            for found in self.regex.find_iter(&line.text) {
+            for found in self.regex.find_iter(line.text()) {
                 self.check_budget(started)?;
-                if found.is_empty() {
-                    continue;
-                }
-                let start = line
-                    .points
-                    .partition_point(|(byte, _)| *byte < found.start());
-                let end = line.points.partition_point(|(byte, _)| *byte < found.end());
-                if let (Some((_, start)), Some((_, end))) = (
-                    line.points.get(start),
-                    end.checked_sub(1).and_then(|end| line.points.get(end)),
-                ) {
-                    summary.record(
-                        SearchMatch {
-                            start: *start,
-                            end: *end,
-                        },
-                        self.direction,
-                        self.anchor,
-                    );
+                if let Some(found) = line.range(found.range()) {
+                    summary.record(found, self.direction, self.anchor);
                 }
             }
             self.check_budget(started)?;
         }
         Ok(SearchBatch {
             generation: self.generation,
+            cancelled: self.cancelled,
             summary,
         })
     }
 }
+#[derive(Clone, Copy)]
 struct Cursor {
+    shift: i32,
     line: i32,
     end_line: i32,
     column: usize,
-    part: usize,
+    part: u16,
     trim: Option<usize>,
     end_column: usize,
     wrapped: bool,
@@ -259,11 +217,13 @@ struct Cursor {
 enum Tick {
     Inspection,
     Scalar(char, SearchPoint),
+    HardBreak(SearchPoint),
     End,
 }
 impl Cursor {
     fn new(e: &Emulator) -> Self {
         Self {
+            shift: 0,
             line: e.search_grid().topmost_line().0,
             end_line: e.search_grid().bottommost_line().0,
             column: 0,
@@ -278,16 +238,21 @@ impl Cursor {
             return Tick::End;
         }
         let grid = e.search_grid();
+        let row = &grid[Line(self.line - self.shift)];
         if self.trim.is_none() {
-            self.wrapped = grid[Line(self.line)][Column(grid.columns() - 1)]
+            self.wrapped = row[Column(grid.columns() - 1)]
                 .flags
                 .contains(Flags::WRAPLINE);
-            self.trim = Some(grid.columns());
+            self.trim = Some(if self.wrapped {
+                grid.columns()
+            } else {
+                row.occupied_end()
+            });
         }
         if self.column == 0 && self.part == 0 {
             let trim = self.trim.unwrap();
             if !self.wrapped && trim > 0 {
-                let cell = &grid[Line(self.line)][Column(trim - 1)];
+                let cell = &row[Column(trim - 1)];
                 if cell.c == ' ' && cell.zerowidth().is_none_or(|s| s.is_empty()) {
                     self.trim = Some(trim - 1);
                     return Tick::Inspection;
@@ -299,7 +264,7 @@ impl Cursor {
             let point = SearchPoint {
                 line: self.line,
                 column: self.end_column.min(grid.columns() - 1) as u16,
-                part: usize::MAX,
+                part: HARD_BREAK_PART,
             };
             let wrapped = self.wrapped;
             self.line += 1;
@@ -309,10 +274,10 @@ impl Cursor {
             return if wrapped {
                 Tick::Inspection
             } else {
-                Tick::Scalar('\n', point)
+                Tick::HardBreak(point)
             };
         }
-        let cell = &grid[Line(self.line)][Column(self.column)];
+        let cell = &row[Column(self.column)];
         if cell
             .flags
             .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
@@ -321,56 +286,26 @@ impl Cursor {
             self.part = 0;
             return Tick::Inspection;
         }
+        let marks = cell.zerowidth().unwrap_or_default();
+        debug_assert!(marks.len() < usize::from(HARD_BREAK_PART));
         let scalar = if self.part == 0 {
             Some(cell.c)
         } else {
-            cell.zerowidth().and_then(|s| s.get(self.part - 1)).copied()
+            marks.get(usize::from(self.part) - 1).copied()
         };
-        if let Some(scalar) = scalar {
-            let point = SearchPoint {
-                line: self.line,
-                column: self.column as u16,
-                part: self.part,
-            };
-            self.part += 1;
-            Tick::Scalar(scalar, point)
-        } else {
+        let point = SearchPoint {
+            line: self.line,
+            column: self.column as u16,
+            part: self.part,
+        };
+        if usize::from(self.part) >= marks.len() {
             self.column += 1;
             self.part = 0;
-            Tick::Inspection
+        } else {
+            self.part += 1;
         }
+        scalar.map_or(Tick::Inspection, |scalar| Tick::Scalar(scalar, point))
     }
-}
-#[derive(Default)]
-struct Fold {
-    cache: HashMap<char, char>,
-}
-impl Fold {
-    fn scalar(&mut self, c: char) -> char {
-        if let Some(folded) = self.cache.get(&c) {
-            return *folded;
-        }
-        let mut class =
-            regex_syntax::hir::ClassUnicode::new([regex_syntax::hir::ClassUnicodeRange::new(c, c)]);
-        class
-            .try_case_fold_simple()
-            .expect("Unicode case tables are enabled");
-        let folded = class.iter().next().map_or(c, |range| range.start());
-        if self.cache.len() >= 4096 {
-            self.cache.clear();
-        }
-        self.cache.insert(c, folded);
-        folded
-    }
-}
-struct Literal {
-    query: Vec<char>,
-    prefix: Vec<usize>,
-    ring: VecDeque<(SearchPoint, bool, bool)>,
-    matched: usize,
-    fold: Fold,
-    previous_word: bool,
-    pending: Option<(SearchMatch, bool)>,
 }
 struct RegexState {
     regex: Arc<regex::Regex>,
@@ -378,6 +313,15 @@ struct RegexState {
     lines: Vec<LogicalLine>,
     bytes: usize,
     waiting: bool,
+}
+impl RegexState {
+    fn finish_line(&mut self) {
+        // Regex results with empty ranges are never selectable.
+        if !self.line.text().is_empty() {
+            self.bytes += self.line.text().len();
+            self.lines.push(std::mem::take(&mut self.line));
+        }
+    }
 }
 enum Matcher {
     Literal(Literal),
@@ -388,10 +332,12 @@ pub struct SearchScan {
     generation: u64,
     options: SearchOptions,
     cursor: Cursor,
+    prefix: HistoryPrefix,
     matcher: Matcher,
     anchor: Option<SearchPoint>,
     direction: SearchDirection,
     summary: Summary,
+    target: Option<u64>,
     complete: Option<SearchResult>,
     error: Option<SearchError>,
     cancelled: Arc<AtomicBool>,
@@ -402,27 +348,155 @@ impl Drop for SearchScan {
     }
 }
 impl SearchScan {
-    /// Moves out the bounded navigation list only after the complete result was produced.
-    /// An oversized match set retains no list and callers can fall back to a fresh scan.
-    pub fn take_navigation_matches(&mut self) -> Option<Vec<SearchMatch>> {
-        self.complete?;
-        self.summary.matches.take()
+    /// Restarts an invalidated scan with the same compiled query and direction.
+    /// The caller must have awaited or discarded any outstanding regex work.
+    pub fn restart(&mut self, e: &Emulator, anchor: Option<SearchPoint>) {
+        let generation = e.search_generation();
+        if self.generation == generation {
+            return;
+        }
+        self.generation = generation;
+        self.anchor = anchor;
+        self.cursor = Cursor::new(e);
+        self.prefix = HistoryPrefix::start(self.cursor.line, false);
+        self.summary = Summary::default();
+        self.target = None;
+        self.complete = None;
+        self.error = None;
+        self.reset_matcher();
     }
-    pub fn provisional(&self) -> Option<SearchMatch> {
-        if self.direction == SearchDirection::Previous {
-            None
-        } else {
-            self.summary.best.map(|(found, _)| found)
+
+    fn reset_matcher(&mut self) {
+        match &mut self.matcher {
+            Matcher::Literal(state) => state.reset(),
+            Matcher::Regex(state) => {
+                state.line = LogicalLine::default();
+                state.lines.clear();
+                state.bytes = 0;
+                if std::mem::take(&mut state.waiting) {
+                    self.cancelled.store(true, Ordering::Relaxed);
+                    self.cancelled = Arc::new(AtomicBool::new(false));
+                }
+            }
         }
     }
+
+    /// Starts a refresh from a retained primary-history prefix for the same query.
+    /// Pass the selected position resolved in the current grid, if still available.
+    /// Returns false when the surviving prefix or selection requires a new scan.
+    pub fn refresh_retained(&mut self, e: &Emulator, anchor: Option<SearchPoint>) -> bool {
+        if self.error.is_some() || matches!(&self.matcher, Matcher::Regex(state) if state.waiting) {
+            return false;
+        }
+        let HistoryPrefix::Saved(prefix) = &mut self.prefix else {
+            return false;
+        };
+        let Some((cursor, selected)) = prefix.resume(e, &mut self.summary.navigation, anchor)
+        else {
+            return false;
+        };
+        self.summary.best = selected;
+        self.cursor = cursor;
+        self.generation = e.search_generation();
+        self.direction = SearchDirection::Stay;
+        self.anchor = anchor.map(|point| SearchPoint {
+            line: point.line + cursor.shift,
+            ..point
+        });
+        self.complete = None;
+        self.reset_matcher();
+        true
+    }
+
+    fn checkpoint(&mut self, e: &Emulator) -> Option<SearchProgress> {
+        if !self.prefix.can_checkpoint(self.cursor) || self.cursor.wrapped {
+            return None;
+        }
+        match &self.matcher {
+            Matcher::Literal(state) if !state.at_boundary() => return None,
+            Matcher::Regex(state) if !state.line.text().is_empty() => return None,
+            _ => (),
+        }
+        if let Some(work) = self.work() {
+            return Some(work);
+        }
+        let without_hard_breaks = match &self.matcher {
+            Matcher::Literal(state) => !state.crosses_hard_breaks(),
+            Matcher::Regex(_) => true,
+        };
+        self.prefix.checkpoint(
+            e,
+            self.cursor,
+            self.summary.navigation.checkpoint(),
+            without_hard_breaks,
+        );
+        None
+    }
+
+    /// A complete result belongs to the current grid version.
+    pub fn is_complete_for(&self, e: &Emulator) -> bool {
+        self.complete.is_some() && self.generation == e.search_generation()
+    }
+
+    /// Looks up a cached ordinal in the current completed grid version.
+    pub fn navigation_match(&self, e: &Emulator, ordinal: u64) -> Option<SearchMatch> {
+        if !self.is_complete_for(e) {
+            return None;
+        }
+        self.summary
+            .navigation
+            .get(ordinal)
+            .map(|found| found.translated(self.cursor.shift))
+    }
+
+    /// Preserves navigation after completion and retains the matcher only with a history checkpoint.
+    pub fn into_completed(self) -> Option<CompletedSearch> {
+        CompletedSearch::capture(self)
+    }
+
+    /// Moves out the retained span and endpoints of a finished search with matches.
+    pub fn take_navigation(&mut self) -> Option<SearchNavigation> {
+        self.complete?;
+        self.prefix = HistoryPrefix::Unavailable;
+        (self.summary.navigation.count() > 0).then(|| {
+            let mut navigation = std::mem::take(&mut self.summary.navigation);
+            navigation.translate(self.cursor.shift);
+            navigation
+        })
+    }
+
+    pub fn provisional(&self) -> Option<SearchMatch> {
+        if self.direction == SearchDirection::Previous || self.target.is_some() {
+            None
+        } else {
+            self.summary
+                .best
+                .map(|(found, _)| found.translated(self.cursor.shift))
+        }
+    }
+    /// Rebuilds the navigation span around a known one-based match ordinal.
+    /// Use an ordinal from the current search and grid version. The anchor applies
+    /// if the grid changes before completion.
+    pub fn navigate(
+        e: &Emulator,
+        query: &str,
+        options: SearchOptions,
+        direction: SearchDirection,
+        anchor: Option<SearchPoint>,
+        ordinal: u64,
+    ) -> Result<Self, SearchError> {
+        Self::new(e, query, options, direction, anchor, Some(ordinal))
+    }
+
     pub(crate) fn new(
         e: &Emulator,
         query: &str,
         options: SearchOptions,
         direction: SearchDirection,
         anchor: Option<SearchPoint>,
+        target: Option<u64>,
     ) -> Result<Self, SearchError> {
-        let mut chars: Vec<_> = query.chars().take(MAX_SEARCH_QUERY + 1).collect();
+        let chars: Vec<_> = query.chars().take(MAX_SEARCH_QUERY + 1).collect();
         if chars.len() > MAX_SEARCH_QUERY {
             return Err(SearchError::QueryTooLong {
                 max: MAX_SEARCH_QUERY,
@@ -451,41 +525,22 @@ impl SearchScan {
                 waiting: false,
             })
         } else {
-            let mut fold = Fold::default();
-            if !options.case_sensitive {
-                for c in &mut chars {
-                    *c = fold.scalar(*c);
-                }
-            }
-            let mut prefix = vec![0; chars.len()];
-            for i in 1..chars.len() {
-                let mut j = prefix[i - 1];
-                while j > 0 && chars[i] != chars[j] {
-                    j = prefix[j - 1];
-                }
-                if chars[i] == chars[j] {
-                    j += 1;
-                }
-                prefix[i] = j;
-            }
-            Matcher::Literal(Literal {
-                query: chars,
-                prefix,
-                ring: VecDeque::new(),
-                matched: 0,
-                fold,
-                previous_word: false,
-                pending: None,
-            })
+            Matcher::Literal(Literal::new(chars, options.case_sensitive))
         };
+        let cursor = Cursor::new(e);
         Ok(Self {
-            generation: e.generation(),
+            generation: e.search_generation(),
             options,
-            cursor: Cursor::new(e),
+            cursor,
+            prefix: HistoryPrefix::start(cursor.line, target.is_some()),
             matcher,
             anchor,
             direction,
-            summary: Summary::default(),
+            summary: Summary {
+                navigation: SearchNavigation::around(target.unwrap_or(1)),
+                best: None,
+            },
+            target,
             complete: None,
             error: None,
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -507,6 +562,7 @@ impl SearchScan {
             direction: self.direction,
             anchor: self.anchor,
             cancelled: self.cancelled.clone(),
+            summary: self.summary.take_for_work(),
         }))
     }
     pub fn accept_work(
@@ -514,18 +570,36 @@ impl SearchScan {
         e: &Emulator,
         result: Result<SearchBatch, SearchError>,
     ) -> SearchProgress {
-        if e.generation() != self.generation {
+        if e.search_generation() != self.generation {
+            if self.prefix.has_saved()
+                && let Matcher::Regex(state) = &mut self.matcher
+                && state.waiting
+                && let Ok(batch) = result
+                && batch.generation == self.generation
+                && Arc::ptr_eq(&batch.cancelled, &self.cancelled)
+            {
+                self.summary = batch.summary;
+                state.waiting = false;
+            }
             return SearchProgress::Invalidated;
         }
         let Matcher::Regex(state) = &mut self.matcher else {
             return SearchProgress::Failed(SearchError::UnexpectedRegexWork);
         };
+        if let Ok(batch) = &result {
+            if batch.generation != self.generation {
+                return SearchProgress::Invalidated;
+            }
+            if !Arc::ptr_eq(&batch.cancelled, &self.cancelled) {
+                return SearchProgress::Failed(SearchError::UnexpectedRegexWork);
+            }
+        }
+        if !state.waiting {
+            return SearchProgress::Failed(SearchError::UnexpectedRegexWork);
+        }
         state.waiting = false;
         match result {
-            Ok(batch) if batch.generation == self.generation => {
-                self.summary.append(batch.summary, self.direction)
-            }
-            Ok(_) => return SearchProgress::Invalidated,
+            Ok(batch) => self.summary = batch.summary,
             Err(error) => {
                 self.error = Some(error.clone());
                 return SearchProgress::Failed(error);
@@ -534,13 +608,8 @@ impl SearchScan {
         SearchProgress::Searching
     }
     /// Visits at most budget grid inspections or Unicode scalars on this thread.
-    #[expect(
-        clippy::cognitive_complexity,
-        clippy::too_many_lines,
-        reason = "predates the limit"
-    )]
     pub fn step(&mut self, e: &Emulator, budget: usize) -> SearchProgress {
-        if e.generation() != self.generation {
+        if e.search_generation() != self.generation {
             return SearchProgress::Invalidated;
         }
         if let Some(error) = &self.error {
@@ -553,83 +622,64 @@ impl SearchScan {
             return SearchProgress::Searching;
         }
         for _ in 0..budget {
-            if matches!(&self.matcher,Matcher::Regex(state) if !state.lines.is_empty() && state.bytes+state.line.text.len()>=MAX_REGEX_BATCH_BYTES)
+            if self.cursor.line == self.cursor.shift
+                && self.cursor.trim.is_none()
+                && let Some(work) = self.checkpoint(e)
+            {
+                return work;
+            }
+            if matches!(&self.matcher,Matcher::Regex(state) if !state.lines.is_empty() && state.bytes+state.line.text().len()>=MAX_REGEX_BATCH_BYTES)
                 && let Some(work) = self.work()
             {
                 return work;
             }
-            match self.cursor.tick(e) {
-                Tick::Inspection => {}
+            let (scalar, point) = match self.cursor.tick(e) {
+                Tick::Inspection => continue,
                 Tick::End => {
-                    if let Matcher::Regex(state) = &mut self.matcher
-                        && !state.line.text.is_empty()
-                    {
-                        state.lines.push(std::mem::take(&mut state.line));
+                    if let Matcher::Regex(state) = &mut self.matcher {
+                        state.finish_line();
                     }
                     if let Some(work) = self.work() {
                         return work;
                     }
                     if let Matcher::Literal(state) = &mut self.matcher
-                        && let Some((found, true)) = state.pending.take()
+                        && let Some(found) = state.finish()
                     {
                         self.summary.record(found, self.direction, self.anchor);
                     }
-                    let result = self.summary.finish(self.direction);
+                    let mut result = self.summary.finish(self.direction, self.target);
+                    result.active = result
+                        .active
+                        .map(|found| found.translated(self.cursor.shift));
                     self.complete = Some(result);
                     return SearchProgress::Complete(result);
                 }
-                Tick::Scalar(scalar, point) => match &mut self.matcher {
-                    Matcher::Literal(state) => {
-                        let word = regex_syntax::is_word_character(scalar);
-                        if let Some((found, end_word)) = state.pending.take()
-                            && end_word != word
-                        {
-                            self.summary.record(found, self.direction, self.anchor);
-                        }
-                        state.ring.push_back((point, state.previous_word, word));
-                        state.previous_word = word;
-                        if state.ring.len() > state.query.len() {
-                            state.ring.pop_front();
-                        }
-                        let scalar = if self.options.case_sensitive {
-                            scalar
-                        } else {
-                            state.fold.scalar(scalar)
-                        };
-                        while state.matched > 0 && scalar != state.query[state.matched] {
-                            state.matched = state.prefix[state.matched - 1];
-                        }
-                        if scalar == state.query[state.matched] {
-                            state.matched += 1;
-                        }
-                        if state.matched == state.query.len() {
-                            let (start, previous_word, start_word) = *state.ring.front().unwrap();
-                            let found = SearchMatch { start, end: point };
-                            if !self.options.whole_word {
-                                self.summary.record(found, self.direction, self.anchor);
-                            } else if previous_word != start_word {
-                                state.pending = Some((found, word));
-                            }
-                            state.matched = state.prefix[state.matched - 1];
-                        }
+                Tick::HardBreak(point) => {
+                    self.prefix.hard_break(point.line);
+                    ('\n', point)
+                }
+                Tick::Scalar(scalar, point) => (scalar, point),
+            };
+            match &mut self.matcher {
+                Matcher::Literal(state) => {
+                    if let Some(found) = state.advance(scalar, point, self.options) {
+                        self.summary.record(found, self.direction, self.anchor);
                     }
-                    Matcher::Regex(state) => {
-                        if scalar == '\n' && point.part == usize::MAX {
-                            state.bytes += state.line.text.len();
-                            state.lines.push(std::mem::take(&mut state.line));
-                        } else {
-                            if state.line.text.len() + scalar.len_utf8() > MAX_REGEX_LINE_BYTES {
-                                let error = SearchError::LogicalLineTooLong {
-                                    max: MAX_REGEX_LINE_BYTES,
-                                };
-                                self.error = Some(error.clone());
-                                return SearchProgress::Failed(error);
-                            }
-                            state.line.points.push((state.line.text.len(), point));
-                            state.line.text.push(scalar);
+                }
+                Matcher::Regex(state) => {
+                    if point.part == HARD_BREAK_PART {
+                        state.finish_line();
+                    } else {
+                        if state.line.text().len() + scalar.len_utf8() > MAX_REGEX_LINE_BYTES {
+                            let error = SearchError::LogicalLineTooLong {
+                                max: MAX_REGEX_LINE_BYTES,
+                            };
+                            self.error = Some(error.clone());
+                            return SearchProgress::Failed(error);
                         }
+                        state.line.push(scalar, point);
                     }
-                },
+                }
             }
         }
         self.work().unwrap_or(SearchProgress::Searching)
