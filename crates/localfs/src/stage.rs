@@ -6,6 +6,9 @@ use rustix::fs::{self, AtFlags, Mode, OFlags};
 use std::ffi::OsString;
 use std::{ffi::OsStr, io::Write};
 
+#[cfg(unix)]
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
 struct Stage {
     directory: DirectoryCapability,
     #[cfg(unix)]
@@ -24,13 +27,13 @@ pub(crate) fn create(directory: DirectoryCapability) -> LocalResult<Box<dyn Loca
         getrandom::fill(&mut bytes).map_err(|error| {
             LocalFsError::from_io(directory.path(), std::io::Error::other(error))
         })?;
-        let name = format!(
-            ".nocterm-{}.part",
-            bytes
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        );
+        let mut name = String::with_capacity(".nocterm-.part".len() + bytes.len() * 2);
+        name.push_str(".nocterm-");
+        for byte in bytes {
+            name.push(char::from(HEX[usize::from(byte >> 4)]));
+            name.push(char::from(HEX[usize::from(byte & 0x0f)]));
+        }
+        name.push_str(".part");
         let fd = match fs::openat(
             directory.file(),
             name.as_str(),
@@ -154,19 +157,17 @@ impl LocalStage for Stage {
         if bytes.len() > 32 * 1024 {
             return Err(LocalFsError::BoundExceeded("stage chunk"));
         }
-        let path = self.directory.path().to_owned();
         self.file_mut()?
             .write_all(bytes)
-            .map_err(|error| LocalFsError::from_io(path, error))?;
+            .map_err(|error| LocalFsError::from_io(self.directory.path(), error))?;
         self.synced = false;
         Ok(())
     }
     fn sync(&mut self) -> LocalResult<()> {
         self.writable()?;
-        let path = self.directory.path().to_owned();
         self.file_mut()?
             .sync_all()
-            .map_err(|error| LocalFsError::from_io(path, error))?;
+            .map_err(|error| LocalFsError::from_io(self.directory.path(), error))?;
         self.synced = true;
         Ok(())
     }

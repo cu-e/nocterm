@@ -107,6 +107,11 @@ impl Process {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn pidfd(&self) -> rustix::io::Result<std::os::fd::OwnedFd> {
+        self.observer.as_ref().unwrap().pidfd()
+    }
+
     pub(super) fn stop(&mut self) -> Option<u32> {
         let mut child = self.child.take()?;
         #[cfg(unix)]

@@ -57,7 +57,7 @@ impl WorkspaceEnvironment for NativeWorkspaceEnvironment {
                 cancel,
                 progress,
             );
-            let snapshot = probe::inspect(commands.as_ref(), &source).await?;
+            let snapshot = probe::observe(commands.as_ref()).await?;
             install(commands.as_ref(), &snapshot, &selections, false).await?;
             probe::inspect(commands.as_ref(), &source).await
         }
@@ -145,10 +145,8 @@ pub(crate) async fn install_created(
         location.to_target().map_err(EnvironmentError::from)?,
         commands.executor(),
     )?;
-    let scoped = commands.with_executor(Arc::new(EnvironmentExec {
-        source: source.clone(),
-    }));
-    let snapshot = probe::inspect(scoped.as_ref(), &source).await?;
+    let scoped = commands.with_executor(Arc::new(EnvironmentExec { source }));
+    let snapshot = probe::observe(scoped.as_ref()).await?;
     if selections.is_empty() {
         return platform::InstallPlatform::new(&snapshot, true)?
             .prepare(scoped.as_ref(), &snapshot, selections)

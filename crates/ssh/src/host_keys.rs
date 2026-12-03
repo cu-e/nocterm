@@ -6,7 +6,10 @@ use russh::keys::{
     ssh_key::known_hosts::{Entry, HostPatterns, Marker},
 };
 use sha1::Sha1;
-use std::{path::PathBuf, sync::Mutex};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
 
 mod replacement;
 static MUTATIONS: Mutex<()> = Mutex::new(());
@@ -45,23 +48,50 @@ impl std::fmt::Display for TrustError {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub(crate) struct HostKeys {
     writable: PathBuf,
-    records: Vec<Recorded>,
+    records: HostKeyRecords,
     snapshots: Vec<replacement::Snapshot>,
     read_only: Vec<PathBuf>,
 }
+
+/// Read-only verification records captured for one link. Only these are needed
+/// by the protocol handler, whose lifetime extends beyond the initial login.
 #[derive(Clone, Debug)]
+pub(crate) struct HostKeyRecords(Arc<Vec<Recorded>>);
+
+#[derive(Debug)]
 struct Recorded {
-    file: PathBuf,
+    file: Arc<Path>,
     line: usize,
     entry: Entry,
 }
 impl HostKeys {
     pub(crate) fn load(writable: PathBuf, read_only: Vec<PathBuf>) -> Result<Self, TrustError> {
+        Self::read(writable, read_only, None)
+    }
+
+    pub(crate) fn load_link(
+        writable: PathBuf,
+        read_only: Vec<PathBuf>,
+        host: &str,
+        port: u16,
+    ) -> Result<Self, TrustError> {
+        let label = host_label(host, port);
+        // Validate the entire store before keeping the records for this link.
+        Self::read(writable, read_only, Some(&label))
+    }
+
+    fn read(
+        writable: PathBuf,
+        read_only: Vec<PathBuf>,
+        label: Option<&str>,
+    ) -> Result<Self, TrustError> {
+        let mut count = 0;
         let mut records = Vec::new();
         let mut snapshots = Vec::new();
+        let mut normalized = String::new();
         for file in std::iter::once(&writable).chain(read_only.iter()) {
             let bytes = match crate::file::read(file, MAX_STORE) {
                 Ok(bytes) => bytes,
@@ -77,20 +107,18 @@ impl HostKeys {
                     });
                 }
             };
-            snapshots.push(
-                replacement::Snapshot::capture(file, bytes.to_vec()).map_err(|error| {
-                    TrustError {
-                        file: file.clone(),
-                        line: None,
-                        reason: error.to_string(),
-                    }
-                })?,
-            );
-            let text = std::str::from_utf8(&bytes).map_err(|error| TrustError {
+            let snapshot =
+                replacement::Snapshot::capture(file, bytes).map_err(|error| TrustError {
+                    file: file.clone(),
+                    line: None,
+                    reason: error.to_string(),
+                })?;
+            let text = std::str::from_utf8(snapshot.bytes()).map_err(|error| TrustError {
                 file: file.clone(),
                 line: None,
                 reason: error.to_string(),
             })?;
+            let record_file = Arc::<Path>::from(file.as_path());
             for (index, line) in text.lines().enumerate() {
                 let number = index + 1;
                 let invalid = |reason: &str| TrustError {
@@ -105,61 +133,37 @@ impl HostKeys {
                 if line.is_empty() || line.starts_with('#') {
                     continue;
                 }
-                if records.len() == MAX_RECORDS {
+                if count == MAX_RECORDS {
                     return Err(invalid("too many host records"));
                 }
-                // The upstream entry parser expects ordinary single spaces. OpenSSH
-                // also accepts tabs and repeated whitespace between these fields.
-                let fields: Vec<_> = line.split_whitespace().collect();
-                let key_start = usize::from(fields[0].starts_with('@'));
-                if fields.len() < key_start + 3 {
-                    return Err(invalid("invalid host record"));
+                let entry = parse_record(line, &mut normalized)
+                    .ok_or_else(|| invalid("invalid host record"))?;
+                count += 1;
+                if label.is_some_and(|label| !host_matches(entry.host_patterns(), label)) {
+                    continue;
                 }
-                let normalized = fields[..key_start + 3].join(" ");
-                let entry: Entry = normalized
-                    .parse()
-                    .map_err(|_| invalid("invalid host record"))?;
                 records.push(Recorded {
-                    file: file.clone(),
+                    file: Arc::clone(&record_file),
                     line: number,
                     entry,
                 });
             }
+            snapshots.push(snapshot);
         }
+        // The handler retains these records for the link's entire lifetime.
+        records.shrink_to_fit();
         Ok(Self {
             writable,
-            records,
+            records: HostKeyRecords(Arc::new(records)),
             snapshots,
             read_only,
         })
     }
+    pub(crate) fn records(&self) -> HostKeyRecords {
+        self.records.clone()
+    }
     pub(crate) fn check(&self, host: &str, port: u16, key: &PublicKey) -> Verdict {
-        let recorded: Vec<_> = self.matching(host, port).collect();
-        if let Some(record) = recorded.iter().find(|record| {
-            record.entry.marker() == Some(&Marker::Revoked)
-                && record.entry.public_key().key_data() == key.key_data()
-        }) {
-            return Verdict::Revoked {
-                known_hosts: record.file.clone(),
-                line: record.line,
-            };
-        }
-        if recorded.iter().any(|record| {
-            record.entry.marker().is_none()
-                && record.entry.public_key().key_data() == key.key_data()
-        }) {
-            return Verdict::Known;
-        }
-        recorded
-            .into_iter()
-            .find(|record| {
-                record.entry.marker().is_none()
-                    && same_kind(&record.entry.public_key().algorithm(), &key.algorithm())
-            })
-            .map_or(Verdict::Unknown, |record| Verdict::Changed {
-                known_hosts: record.file.clone(),
-                line: record.line,
-            })
+        self.records.check(host, port, key)
     }
     /// The OpenSSH texts of the plain keys recorded for the host, oldest record first.
     pub(crate) fn public_keys(&self, host: &str, port: u16) -> Vec<String> {
@@ -198,16 +202,70 @@ impl HostKeys {
             .map_err(|error| RememberError::Write(error.to_string()))
     }
     fn matching<'a>(&'a self, host: &str, port: u16) -> impl Iterator<Item = &'a Recorded> {
-        let label = if port == 22 {
-            host.to_owned()
-        } else {
-            format!("[{host}]:{port}")
-        };
-        self.records
+        self.records.matching(host, port)
+    }
+}
+
+impl HostKeyRecords {
+    pub(crate) fn check(&self, host: &str, port: u16, key: &PublicKey) -> Verdict {
+        let recorded: Vec<_> = self.matching(host, port).collect();
+        if let Some(record) = recorded.iter().find(|record| {
+            record.entry.marker() == Some(&Marker::Revoked)
+                && record.entry.public_key().key_data() == key.key_data()
+        }) {
+            return Verdict::Revoked {
+                known_hosts: record.file.to_path_buf(),
+                line: record.line,
+            };
+        }
+        if recorded.iter().any(|record| {
+            record.entry.marker().is_none()
+                && record.entry.public_key().key_data() == key.key_data()
+        }) {
+            return Verdict::Known;
+        }
+        recorded
+            .into_iter()
+            .find(|record| {
+                record.entry.marker().is_none()
+                    && same_kind(&record.entry.public_key().algorithm(), &key.algorithm())
+            })
+            .map_or(Verdict::Unknown, |record| Verdict::Changed {
+                known_hosts: record.file.to_path_buf(),
+                line: record.line,
+            })
+    }
+    fn matching<'a>(&'a self, host: &str, port: u16) -> impl Iterator<Item = &'a Recorded> {
+        let label = host_label(host, port);
+        self.0
             .iter()
             .filter(move |record| host_matches(record.entry.host_patterns(), &label))
     }
 }
+/// The upstream parser expects single spaces between the required fields.
+/// OpenSSH also accepts tabs and repeated whitespace and ignores the comment.
+fn parse_record(line: &str, normalized: &mut String) -> Option<Entry> {
+    let mut fields = line.split_whitespace();
+    let first = fields.next()?;
+    let remaining = if first.starts_with('@') { 3 } else { 2 };
+    normalized.clear();
+    normalized.push_str(first);
+    for _ in 0..remaining {
+        normalized.push(' ');
+        normalized.push_str(fields.next()?);
+    }
+    normalized.parse().ok()
+}
+
+/// The host as known-hosts files spell it.
+pub(crate) fn host_label(host: &str, port: u16) -> String {
+    if port == nocterm_session::DEFAULT_PORT {
+        host.to_owned()
+    } else {
+        format!("[{host}]:{port}")
+    }
+}
+
 fn host_matches(patterns: &HostPatterns, host: &str) -> bool {
     match patterns {
         HostPatterns::HashedName { salt, hash } => Hmac::<Sha1>::new_from_slice(salt)
@@ -275,6 +333,15 @@ mod tests {
         HostKeys::load(
             dir.join("known_hosts"),
             vec![dir.join("system_known_hosts")],
+        )
+        .unwrap()
+    }
+    fn load_link(dir: &Path, host: &str, port: u16) -> HostKeys {
+        HostKeys::load_link(
+            dir.join("known_hosts"),
+            vec![dir.join("system_known_hosts")],
+            host,
+            port,
         )
         .unwrap()
     }
@@ -358,7 +425,7 @@ mod tests {
         let system = dir.path().join("system_known_hosts");
         fs::write(&system, format!("@revoked *.com,!safe.com {KEY_A}\n")).unwrap();
         assert_eq!(
-            load(dir.path()).check("example.com", 22, &key(KEY_A)),
+            load_link(dir.path(), "example.com", 22).check("example.com", 22, &key(KEY_A)),
             Verdict::Revoked {
                 known_hosts: system,
                 line: 1
@@ -375,20 +442,20 @@ mod tests {
         fs::write(
             dir.path().join("known_hosts"),
             format!(
-                "*.example.com,alias,!bad.example.com\t{KEY_A}\n[*.example.com]:2222 {KEY_B}\n"
+                "*.example.com,alias,!bad.example.com\t{KEY_A} comment with extra fields\n[*.example.com]:2222\u{2003} {KEY_B}\n"
             ),
         )
         .unwrap();
-        let hosts = load(dir.path());
         for host in ["a.example.com", "A.EXAMPLE.COM", "alias"] {
+            let hosts = load_link(dir.path(), host, 22);
             assert_eq!(hosts.check(host, 22, &key(KEY_A)), Verdict::Known);
         }
         assert_eq!(
-            hosts.check("bad.example.com", 22, &key(KEY_A)),
+            load_link(dir.path(), "bad.example.com", 22).check("bad.example.com", 22, &key(KEY_A)),
             Verdict::Unknown
         );
         assert_eq!(
-            hosts.check("a.example.com", 2222, &key(KEY_B)),
+            load_link(dir.path(), "a.example.com", 2222).check("a.example.com", 2222, &key(KEY_B)),
             Verdict::Known
         );
         assert!(glob(b"ab?*d", b"abczzzD"));
@@ -403,16 +470,16 @@ mod tests {
             format!("|1|YWFhYWFhYWFhYWFhYWFhYWFhYWE=|lMugv7ii5/R8LZHkQxdKDhSoGRY= {KEY_A}\n");
         fs::write(dir.path().join("known_hosts"), &hashed).unwrap();
         assert_eq!(
-            load(dir.path()).check("example.com", 22, &key(KEY_A)),
+            load_link(dir.path(), "example.com", 22).check("example.com", 22, &key(KEY_A)),
             Verdict::Known
         );
         assert_eq!(
-            load(dir.path()).check("other.com", 22, &key(KEY_A)),
+            load_link(dir.path(), "other.com", 22).check("other.com", 22, &key(KEY_A)),
             Verdict::Unknown
         );
         fs::write(dir.path().join("known_hosts"), format!("@revoked {hashed}")).unwrap();
         assert!(matches!(
-            load(dir.path()).check("example.com", 22, &key(KEY_A)),
+            load_link(dir.path(), "example.com", 22).check("example.com", 22, &key(KEY_A)),
             Verdict::Revoked { .. }
         ));
         fs::write(
@@ -421,7 +488,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            load(dir.path()).check("example.com", 2222, &key(KEY_A)),
+            load_link(dir.path(), "example.com", 2222).check("example.com", 2222, &key(KEY_A)),
             Verdict::Known
         );
         assert_eq!(
@@ -437,6 +504,25 @@ mod tests {
             load(dir.path()).check("example.com", 22, &key(KEY_A)),
             Verdict::Unknown
         );
+    }
+    #[test]
+    fn unrelated_records_count_towards_the_limit_across_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let writable = dir.path().join("known_hosts");
+        let system = dir.path().join("system_known_hosts");
+        let other = format!("unrelated.example {KEY_A}\n");
+        fs::write(&writable, other.repeat(MAX_RECORDS)).unwrap();
+        assert_eq!(
+            load_link(dir.path(), "my.example", 22).check("my.example", 22, &key(KEY_A)),
+            Verdict::Unknown
+        );
+        fs::write(&system, format!("# comment\nmy.example {KEY_A}\n")).unwrap();
+        let error =
+            HostKeys::load_link(writable, vec![system.clone()], "my.example", 22).unwrap_err();
+        assert!(error.to_string().contains(&format!(
+            "{} (line 2): too many host records",
+            system.display()
+        )));
     }
     #[test]
     fn damaged_nonregular_or_oversized_stores_fail_closed() {

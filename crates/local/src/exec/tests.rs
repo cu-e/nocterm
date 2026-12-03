@@ -12,6 +12,124 @@ fn collect(mut output: ExecOutput) -> String {
     })
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "native performance measurement; run alone with --ignored --nocapture"]
+fn idle_native_commands_benchmark() {
+    fn worker_counters() -> (u64, u64, u64) {
+        let mut counters = (0, 0, 0);
+        for worker in std::fs::read_dir("/proc/self/task").unwrap() {
+            let worker = worker.unwrap().path();
+            let Ok(name) = std::fs::read_to_string(worker.join("comm")) else {
+                continue;
+            };
+            if !matches!(
+                name.trim_end(),
+                "nocterm-exec-ou" | "nocterm-exec-er" | "nocterm-exec-wa"
+            ) {
+                continue;
+            }
+            // A worker can exit while cancellation is being observed.
+            let Ok(times) = std::fs::read_to_string(worker.join("schedstat")) else {
+                continue;
+            };
+            let fields: Vec<u64> = times
+                .split_whitespace()
+                .map(|field| field.parse().unwrap())
+                .collect();
+            counters.0 += fields[0];
+            counters.1 += fields[2];
+            counters.2 += 1;
+        }
+        counters
+    }
+    for count in [1, 16] {
+        let executor = LocalExec::default();
+        let jobs: Vec<_> = (0..count)
+            .map(|_| {
+                block_on(
+                    executor.exec(
+                        ExecRequest::new("sh")
+                            .arg("-c")
+                            .arg("echo ready; exec sleep 30"),
+                    ),
+                )
+                .unwrap()
+            })
+            .collect();
+        let mut jobs = jobs;
+        for job in &mut jobs {
+            assert_eq!(block_on(job.next()).as_deref(), Some(&b"ready\n"[..]));
+        }
+        thread::sleep(Duration::from_millis(200));
+        let before = worker_counters();
+        assert_eq!(before.2, count * 3);
+        let started = Instant::now();
+        thread::sleep(Duration::from_secs(2));
+        let after = worker_counters();
+        assert_eq!(after.2, before.2);
+        writeln!(
+            std::io::stdout().lock(),
+            "{count} quiet commands over {:.3}s: {:.3}ms worker CPU, {} scheduler slices",
+            started.elapsed().as_secs_f64(),
+            (after.0 - before.0) as f64 / 1_000_000.,
+            after.1 - before.1
+        )
+        .unwrap();
+        drop(jobs);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while worker_counters().2 != 0 {
+            assert!(
+                Instant::now() < deadline,
+                "idle worker cancellation stalled"
+            );
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "native performance measurement; run alone with --ignored --nocapture"]
+fn measure_native_command_exit_with_inherited_pipes() {
+    use nix::{sys::stat::Mode, unistd::mkfifo};
+
+    let directory = tempfile::tempdir().unwrap();
+    let trigger = directory.path().join("trigger");
+    mkfifo(&trigger, Mode::S_IRUSR | Mode::S_IWUSR).unwrap();
+    let exec = LocalExec::default();
+    let mut timings = Vec::new();
+    for sample in 0..20 {
+        let request = ExecRequest::new("sh")
+            .args([
+                "-c",
+                "sleep 10 & printf 'ready\\n'; IFS= read -r trigger < \"$1\"; exit 7",
+                "measure",
+            ])
+            .arg(trigger.to_str().unwrap());
+        let mut output = block_on(exec.exec(request)).unwrap();
+        assert_eq!(block_on(output.next()).as_deref(), Some(&b"ready\n"[..]));
+        let mut signal = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&trigger)
+            .unwrap();
+        thread::sleep(Duration::from_millis(180 + (sample * 37) % 100));
+        let started = Instant::now();
+        signal.write_all(b"go\n").unwrap();
+        let exit = block_on(output.exit());
+        timings.push(started.elapsed());
+        assert_eq!(exit.status, Some(7));
+    }
+    timings.sort_unstable();
+    writeln!(
+        std::io::stdout().lock(),
+        "FIFO release to collected exit with inherited pipes: p50 {:.3}ms p95 {:.3}ms",
+        timings[timings.len() / 2].as_secs_f64() * 1_000.,
+        timings[timings.len() * 95 / 100 - 1].as_secs_f64() * 1_000.
+    )
+    .unwrap();
+}
+
 #[test]
 fn runs_a_script_from_its_input() {
     let request = ExecRequest::new("sh")
@@ -35,6 +153,29 @@ fn dropping_the_output_stops_the_program_and_its_children() {
     drop(output);
     thread::sleep(Duration::from_millis(600));
     assert!(!file.exists(), "the background child was stopped too");
+}
+
+#[test]
+fn revoking_a_running_command_stops_its_children_while_its_output_is_retained() {
+    use nocterm_session::testing::ScriptedConnectionSource;
+
+    let marker = tempfile::tempdir().unwrap();
+    let file = marker.path().join("alive");
+    let source = ScriptedConnectionSource::default();
+    let exec = ScopedLocalExec::new(source.source());
+    let request = ExecRequest::new("sh")
+        .args([
+            "-c",
+            "(sleep 0.5; touch \"$1\") & echo started; wait",
+            "revocation",
+        ])
+        .arg(file.to_str().unwrap());
+    let mut output = block_on(exec.exec(request)).unwrap();
+    assert_eq!(block_on(output.next()).as_deref(), Some(&b"started\n"[..]));
+    source.revoke();
+    thread::sleep(Duration::from_millis(700));
+    assert!(!file.exists());
+    assert_eq!(block_on(output.next()), None);
 }
 
 #[test]

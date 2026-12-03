@@ -634,12 +634,29 @@ fn background_hangup_ignoring_job_cannot_block_close() {
 #[cfg(unix)]
 #[test]
 fn large_input_survives_nonblocking_backpressure_without_partial_writes() {
+    measure_pty_input(500_000, "sleep 0.2;");
+}
+
+#[test]
+#[ignore = "native PTY performance fixture; run alone in both builds"]
+fn measure_large_input_delivery_to_a_native_pty() {
+    for _ in 0..9 {
+        let elapsed = measure_pty_input(1024 * 1024, "");
+        writeln!(
+            std::io::stdout().lock(),
+            "1 MiB input delivery: {:.3} ms",
+            elapsed.as_secs_f64() * 1_000.0
+        )
+        .unwrap();
+    }
+}
+
+fn measure_pty_input(count: usize, delay: &str) -> std::time::Duration {
+    let command =
+        format!("stty raw -echo; printf ready-input; {delay} head -c {count} | tr -cd x | wc -c");
     let launch = ShellLaunch {
         program: Some("/bin/sh".into()),
-        args: vec![
-            "-c".into(),
-            "stty raw -echo; printf ready-input; sleep 0.2; head -c 500000 | wc -c".into(),
-        ],
+        args: vec!["-c".into(), command],
         integration: false,
         ..Default::default()
     };
@@ -651,23 +668,26 @@ fn large_input_survives_nonblocking_backpressure_without_partial_writes() {
             out.extend(bytes);
         }
     }
-    assert!(session.input(vec![b'x'; 500_000]));
+    let input = vec![b'x'; count];
+    let start = std::time::Instant::now();
+    assert!(session.input(input));
     out.clear();
-    loop {
-        match next(&rx) {
-            Event::Output(bytes) => out.extend(bytes),
-            Event::Closed(reason) => {
-                assert_eq!(reason, CloseReason::Exited(Some(0)));
-                break;
+    let received = loop {
+        if let Event::Output(bytes) = next(&rx) {
+            out.extend(bytes);
+            if out.ends_with(b"\n") {
+                break start.elapsed();
             }
-            _ => {}
+        }
+    };
+    loop {
+        if let Event::Closed(reason) = next(&rx) {
+            assert_eq!(reason, CloseReason::Exited(Some(0)));
+            break;
         }
     }
-    assert!(
-        String::from_utf8_lossy(&out).contains("500000"),
-        "lost/repeated input bytes: {}",
-        String::from_utf8_lossy(&out)
-    );
+    assert_eq!(String::from_utf8_lossy(&out).trim(), count.to_string());
+    received
 }
 
 #[cfg(target_os = "linux")]

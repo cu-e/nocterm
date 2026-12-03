@@ -120,6 +120,84 @@ fn typed_metadata_missing_permission_and_malformed_names_are_preserved() {
     response(&exec, Engine::Docker, vec![255, 0], 0);
     assert!(block_on(fs.read_dir("/")).is_err());
 }
+
+#[test]
+fn container_listings_require_complete_name_metadata_pairs() {
+    let exec = FakeExec::default();
+    let fs = open(&exec, Engine::Docker);
+    ready(&exec, Engine::Docker);
+    response(&exec, Engine::Docker, vec![], 0);
+    assert!(block_on(fs.read_dir("/directory")).unwrap().is_empty());
+    for malformed in [
+        &b"entry\0"[..],
+        &b"entry\x001:2:81a4:3:644:1:2:5"[..],
+        &b"\x001:2:81a4:3:644:1:2:5\0"[..],
+        &b"entry\x001:2:81a4:3:644:1:2\0"[..],
+        &b"entry\x001:2:81a4:3:644:1:2:5:extra\0"[..],
+    ] {
+        response(&exec, Engine::Docker, malformed, 0);
+        assert!(block_on(fs.read_dir("/directory")).is_err());
+    }
+    response(&exec, Engine::Docker, b"1:2:81a4:3:644:1:2:".to_vec(), 0);
+    let metadata = block_on(fs.metadata("/directory/entry")).unwrap();
+    assert_eq!(metadata.size, Some(3));
+    assert_eq!(metadata.modified, None);
+}
+
+#[test]
+#[ignore = "release profile for large container directory listings through RemoteFs"]
+fn measure_container_directory_listing() {
+    use nocterm_session::EntryKind;
+    use std::io::Write as _;
+    let count = std::env::var("NOCTERM_PROFILE_DIRECTORY_COUNT")
+        .map_or(Ok(4096), |count| count.parse::<usize>())
+        .unwrap();
+    assert!((1..=100_000).contains(&count));
+    let exec = FakeExec::default();
+    let filesystem = open(&exec, Engine::Docker);
+    ready(&exec, Engine::Docker);
+    response(&exec, Engine::Docker, b"/root".to_vec(), 0);
+    assert_eq!(block_on(filesystem.home()).unwrap(), "/root");
+    let mut payload = Vec::new();
+    for index in 0..count {
+        write!(&mut payload, "entry-{index:06}\0").unwrap();
+        let mode = match index % 3 {
+            0 => "81a4",
+            1 => "41ed",
+            _ => "a1ff",
+        };
+        write!(&mut payload, "1:2:{mode}:{index}:644:1:2:5\0").unwrap();
+    }
+    let mut samples = std::array::from_fn::<_, 25, _>(|_| {
+        response(&exec, Engine::Docker, payload.clone(), 0);
+        let started = std::time::Instant::now();
+        let entries = block_on(filesystem.read_dir("/directory")).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(entries.len(), count);
+        for (index, entry) in entries.iter().enumerate() {
+            assert_eq!(entry.name, format!("entry-{index:06}"));
+            assert_eq!(entry.size, Some(index as u64));
+            assert_eq!(entry.is_symlink, index % 3 == 2);
+            assert_eq!(
+                entry.kind,
+                match index % 3 {
+                    0 => EntryKind::File,
+                    1 => EntryKind::Directory,
+                    _ => EntryKind::Other,
+                }
+            );
+        }
+        elapsed
+    });
+    samples.sort_unstable();
+    writeln!(
+        std::io::stdout().lock(),
+        "entries={count} listing_p50={:?} listing_max={:?}",
+        samples[12],
+        samples[24]
+    )
+    .unwrap();
+}
 #[test]
 fn upload_collision_seals_writes_and_allows_same_parent_publication_retry() {
     let exec = FakeExec::default();
@@ -230,6 +308,45 @@ fn download_refuses_special_files_and_detects_truncation() {
     assert!(block_on(download.read(8)).is_err());
 }
 
+#[test]
+fn download_preserves_first_byte_across_admission_and_chunk_boundaries() {
+    let exec = FakeExec::default();
+    let fs = open(&exec, Engine::Docker);
+    ready(&exec, Engine::Docker);
+    for (chunks, expected) in [
+        (vec![&b"0\0"[..]], &b""[..]),
+        (vec![&b"1\0"[..], &b"x"[..]], &b"x"[..]),
+        (
+            vec![&b"1"[..], &b"2\0abc"[..], &b"defghijkl"[..]],
+            &b"abcdefghijkl"[..],
+        ),
+        (vec![&b"5\0abcde"[..]], &b"abcde"[..]),
+    ] {
+        let sink = exec.queue_stream("docker exec");
+        for chunk in chunks {
+            assert_eq!(sink.send(chunk.to_vec()).now_or_never(), Some(true));
+        }
+        sink.finish(ExecExit {
+            status: Some(0),
+            stderr: String::new(),
+        });
+        drop(sink);
+        let mut download = block_on(fs.download("/file")).unwrap();
+        let mut actual = Vec::new();
+        for max in [1, 3, 2, 32768].into_iter().cycle() {
+            let bytes = block_on(download.read(max)).unwrap();
+            assert!(bytes.len() <= max);
+            if bytes.is_empty() {
+                break;
+            }
+            actual.extend(bytes);
+        }
+        assert_eq!(actual, expected);
+        assert!(block_on(download.read(1)).unwrap().is_empty());
+        block_on(download.close()).unwrap();
+    }
+}
+
 async fn observed(exec: &FakeExec, count: usize) {
     for _ in 0..1000 {
         if exec.requests().len() >= count {
@@ -337,4 +454,66 @@ fn an_upload_batch_uses_one_acknowledged_container_command() {
     assert_eq!(requests[3].stdin.as_ref().unwrap().len(), 262144);
     response(&exec, Engine::Docker, vec![], 0);
     block_on(upload.cancel()).unwrap();
+}
+
+#[test]
+#[ignore = "release profile of container download through RemoteFs"]
+fn measure_container_download() {
+    use std::{io::Write as _, time::Instant};
+    let read_size = std::env::var("NOCTERM_PROFILE_READ_SIZE")
+        .map_or(Ok(32768), |size| size.parse::<usize>())
+        .unwrap();
+    let output_size = std::env::var("NOCTERM_PROFILE_OUTPUT_SIZE")
+        .map_or(Ok(32768), |size| size.parse::<usize>())
+        .unwrap();
+    assert!((1..=32768).contains(&read_size));
+    assert!((1..=256 * 1024).contains(&output_size));
+    let data: Vec<_> = (0..8 * 1024 * 1024 + 33)
+        .map(|index| (index % 251) as u8)
+        .collect();
+    let exec = FakeExec::default();
+    let fs = open(&exec, Engine::Docker);
+    ready(&exec, Engine::Docker);
+    response(&exec, Engine::Docker, b"/root".to_vec(), 0);
+    assert_eq!(block_on(fs.home()).unwrap(), "/root");
+    let mut samples = Vec::new();
+    let mut reads = 0usize;
+    for _ in 0..7 {
+        let sink = exec.queue_stream("docker exec");
+        let started = Instant::now();
+        std::thread::scope(|scope| {
+            let source = &data;
+            let producer = scope.spawn(move || {
+                block_on(async {
+                    assert!(sink.send(format!("{}\0", source.len()).into_bytes()).await);
+                    for chunk in source.chunks(output_size) {
+                        assert!(sink.send(chunk.to_vec()).await);
+                    }
+                    sink.finish(ExecExit {
+                        status: Some(0),
+                        stderr: String::new(),
+                    });
+                });
+            });
+            let mut download = block_on(fs.download("/large")).unwrap();
+            let mut actual = Vec::with_capacity(data.len());
+            loop {
+                let chunk = block_on(download.read(read_size)).unwrap();
+                assert!(chunk.len() <= read_size);
+                if chunk.is_empty() {
+                    break;
+                }
+                reads += 1;
+                actual.extend(chunk);
+            }
+            block_on(download.close()).unwrap();
+            producer.join().unwrap();
+            samples.push(started.elapsed());
+            assert_eq!(actual, data);
+        });
+    }
+    samples.sort_unstable();
+    writeln!(std::io::stdout().lock(),
+        "output_size={output_size} read_size={read_size} reads={reads} transfer_p50={:?} transfer_max={:?}",
+        samples[3], samples[6]).unwrap();
 }

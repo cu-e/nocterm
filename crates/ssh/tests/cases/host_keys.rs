@@ -43,6 +43,87 @@ async fn a_new_host_is_confirmed_once_and_remembered() {
 }
 
 #[tokio::test]
+async fn a_known_connection_survives_server_rekey() {
+    let Some(sshd) = Sshd::start_with("RekeyLimit 32K") else {
+        return;
+    };
+    let key = fs::read_to_string(sshd.root().join("host_key.pub")).unwrap();
+    fs::write(
+        sshd.root().join("known_hosts"),
+        format!("{} {key}", sshd.host_label()),
+    )
+    .unwrap();
+    let transport = sshd.transport("plain");
+    let session = transport.open(sshd.request());
+    connect(&session, no_prompts).await;
+
+    let path = sshd.root().join("payload");
+    let expected = vec![b'x'; 256 * 1024];
+    fs::write(&path, &expected).unwrap();
+    let remote = session.fs().unwrap();
+    let mut download = remote.download(path.to_str().unwrap()).await.unwrap();
+    let mut actual = Vec::new();
+    loop {
+        let chunks = download.read_batch(32 * 1024, 8).await.unwrap();
+        if chunks.is_empty() {
+            break;
+        }
+        actual.extend(chunks.into_iter().flatten());
+    }
+    download.close().await.unwrap();
+    assert_eq!(actual, expected);
+    assert!(session.input("printf 'after-%s\\n' rekey\r"));
+    output_containing(&session, "after-rekey").await;
+    session.close();
+    assert_eq!(
+        closed(&session, no_prompts).await,
+        CloseReason::ClosedByUser
+    );
+    let log = fs::read_to_string(sshd.root().join("sshd.log")).unwrap();
+    assert!(log.matches("SSH2_MSG_NEWKEYS sent").count() >= 2, "{log}");
+}
+
+#[tokio::test]
+async fn negotiated_ciphers_keep_single_cipher_servers_compatible() {
+    const AES: &str = "aes256-gcm@openssh.com";
+    const CHACHA: &str = "chacha20-poly1305@openssh.com";
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    let accelerated = std::arch::is_x86_feature_detected!("aes")
+        && std::arch::is_x86_feature_detected!("pclmulqdq");
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    let accelerated = false;
+
+    for (offered, expected) in [
+        (
+            format!("{CHACHA},{AES}"),
+            if accelerated { AES } else { CHACHA },
+        ),
+        (AES.to_owned(), AES),
+        (CHACHA.to_owned(), CHACHA),
+    ] {
+        let Some(sshd) = Sshd::start_with(&format!("Ciphers {offered}")) else {
+            return;
+        };
+        let transport = sshd.transport("plain");
+        let session = transport.open(sshd.request());
+        connect(&session, accept).await;
+        session.close();
+        assert_eq!(
+            closed(&session, no_prompts).await,
+            CloseReason::ClosedByUser
+        );
+
+        let log = fs::read_to_string(sshd.root().join("sshd.log")).unwrap();
+        for direction in ["client->server", "server->client"] {
+            assert!(
+                log.contains(&format!("kex: {direction} cipher: {expected}")),
+                "{log}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
 async fn revoked_host_key_cannot_be_accepted_or_reach_authentication() {
     let Some(sshd) = Sshd::start() else { return };
     let key = fs::read_to_string(sshd.root().join("host_key.pub")).unwrap();
@@ -66,17 +147,19 @@ async fn revoked_host_key_cannot_be_accepted_or_reach_authentication() {
 #[tokio::test]
 async fn malformed_host_trust_store_never_becomes_an_unknown_host_prompt() {
     let Some(sshd) = Sshd::start() else { return };
-    fs::write(
-        sshd.root().join("known_hosts"),
-        format!("{} ssh-ed25519 invalid-key", sshd.host_label()),
-    )
-    .unwrap();
     let transport = sshd.transport("plain");
-    let session = transport.open(sshd.request());
-    let reason = closed(&session, no_prompts).await;
-    assert!(
-        matches!(reason, CloseReason::Failed(SessionError::Other(message)) if message.contains("cannot verify host keys"))
-    );
+    for host in [sshd.host_label(), "unrelated.example".into()] {
+        fs::write(
+            sshd.root().join("known_hosts"),
+            format!("# comment\n{host} ssh-ed25519 invalid-key"),
+        )
+        .unwrap();
+        let session = transport.open(sshd.request());
+        let reason = closed(&session, no_prompts).await;
+        assert!(
+            matches!(reason, CloseReason::Failed(SessionError::Other(message)) if message.contains("(line 2): invalid host record"))
+        );
+    }
 }
 
 #[tokio::test]

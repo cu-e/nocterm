@@ -65,22 +65,40 @@ impl Readiness {
         Ok(())
     }
 
-    pub(super) fn wait(&self) -> io::Result<()> {
-        let mut descriptors = vec![
-            PollFd::new(self.pty.as_fd(), PollFlags::POLLIN),
-            PollFd::new(self.closing.as_fd(), PollFlags::POLLIN),
-        ];
-        if let Some(leader) = &self.leader {
-            descriptors.push(PollFd::new(leader.as_fd(), PollFlags::POLLIN));
+    pub(super) fn wait_readable(&self) -> io::Result<()> {
+        self.wait(PollFlags::POLLIN, false).map(|_| ())
+    }
+
+    pub(super) fn wait_writable(&self, restricted: bool) -> io::Result<()> {
+        if self.wait(PollFlags::POLLOUT, restricted)? {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "PTY closed"));
         }
-        let timeout = if self.leader.is_some() {
+        Ok(())
+    }
+
+    fn wait(&self, interest: PollFlags, restricted: bool) -> io::Result<bool> {
+        let pty = PollFd::new(self.pty.as_fd(), interest);
+        let closing = PollFd::new(self.closing.as_fd(), PollFlags::POLLIN);
+        // Authority revocation has no descriptor, so restricted writes still recheck it.
+        let timeout = if self.leader.is_some() && !restricted {
             PollTimeout::NONE
         } else {
             PollTimeout::from(10u16)
         };
-        match poll(&mut descriptors, timeout) {
-            Ok(_) | Err(Errno::EINTR) => Ok(()),
-            Err(error) => Err(error.into()),
+        if let Some(leader) = &self.leader {
+            let leader = PollFd::new(leader.as_fd(), PollFlags::POLLIN);
+            return wait(&mut [pty, closing, leader], timeout);
         }
+        wait(&mut [pty, closing], timeout)
+    }
+}
+
+fn wait(descriptors: &mut [PollFd<'_>], timeout: PollTimeout) -> io::Result<bool> {
+    match poll(descriptors, timeout) {
+        Ok(_) => Ok(descriptors[1..]
+            .iter()
+            .any(|fd| fd.revents().is_some_and(|events| !events.is_empty()))),
+        Err(Errno::EINTR) => Ok(false),
+        Err(error) => Err(error.into()),
     }
 }

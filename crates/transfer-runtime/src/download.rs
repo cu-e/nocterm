@@ -4,7 +4,7 @@ use crate::{
 };
 use nocterm_session::{
     fs::UploadMode,
-    local_fs::{LocalFsError, LocalStage, PublicationOutcome},
+    local_fs::{LocalFsError, LocalResult, LocalStage, PublicationOutcome},
 };
 use nocterm_transfers::{
     CollisionPolicy, LimitKind, TransferCause, TransferEvent, TransferIssue, TransferOperation,
@@ -43,35 +43,30 @@ impl StageWriter {
         self.stage = Some(stage);
         result.map_err(Into::into)
     }
-    async fn sync(&mut self, work: &Work) -> Result<(), TransferCause> {
-        let mut stage = self.take()?;
-        let (stage, result) = work
-            .state()
-            .blocking()
-            .call(work.cancel(), move || {
-                let result = stage.sync();
-                Ok((stage, result))
-            })
-            .await?;
-        self.stage = Some(stage);
-        result.map_err(Into::into)
-    }
     async fn publish(
         &mut self,
         work: &Work,
         name: OsString,
-    ) -> Result<PublicationOutcome, TransferCause> {
+        needs_sync: bool,
+    ) -> Result<LocalResult<PublicationOutcome>, TransferCause> {
         let mut stage = self.take()?;
         let mode = if work.batch().request().collisions() == CollisionPolicy::Replace {
             UploadMode::Replace
         } else {
             UploadMode::Create
         };
+        let cancel = work.cancel();
         let (stage, result) = work
             .state()
             .blocking()
-            .call(work.cancel(), move || {
-                let result = stage.publish(&name, mode);
+            .call(cancel.clone(), move || {
+                let ready = if needs_sync {
+                    stage.sync().and_then(|()| cancel.check())
+                } else {
+                    Ok(())
+                };
+                // Only errors from publication can select a collision retry.
+                let result = ready.map(|()| stage.publish(&name, mode));
                 Ok((stage, result))
             })
             .await?;
@@ -133,10 +128,7 @@ async fn receive(
         .map_err(|(_, cause)| cause);
     let closed = reader.close().await.map_err(TransferCause::from);
     match result {
-        Ok(()) => {
-            closed?;
-            stage.sync(work).await
-        }
+        Ok(()) => closed,
         Err(cause) => {
             if let Err(cleanup) = closed {
                 work.batch().event(TransferEvent::Notice(issue(
@@ -167,8 +159,12 @@ async fn publish(
     mut _reservation: reservations::Reservation,
     mut number: u32,
 ) -> Result<FileOutcome, TransferCause> {
+    let mut needs_sync = true;
     loop {
-        match stage.publish(work, name.clone()).await {
+        match stage
+            .publish(work, name.clone(), std::mem::take(&mut needs_sync))
+            .await?
+        {
             Ok(PublicationOutcome::Published) => return Ok(FileOutcome::Completed),
             Ok(PublicationOutcome::PublishedWithWarning(warning)) => {
                 work.batch().event(TransferEvent::Notice(issue(
@@ -178,12 +174,12 @@ async fn publish(
                 )));
                 return Ok(FileOutcome::Completed);
             }
-            Err(TransferCause::Local(LocalFsError::AlreadyExists(_)))
+            Err(LocalFsError::AlreadyExists(_))
                 if work.batch().request().collisions() == CollisionPolicy::Skip =>
             {
                 return Ok(FileOutcome::Skipped(None));
             }
-            Err(TransferCause::Local(LocalFsError::AlreadyExists(_)))
+            Err(LocalFsError::AlreadyExists(_))
                 if work.batch().request().collisions() == CollisionPolicy::Rename =>
             {
                 let next = number
@@ -201,7 +197,7 @@ async fn publish(
                 _reservation = next_reservation;
                 number = used;
             }
-            Err(cause) => return Err(cause),
+            Err(cause) => return Err(cause.into()),
         }
     }
     // The named reservation is held until publication or failure exits this scope.

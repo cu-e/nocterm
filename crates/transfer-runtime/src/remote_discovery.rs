@@ -183,7 +183,7 @@ impl RemoteDiscovery {
         self.work.batch().event(TransferEvent::DirectoryPrepared);
         let entries = self
             .work
-            .remote(self.source_fs.read_dir(&node.source))
+            .remote(self.source_fs.read_dir_for_walk(&node.source))
             .await?;
         let bytes = entries.iter().fold(0usize, |total, entry| {
             total.saturating_add(entry.name.len())

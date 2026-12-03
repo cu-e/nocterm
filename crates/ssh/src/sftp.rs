@@ -30,7 +30,7 @@ const MAX_ENTRY_NAME: usize = 4096;
 
 pub(crate) enum FsRequest {
     Home(Answer<String>),
-    ReadDir(String, Answer<Vec<DirEntry>>),
+    ReadDir(String, ListingPurpose, Answer<Vec<DirEntry>>),
     Stat(String, Answer<Option<DirEntry>>),
     Metadata(String, Answer<FileMetadata>),
     Rename(String, String, Answer<()>),
@@ -48,6 +48,10 @@ pub(crate) enum FsRequest {
     Read(Uuid, usize, Answer<Vec<u8>>),
     ReadBatch(Uuid, usize, usize, Answer<Vec<Vec<u8>>>),
     CloseDownload(Uuid, Answer<()>),
+}
+pub(crate) enum ListingPurpose {
+    Browse,
+    Walk,
 }
 enum Cleanup {
     Upload(Uuid),
@@ -83,6 +87,11 @@ pub(crate) fn channel(source: nocterm_session::ConnectionSource) -> (SshFs, FsRe
     )
 }
 impl SshFs {
+    fn read_directory(&self, path: &str, purpose: ListingPurpose) -> FsFuture<Vec<DirEntry>> {
+        let path = path.to_owned();
+        self.request(move |reply| FsRequest::ReadDir(path, purpose, reply))
+    }
+
     fn request<T: Send + 'static>(
         &self,
         request: impl FnOnce(Answer<T>) -> FsRequest + Send + 'static,
@@ -133,8 +142,10 @@ impl RemoteFs for SshFs {
         self.request(FsRequest::Home)
     }
     fn read_dir(&self, path: &str) -> FsFuture<Vec<DirEntry>> {
-        let path = path.to_owned();
-        self.request(move |reply| FsRequest::ReadDir(path, reply))
+        self.read_directory(path, ListingPurpose::Browse)
+    }
+    fn read_dir_for_walk(&self, path: &str) -> FsFuture<Vec<DirEntry>> {
+        self.read_directory(path, ListingPurpose::Walk)
     }
     fn stat(&self, path: &str) -> FsFuture<Option<DirEntry>> {
         let path = path.to_owned();

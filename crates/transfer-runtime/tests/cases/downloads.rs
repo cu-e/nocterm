@@ -10,7 +10,11 @@ use nocterm_transfers::{
 };
 use std::{
     ffi::OsStr,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
     time::Duration,
 };
 
@@ -78,6 +82,15 @@ fn local_publication_is_invisible_until_complete_and_collision_choices_keep_old_
 #[test]
 fn late_local_collision_renames_the_same_synced_stage_without_reopening_the_reader() {
     let fixture = Fixture::new();
+    let syncs = Arc::new(AtomicUsize::new(0));
+    let observed_syncs = syncs.clone();
+    fixture
+        .local
+        .observe_local(Arc::new(move |operation, _: &std::path::Path| {
+            if operation == FsOperation::Sync {
+                observed_syncs.fetch_add(1, Ordering::Relaxed);
+            }
+        }));
     fixture.remote.seed_file("/file.txt", b"incoming").unwrap();
     let gate = Gate::pending();
     fixture
@@ -105,6 +118,7 @@ fn late_local_collision_renames_the_same_synced_stage_without_reopening_the_read
     assert_eq!(fixture.local_bytes("file.txt"), b"external");
     assert_eq!(fixture.local_bytes("file (1).txt"), b"incoming");
     assert_eq!(fixture.remote.activity().closed_downloads, 1);
+    assert_eq!(syncs.load(Ordering::Relaxed), 1);
 }
 #[test]
 fn cancelled_or_failed_reads_discard_private_output_and_release_both_handles() {
@@ -226,6 +240,56 @@ fn aliased_held_destination_identity_serializes_same_basename_replace() {
     assert!(bytes == b"first" || bytes == b"second");
     assert_eq!(fixture.local.activity().live_uploads, 0);
 }
+#[test]
+fn replace_waits_for_the_reserved_local_name_without_repeated_metadata() {
+    let fixture = Fixture::new();
+    fixture.remote.seed_file("/a/same", b"first").unwrap();
+    fixture.remote.seed_file("/b/same", b"second").unwrap();
+    let hold = Gate::pending();
+    for path in ["/a/same", "/b/same"] {
+        fixture
+            .remote
+            .suspend_next(FsOperation::Read, path, hold.clone());
+    }
+    let probes = Arc::new(AtomicUsize::new(0));
+    let observed = probes.clone();
+    let path = native("output/same");
+    fixture
+        .local
+        .observe_local(Arc::new(move |operation, name: &std::path::Path| {
+            if operation == FsOperation::Metadata && name == path {
+                observed.fetch_add(1, Ordering::Relaxed);
+            }
+        }));
+    let id = fixture.download(
+        vec!["/a/same".into(), "/b/same".into()],
+        CollisionPolicy::Replace,
+    );
+
+    wait(|| {
+        nocterm_transfers::TransferRequests::progress(fixture.runtime.as_ref(), id)
+            .unwrap()
+            .discovery_complete
+            && fixture.remote.activity().live_downloads == 1
+    });
+    std::thread::sleep(Duration::from_millis(120));
+    let metadata_requests = probes.load(Ordering::Relaxed);
+    let held = fixture.remote.activity();
+    hold.release();
+
+    let progress = fixture.finished(id);
+    assert_eq!(progress.state, TransferState::Completed);
+    assert_eq!(progress.completed_files, 2);
+    assert_eq!(held.live_downloads, 1);
+    assert_eq!(held.closed_downloads, 0);
+    assert!(
+        metadata_requests <= 2,
+        "expected at most one metadata probe per source while reserved, saw {metadata_requests}"
+    );
+    let contents = fixture.local_bytes("same");
+    assert!(contents == b"first" || contents == b"second");
+}
+
 #[test]
 fn empty_directories_links_special_files_and_hostile_names_are_accounted_without_escape() {
     let fixture = Fixture::new();
@@ -358,18 +422,58 @@ fn failed_reader_close_or_local_sync_never_authorizes_publication() {
             fixture.local.fail_next_local(
                 FsOperation::Sync,
                 native("output"),
-                nocterm_session::local_fs::LocalFsError::from_io(
-                    native("output"),
-                    std::io::Error::other("sync"),
-                ),
+                LocalFsError::AlreadyExists(native("output")),
             );
         }
         let progress =
-            fixture.finished(fixture.download(vec!["/file".into()], CollisionPolicy::Skip));
+            fixture.finished(fixture.download(vec!["/file".into()], CollisionPolicy::Rename));
         assert_eq!(progress.state, TransferState::Failed);
         assert!(LocalFs::open_source(fixture.local.as_ref(), &native("output/file")).is_err());
         assert_eq!(fixture.local.activity().live_uploads, 0);
+        assert_eq!(fixture.local.activity().canceled_uploads, 1);
         assert_eq!(fixture.remote.activity().live_downloads, 0);
+    }
+}
+
+#[test]
+fn cancellation_waits_for_local_io_and_only_keeps_an_admitted_publication() {
+    for blocked in [FsOperation::Sync, FsOperation::Finish] {
+        let fixture = Fixture::new();
+        fixture.remote.seed_file("/file", b"incoming").unwrap();
+        let (started, operation_started) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let released = Mutex::new(released);
+        fixture
+            .local
+            .observe_local(Arc::new(move |operation, _: &std::path::Path| {
+                if operation == blocked {
+                    let _ = started.send(());
+                    let _ = released.lock().unwrap().recv();
+                }
+            }));
+
+        let id = fixture.download(vec!["/file".into()], CollisionPolicy::Skip);
+        operation_started
+            .recv_timeout(Duration::from_secs(10))
+            .unwrap();
+        assert_eq!(fixture.remote.activity().live_downloads, 0);
+        fixture.runtime.cancel(id).unwrap();
+        let progress =
+            nocterm_transfers::TransferRequests::progress(fixture.runtime.as_ref(), id).unwrap();
+        assert!(!progress.state.finished());
+        release.send(()).unwrap();
+
+        let progress = fixture.finished(id);
+        assert_eq!(progress.state, TransferState::Cancelled);
+        let activity = fixture.local.activity();
+        assert_eq!(activity.abandoned_uploads, 0);
+        if blocked == FsOperation::Finish {
+            assert_eq!(progress.completed_files, 1);
+            assert_eq!(fixture.local_bytes("file"), b"incoming");
+        } else {
+            assert_eq!(activity.canceled_uploads, 1);
+            assert!(LocalFs::open_source(fixture.local.as_ref(), &native("output/file")).is_err());
+        }
     }
 }
 

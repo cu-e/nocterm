@@ -3,6 +3,10 @@ mod support;
 use support::*;
 #[path = "cases/downloads.rs"]
 mod downloads;
+#[path = "cases/mixed_storage.rs"]
+mod mixed_storage;
+#[path = "cases/progress.rs"]
+mod progress;
 #[path = "cases/relays.rs"]
 mod relays;
 #[path = "cases/uploads.rs"]
