@@ -3,6 +3,66 @@ use super::*;
 use crate::history_admission::{HistoryAdmissionError, MAX_NORMAL_HISTORY_BYTES};
 
 #[gpui::test]
+fn chat_change_bursts_share_a_pending_catalog_read(cx: &mut TestAppContext) {
+    let (general, _directory, repository, _, _) = scoped_fixture(cx);
+    let project = general.for_scope(project_chat().header.scope);
+    let second_view = project.clone();
+    let mut chat = project_chat();
+    chat.header.title = Some("Initial".into());
+    repository.seed_chat(&chat).unwrap();
+    cx.update(|cx| project.try_reload_history(cx).unwrap());
+    cx.run_until_parked();
+    let before = repository.operations().len();
+    let release = repository.block_next(StorageOperation::Catalog);
+    cx.update(|cx| project.try_reload_history(cx).unwrap());
+    cx.run_until_parked();
+    let mut refused = 0;
+    cx.update(|cx| {
+        for _ in 0..50 {
+            for view in [&project, &second_view] {
+                refused += usize::from(view.history_changed(cx).is_err());
+            }
+        }
+    });
+    cx.run_until_parked();
+    let while_blocked = repository.operations().len() - before;
+    chat.header.title = Some("Latest".into());
+    repository.seed_chat(&chat).unwrap();
+    release.send(Ok(())).unwrap();
+    cx.run_until_parked();
+
+    let total = repository.operations().len() - before;
+    assert_eq!((while_blocked, total, refused), (1, 2, 0));
+    assert_eq!(
+        cx.update(|cx| project.catalog_snapshot(cx).unwrap().rows()[0]
+            .title()
+            .to_owned()),
+        "Latest"
+    );
+}
+
+#[gpui::test]
+fn explicit_reload_covers_a_change_waiting_on_the_older_read(cx: &mut TestAppContext) {
+    let (general, _directory, repository, _, _) = scoped_fixture(cx);
+    let project = general.for_scope(project_chat().header.scope);
+    cx.run_until_parked();
+    let before = repository.operations().len();
+    let release = repository.block_next(StorageOperation::Catalog);
+    cx.update(|cx| project.history_changed(cx).unwrap());
+    cx.run_until_parked();
+    cx.update(|cx| {
+        project.history_changed(cx).unwrap();
+        project.try_reload_history(cx).unwrap();
+    });
+    cx.run_until_parked();
+    release.send(Ok(())).unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(repository.operations().len() - before, 2);
+    assert!(cx.update(|cx| project.catalog_snapshot(cx)).is_some());
+}
+
+#[gpui::test]
 fn catalogs_and_saved_chats_remain_available_with_a_busy_installation(cx: &mut TestAppContext) {
     let (general, _directory, _, _, _) = scoped_fixture(cx);
     cx.run_until_parked();

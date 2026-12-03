@@ -244,6 +244,92 @@ async fn write_foreign(device: &Device, hub: &Arc<MemoryHub>, object_id: &str, t
 }
 
 #[tokio::test]
+async fn a_credential_can_be_read_while_four_dense_lists_wait() {
+    let hub = Arc::new(MemoryHub::default());
+    let (device, _) = device(&hub);
+    let binding = password_binding();
+    let plain = codec::encode("Work", &binding, &Secret::new("pw")).unwrap();
+    let store = Store::new(hub.clone(), device.slot.open().unwrap());
+    let at = store.ensure(VAULT_KIND).await.unwrap();
+    let first = CredentialId::from_bytes([0; 16]);
+    for index in 0..128 {
+        let id = CredentialId::from_bytes([index; 16]);
+        store
+            .put(&at, KIND, &id.to_string(), &plain, 0)
+            .await
+            .unwrap();
+    }
+    let expected = device.ledger.list().await.unwrap();
+    assert_eq!(expected.len(), 128);
+    hub.set_offline(true);
+    tokio::task::yield_now().await;
+
+    let mut lists: Vec<_> = (0..4).map(|_| Box::pin(device.ledger.list())).collect();
+    for list in &mut lists {
+        assert!(futures::poll!(list.as_mut()).is_pending());
+    }
+    let read = std::pin::pin!(device.ledger.get(first, binding));
+    let std::task::Poll::Ready(Ok(secret)) = futures::poll!(read) else {
+        panic!("a credential read has room while the lists are pending");
+    };
+    assert_eq!(secret.expose(), "pw");
+    for list in futures::future::join_all(lists).await {
+        let rows = list.unwrap();
+        assert_eq!(rows.len(), expected.len());
+        assert!(
+            rows.iter()
+                .zip(&expected)
+                .all(|(a, b)| { a.id == b.id && a.label == b.label && a.binding == b.binding })
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_well_formed_credentials_are_listed_and_read() {
+    let hub = Arc::new(MemoryHub::default());
+    let (device, _) = device(&hub);
+    let binding = CredentialBinding::PrivateKey {
+        public_key: "k".into(),
+    };
+    let known = CredentialId::from_bytes([0; 16]);
+    let text = r#"{"label":"Line\nbreak","binding":{"kind":"private_key","public_key":"k"},"secret":"\u03b4\n\"","v":1,"future":true}"#;
+    write_foreign(&device, &hub, &known.to_string(), text).await;
+    let invalid = [
+        r#"{"v":1,"label":"x","binding":{"kind":"private_key","public_key":"k"},"secret":null}"#,
+        r#"{"v":1,"label":"x","binding":{"kind":"private_key","public_key":"k"},"secret":"\uD800"}"#,
+        r#"{"v":1,"label":"x","binding":{"kind":"private_key","public_key":"k"},"secret":"x","secret":"y"}"#,
+        r#"{"v":2,"label":"x","binding":{"kind":"private_key","public_key":"k"},"secret":"x"}"#,
+        r#"[1,"x",{"kind":"private_key","public_key":"k"},"x"]"#,
+    ];
+    let mut hidden = Vec::new();
+    for (index, text) in (1u8..).zip(invalid) {
+        let id = CredentialId::from_bytes([index; 16]);
+        write_foreign(&device, &hub, &id.to_string(), text).await;
+        hidden.push(id);
+    }
+    let listed = device.ledger.list().await.unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, known);
+    assert_eq!(listed[0].label, "Line\nbreak");
+    assert_eq!(listed[0].binding, binding);
+    assert_eq!(
+        device
+            .ledger
+            .get(known, binding.clone())
+            .await
+            .unwrap()
+            .expose(),
+        "δ\n\""
+    );
+    for id in hidden {
+        assert!(matches!(
+            device.ledger.get(id, binding.clone()).await,
+            Err(VaultError::NotFound)
+        ));
+    }
+}
+
+#[tokio::test]
 async fn a_record_of_an_unknown_kind_is_hidden_and_never_changed() {
     let hub = Arc::new(MemoryHub::default());
     let (device, _) = device(&hub);

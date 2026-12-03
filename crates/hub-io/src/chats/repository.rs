@@ -1,30 +1,33 @@
 //! The history of a hub window: the local chats of its account and the hub's chats.
 //!
 //! Local chats stay in the local repository. Chats of hub agents live on the hub: the list
-//! comes from `ListChats` and is kept in a private file per hub, so it shows at once after a
+//! comes from `ListChats` and is kept in a private file per account, so it shows at once after a
 //! restart and while the hub cannot be reached; a hub chat's transcript comes from the hub
 //! when the chat opens. Renaming, pinning and deleting a hub chat goes to the hub. A hub chat
 //! started on this device keeps the id the chat had here; the file remembers which hub chat
 //! that is.
 
 mod list;
+mod refresh;
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use nocterm_ai::agents::AgentLaunch;
-use nocterm_ai::history::{ChatSummary, ContextId, SavedChat, SharedChat};
+use nocterm_ai::history::{ChatSummary, ContextId, MAX_RESTORED, SavedChat, SharedChat};
 use nocterm_ai::local_environment::{ChatScope, LocalEnvironment};
 use nocterm_ai::storage::{
     AgentStorageError, ChatRepository, PreparedChatBytes, PreparedChatLoad, StorageFuture,
 };
 use nocterm_hub_proto::v2;
 use nocterm_hubs_model::HubId;
-use nocterm_hubs_model::source_identity::LocalAccountPartition;
+use nocterm_hubs_model::source_identity::{LegacyConfiguredAccount, LocalAccountPartition};
 use tokio::runtime::Handle;
 
 use self::list::{ChatList, Row};
+use self::refresh::AccountChats;
 use super::ChatHints;
 use super::connector::call;
 use crate::devices::Captured;
@@ -41,25 +44,25 @@ pub struct HubChatRepository {
     pool: Arc<Pool>,
     root: PathBuf,
     hints: Arc<ChatHints>,
-    lists: Mutex<HashMap<HubId, Arc<Mutex<ChatList>>>>,
+    lists: Mutex<HashMap<LegacyConfiguredAccount, Arc<AccountChats>>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The hub whose account `scope` belongs to.
-fn hub_of(scope: &ChatScope) -> Option<HubId> {
+/// The account whose remote chats belong beside the local history of `scope`.
+fn account_of(scope: &ChatScope) -> Option<&LegacyConfiguredAccount> {
     match scope.environment() {
         LocalEnvironment::HubAccount(LocalAccountPartition::LegacyConfigured(account)) => {
-            Some(account.hub().clone())
+            Some(account)
         }
         _ => None,
     }
 }
 
 impl HubChatRepository {
-    /// Hub chats beside `local`; the lists are kept in private files under `root`.
+    /// Hub chats beside `local`, with separate private lists per account under `root`.
     pub fn new(links: &HubLinks, local: Arc<dyn ChatRepository>, root: PathBuf) -> Self {
         let (handle, pool) = links.agent_parts();
         Self {
@@ -72,75 +75,67 @@ impl HubChatRepository {
         }
     }
 
-    fn list(&self, hub: &HubId) -> Arc<Mutex<ChatList>> {
-        lock(&self.lists)
-            .entry(hub.clone())
-            .or_insert_with(|| Arc::new(Mutex::new(ChatList::load(&self.root, hub))))
-            .clone()
+    fn list(&self, account: &LegacyConfiguredAccount) -> Arc<AccountChats> {
+        let mut lists = lock(&self.lists);
+        if let Some(list) = lists.get(account) {
+            return list.clone();
+        }
+        lists.retain(|key, list| key.hub() != account.hub() || Arc::strong_count(list) > 1);
+        let list = Arc::new(AccountChats::open(&self.root, account));
+        lists.insert(account.clone(), list.clone());
+        list
     }
 
-    /// Reads the hub's chats in the background; a changed list is kept and hinted, so the
-    /// history is read again.
-    fn refresh(&self, hub: &HubId) {
-        let Ok(captured) = Captured::new(self.pool.clone(), hub) else {
-            return;
-        };
-        let captured = Arc::new(captured);
-        let list = self.list(hub);
-        let hints = self.hints.clone();
-        let root = self.root.clone();
-        let hub = hub.clone();
-        let read = call(&self.handle, &captured, |client| async move {
-            let request = v2::ListChatsRequest {
-                cursor: String::new(),
-                limit: MAX_CHATS,
-            };
-            Ok(client.chats().list_chats(request).await?.into_inner().chats)
-        });
-        self.handle.spawn(async move {
-            let Ok(chats) = read.await else {
-                return;
-            };
-            let changed = lock(&list).replace(chats.iter().map(Row::of).collect());
-            if changed {
-                lock(&list).save(&root, &hub);
-                hints.raise();
-            }
-        });
+    fn capture(&self, account: &LegacyConfiguredAccount) -> Option<Captured> {
+        let captured = Captured::new(self.pool.clone(), account.hub()).ok()?;
+        let subject = captured.observed.original_subject().ok()??;
+        let scope = crate::account::source::partition_of(account.hub(), subject.account()).ok()?;
+        matches!(scope, LocalAccountPartition::LegacyConfigured(owner) if &owner == account)
+            .then_some(captured)
     }
 
     /// A hub chat as a saved chat without transcript: the session reopens on the hub.
-    fn hub_chat(&self, scope: &ChatScope, hub: &HubId, id: &str) -> Option<SavedChat> {
-        let list = self.list(hub);
-        let list = lock(&list);
-        saved_chat(&list, scope, hub, id)
+    fn hub_chat(
+        &self,
+        scope: &ChatScope,
+        account: &LegacyConfiguredAccount,
+        id: &str,
+    ) -> Option<SavedChat> {
+        self.list(account)
+            .list()
+            .row_for(id)
+            .map(|row| saved_chat(row, scope, account.hub(), id))
     }
 
     /// Sends what changed of a hub chat's name or pin to the hub.
-    fn publish(&self, hub: &HubId, chat: &SharedChat) {
+    fn publish(&self, account: &LegacyConfiguredAccount, chat: &SharedChat) {
         let header = &chat.metadata.header;
-        let list = self.list(hub);
-        let (id, rename, pin) = {
-            let mut list = lock(&list);
+        let list = self.list(account);
+        let changes = {
+            let mut cache = list.list();
             if let Some(session) = &chat.metadata.session_id {
-                list.remember(&header.id, session);
+                cache.remember(&header.id, session);
             }
-            let Some(row) = list.row_for(&header.id).cloned() else {
+            let Some(row) = cache.row_for(&header.id) else {
                 return;
             };
             let rename = header
                 .name
-                .clone()
-                .filter(|name| !name.is_empty() && *name != row.title);
+                .as_ref()
+                .filter(|name| !name.is_empty() && **name != row.title);
             let pin = (header.pinned != row.pinned).then_some(header.pinned);
-            list.apply(&row.id, rename.as_deref(), pin);
-            list.save(&self.root, hub);
-            (row.id, rename, pin)
+            let changes =
+                (rename.is_some() || pin.is_some()).then(|| (row.id.clone(), rename.cloned(), pin));
+            if let Some((id, rename, pin)) = &changes {
+                cache.apply(id, rename.as_deref(), *pin);
+            }
+            list.save(&mut cache);
+            changes
         };
-        if rename.is_none() && pin.is_none() {
+        let Some((id, rename, pin)) = changes else {
             return;
-        }
-        let Ok(captured) = Captured::new(self.pool.clone(), hub) else {
+        };
+        let Some(captured) = self.capture(account) else {
             return;
         };
         let captured = Arc::new(captured);
@@ -166,6 +161,26 @@ impl HubChatRepository {
             }
         });
     }
+
+    fn read_catalog(&self, scope: ChatScope, refresh: bool) -> StorageFuture<Vec<ChatSummary>> {
+        let local = if refresh {
+            self.local.catalog_in(scope.clone())
+        } else {
+            self.local.catalog_cached_in(scope.clone())
+        };
+        let Some(account) = account_of(&scope) else {
+            return local;
+        };
+        let list = self.list(account);
+        if refresh && let Some(captured) = self.capture(account) {
+            list.request(captured, &self.handle, self.hints.clone());
+        }
+        let hub = account.hub().clone();
+        Box::pin(async move {
+            let rows = local.await?;
+            Ok(merge_catalog(rows, &list.list(), &scope, &hub))
+        })
+    }
 }
 
 impl ChatRepository for HubChatRepository {
@@ -174,10 +189,10 @@ impl ChatRepository for HubChatRepository {
         scope: ChatScope,
         id: String,
     ) -> StorageFuture<Box<dyn PreparedChatLoad>> {
-        let Some(hub) = hub_of(&scope) else {
+        let Some(account) = account_of(&scope) else {
             return self.local.prepare_load_in(scope, id);
         };
-        let Some(chat) = self.hub_chat(&scope, &hub, &id) else {
+        let Some(chat) = self.hub_chat(&scope, account, &id) else {
             return self.local.prepare_load_in(scope, id);
         };
         Box::pin(async move {
@@ -188,29 +203,15 @@ impl ChatRepository for HubChatRepository {
     }
 
     fn catalog_in(&self, scope: ChatScope) -> StorageFuture<Vec<ChatSummary>> {
-        let local = self.local.catalog_in(scope.clone());
-        let Some(hub) = hub_of(&scope) else {
-            return local;
-        };
-        self.refresh(&hub);
-        let hub_chats: Vec<ChatSummary> = {
-            let list = self.list(&hub);
-            let list = lock(&list);
-            list.local_ids()
-                .filter_map(|id| saved_chat(&list, &scope, &hub, &id))
-                .map(|chat| ChatSummary::from_chat(&chat))
-                .collect()
-        };
-        Box::pin(async move {
-            let mut rows = local.await?;
-            rows.retain(|row| !hub_chats.iter().any(|hub_row| hub_row.id == row.id));
-            rows.extend(hub_chats);
-            Ok(rows)
-        })
+        self.read_catalog(scope, true)
+    }
+
+    fn catalog_cached_in(&self, scope: ChatScope) -> StorageFuture<Vec<ChatSummary>> {
+        self.read_catalog(scope, false)
     }
 
     fn load_in(&self, scope: ChatScope, id: String) -> StorageFuture<SavedChat> {
-        match hub_of(&scope).and_then(|hub| self.hub_chat(&scope, &hub, &id)) {
+        match account_of(&scope).and_then(|account| self.hub_chat(&scope, account, &id)) {
             Some(chat) => Box::pin(async move { Ok(chat) }),
             None => self.local.load_in(scope, id),
         }
@@ -218,15 +219,19 @@ impl ChatRepository for HubChatRepository {
 
     fn delete_in(&self, scope: ChatScope, id: String) -> StorageFuture<()> {
         let local = self.local.delete_in(scope.clone(), id.clone());
-        let Some(hub) = hub_of(&scope) else {
+        let Some(account) = account_of(&scope) else {
             return local;
         };
-        let list = self.list(&hub);
-        let Some(chat) = lock(&list).forget(&id) else {
-            return local;
+        let list = self.list(account);
+        let chat = {
+            let mut cache = list.list();
+            let Some(chat) = cache.forget(&id) else {
+                return local;
+            };
+            list.save(&mut cache);
+            chat
         };
-        lock(&list).save(&self.root, &hub);
-        let deleted = Captured::new(self.pool.clone(), &hub).map(|captured| {
+        let deleted = self.capture(account).map(|captured| {
             call(&self.handle, &Arc::new(captured), |client| async move {
                 client
                     .chats()
@@ -236,7 +241,7 @@ impl ChatRepository for HubChatRepository {
             })
         });
         Box::pin(async move {
-            if let Ok(deleted) = deleted
+            if let Some(deleted) = deleted
                 && let Err(error) = deleted.await
             {
                 tracing::warn!(%error, "the hub did not delete the chat");
@@ -258,9 +263,9 @@ impl ChatRepository for HubChatRepository {
 
     fn save(&self, chat: Arc<SharedChat>) -> StorageFuture<()> {
         let scope = chat.metadata.header.chat_scope();
-        match hub_of(&scope) {
-            Some(hub) if nocterm_ai::agents::is_hub_agent(&chat.metadata.header.agent_id) => {
-                self.publish(&hub, &chat);
+        match account_of(&scope) {
+            Some(account) if nocterm_ai::agents::is_hub_agent(&chat.metadata.header.agent_id) => {
+                self.publish(account, &chat);
                 Box::pin(async { Ok(()) })
             }
             _ => self.local.save(chat),
@@ -272,17 +277,38 @@ impl ChatRepository for HubChatRepository {
     }
 }
 
-/// The row `id` of `list` as a saved chat without transcript: the session reopens on the hub.
-/// Takes the locked list, so listing every row locks it once.
-fn saved_chat(list: &ChatList, scope: &ChatScope, hub: &HubId, id: &str) -> Option<SavedChat> {
-    let row = list.row_for(id)?;
+fn merge_catalog(
+    mut local: Vec<ChatSummary>,
+    list: &ChatList,
+    scope: &ChatScope,
+    hub: &HubId,
+) -> Vec<ChatSummary> {
+    let mut remote: Vec<_> = list.catalog_rows().collect();
+    if !local.is_empty() {
+        let remote_ids: HashSet<_> = remote.iter().map(|(id, _)| *id).collect();
+        local.retain(|row| !remote_ids.contains(row.id.as_str()));
+    }
+    remote.sort_by_key(|(_, row)| Reverse((row.pinned, row.updated())));
+    local.extend(
+        remote
+            .into_iter()
+            .take(MAX_RESTORED)
+            .map(|(id, row)| ChatSummary::from_chat(&saved_chat(row, scope, hub, id))),
+    );
+    local.sort_by_key(|row| Reverse((row.pinned, row.updated)));
+    local.truncate(MAX_RESTORED);
+    local
+}
+
+/// The hub row as a saved chat without transcript: the session reopens on the hub.
+fn saved_chat(row: &Row, scope: &ChatScope, hub: &HubId, id: &str) -> SavedChat {
     let agent = AgentLaunch::hub_agent(hub.clone(), row.agent_id.clone(), row.agent_name.clone());
     let mut chat =
         SavedChat::for_environment(agent.id, id.to_owned(), row.updated(), scope.clone());
     chat.header.title = Some(row.title.clone()).filter(|title| !title.is_empty());
     chat.header.pinned = row.pinned;
     chat.session_id = Some(row.id.clone());
-    Some(chat)
+    chat
 }
 
 #[cfg(test)]

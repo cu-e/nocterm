@@ -401,3 +401,158 @@ fn snapshot_capacity_covers_a_hub_account_header_and_draft() {
     let snapshot = document.snapshot(&inputs).expect("non-empty chat");
     assert!(document.snapshot_capacity(&inputs).unwrap() >= snapshot.retained_bytes().unwrap());
 }
+
+fn tool_title_patch(id: &str, title: &str) -> SessionUpdate {
+    SessionUpdate::ToolCallUpdate(Box::new(ToolPatch::new(
+        id,
+        ToolChanges::default().title(title),
+    )))
+}
+
+fn assert_replaced_tool_rows(mut document: ChatDocument, padding: usize) {
+    let mut replacement = (0..padding)
+        .map(|i| {
+            SessionUpdate::ToolCall(Box::new(ToolRecord::new(format!("fresh-{i}"), "unrelated")))
+        })
+        .collect::<Vec<_>>();
+    replacement.push(SessionUpdate::ToolCall(Box::new(ToolRecord::new(
+        "new",
+        "replacement",
+    ))));
+    replacement.push(SessionUpdate::ToolCall(Box::new(ToolRecord::new(
+        "new",
+        "duplicate",
+    ))));
+    document.replace_history(replacement, 86).unwrap();
+    assert_eq!(
+        document
+            .apply_transcript(tool_title_patch("same", "ignored"), 87)
+            .unwrap(),
+        (ThreadChange::Transcript, None)
+    );
+    assert_eq!(
+        document
+            .apply_transcript(tool_title_patch("new", "last"), 88)
+            .unwrap(),
+        (ThreadChange::Transcript, Some(padding))
+    );
+    assert_eq!(document.entries().len(), padding + 2);
+    assert_eq!(document.desired_revision(), 6);
+    assert!(matches!(&document.entries()[padding], Entry::Tool(call) if call.title == "last"));
+    assert!(
+        matches!(&document.entries()[padding + 1], Entry::Tool(call) if call.title == "duplicate")
+    );
+}
+
+#[test]
+fn tool_patches_select_the_first_duplicate_after_restore_append_and_history_replacement() {
+    for padding in [0, 128] {
+        let mut entries = vec![Entry::Tool(ToolRecord::new("same", "first"))];
+        entries.extend(
+            (0..padding).map(|i| Entry::Tool(ToolRecord::new(format!("other-{i}"), "unrelated"))),
+        );
+        entries.push(Entry::Tool(ToolRecord::new("same", "second")));
+        let duplicate = entries.len() - 1;
+        let mut document = imported(entries);
+        assert_eq!(
+            document
+                .apply_transcript(tool_title_patch("same", "changed"), 81)
+                .unwrap(),
+            (ThreadChange::Transcript, Some(0))
+        );
+        assert_eq!(
+            document
+                .apply_transcript(tool_title_patch("missing", "ignored"), 82)
+                .unwrap(),
+            (ThreadChange::Transcript, None)
+        );
+        assert_eq!(document.desired_revision(), 1);
+        assert!(matches!(&document.entries()[0], Entry::Tool(call) if call.title == "changed"));
+        assert!(
+            matches!(&document.entries()[duplicate], Entry::Tool(call) if call.title == "second")
+        );
+        document
+            .apply_transcript(
+                SessionUpdate::ToolCall(Box::new(ToolRecord::new("new", "appended"))),
+                83,
+            )
+            .unwrap();
+        assert_eq!(
+            document
+                .apply_transcript(tool_title_patch("new", "updated"), 84)
+                .unwrap(),
+            (ThreadChange::Transcript, Some(duplicate + 1))
+        );
+        assert!(
+            matches!(&document.entries()[duplicate + 1], Entry::Tool(call) if call.title == "updated")
+        );
+        let mut document = ChatDocument::restarted(document.restart_snapshot());
+        assert_eq!(
+            document
+                .apply_transcript(tool_title_patch("new", "restarted"), 85)
+                .unwrap(),
+            (ThreadChange::Transcript, Some(duplicate + 1))
+        );
+        assert_replaced_tool_rows(document, padding);
+    }
+}
+
+#[test]
+fn a_matched_patch_in_an_oversized_transcript_does_not_mutate_the_document() {
+    let mut rows = vec![Entry::Agent(String::new()); nocterm_ai::history::MAX_SAVED_ENTRIES];
+    rows.push(Entry::Tool(ToolRecord::new("last", "original")));
+    let mut document = imported(rows);
+    let result = document.apply_transcript(
+        SessionUpdate::ToolCallUpdate(Box::new(ToolPatch::new(
+            "last",
+            ToolChanges::default().title("rejected"),
+        ))),
+        81,
+    );
+    assert!(matches!(result, Err(HistoryCodecError::CollectionLimit)));
+    assert_eq!(document.desired_revision(), 0);
+    assert_eq!(document.updated(), 40);
+    assert!(
+        matches!(document.entries().last(), Some(Entry::Tool(call)) if call.title == "original")
+    );
+}
+
+#[test]
+#[ignore = "manual dense transcript patch workload"]
+fn measure_dense_tool_row_updates() {
+    use std::{io::Write as _, time::Instant};
+    let rows = std::env::var("NOCTERM_PROFILE_TOOL_ROWS")
+        .unwrap_or_else(|_| "16000".into())
+        .parse::<usize>()
+        .unwrap();
+    let mut document = imported(
+        (0..rows)
+            .map(|index| Entry::Tool(ToolRecord::new(format!("call-{index:05}"), "initial")))
+            .collect(),
+    );
+    let target = format!("call-{:05}", rows - 1);
+    let repeats = 5_000;
+    let start = Instant::now();
+    for i in 0..repeats {
+        let title = if i % 2 == 0 { "one" } else { "two" };
+        document
+            .apply_transcript(
+                SessionUpdate::ToolCallUpdate(Box::new(ToolPatch::new(
+                    target.as_str(),
+                    ToolChanges::default().title(title),
+                ))),
+                100 + i,
+            )
+            .unwrap();
+    }
+    let elapsed = start.elapsed();
+    assert_eq!(document.desired_revision(), repeats);
+    assert!(matches!(document.entries().last(), Some(Entry::Tool(call)) if call.title == "two"));
+    writeln!(
+        std::io::stdout().lock(),
+        "rows={rows} repeats={repeats} elapsed_ns={} revision={}",
+        elapsed.as_nanos(),
+        document.desired_revision()
+    )
+    .unwrap();
+}

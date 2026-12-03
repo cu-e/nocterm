@@ -163,16 +163,24 @@ impl SettingsView {
                 let _ = weak.update(cx, |_, cx| cx.notify());
             });
         });
-        let weak = cx.weak_entity();
-        let original_window = window.window_handle();
-        let settings = installed.observe(cx, move |cx| {
-            let _ = original_window.update(cx, |_, _, cx| {
-                let _ = weak.update(cx, |_, cx| cx.notify());
-            });
-        });
         let selected_page = pages.default_index();
         let nav = PageNav::new(&pages);
         let pages = PageBook::new(&pages, context, window, cx);
+        // Pages observe their own data. The host only follows shared diagnostics.
+        let weak = cx.weak_entity();
+        let original_window = window.window_handle();
+        let observed = installed.clone();
+        let mut previous = installed.section_error_snapshot(cx);
+        let settings = installed.observe(cx, move |cx| {
+            let current = observed.section_error_snapshot(cx);
+            let changed = !std::sync::Arc::ptr_eq(&previous, &current) && previous != current;
+            previous = current;
+            if changed {
+                let _ = original_window.update(cx, |_, _, cx| {
+                    let _ = weak.update(cx, |_, cx| cx.notify());
+                });
+            }
+        });
         Self {
             installed,
             selected_page,
@@ -253,32 +261,35 @@ impl Item for SettingsView {
 }
 impl Render for SettingsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let slot = &self.pages.slots[self.selected_page];
+        let viewport = slot.spec.uses_viewport();
         let back = self.nav.back_link(&self.pages, self.selected_page, cx);
         let content = self
             .pages
             .selected(self.selected_page)
             .map(|page| page.view().into_any_element())
             .unwrap_or_else(|| div().into_any_element());
-        let section_errors: Vec<_> = self.installed.section_errors(cx)
-            .iter()
-            .map(|error| {
-                format!(
-                    "The [{}] section of settings.toml has an error and uses its defaults until it is fixed or changed here: {}",
-                    error.key, error.error
-                )
-            })
-            .collect();
+        let content = if viewport {
+            div().flex_1().min_h_0().child(content).into_any_element()
+        } else {
+            content
+        };
+        let section_errors = self.installed.section_error_snapshot(cx);
         let content = v_flex()
             .w_full()
             .max_w(form::page_width(cx))
             .px_8()
             .py_6()
             .children(back)
-            .children(
-                section_errors
-                    .into_iter()
-                    .map(|error| form::error_text(error, cx)),
-            )
+            .children(section_errors.iter().map(|error| {
+                form::error_text(
+                    format!(
+                        "The [{}] section of settings.toml has an error and uses its defaults until it is fixed or changed here: {}",
+                        error.key, error.error
+                    ),
+                    cx,
+                )
+            }))
             .when_some(self.feedback.error(cx), |content, error| {
                 content.child(
                     div()
@@ -288,19 +299,14 @@ impl Render for SettingsView {
                         .child(form::error_text(error, cx)),
                 )
             })
-            .child(content);
+            .child(content)
+            .when(viewport, |content| content.h_full().min_h_0());
         h_flex()
             .id("settings-view")
             .test_support()
             .size_full()
             .min_h_0()
-            .bg(nocterm_ui::hsla(
-                nocterm_ui::TerminalStyle::with_settings(
-                    self.installed.setting::<nocterm_ui::TerminalSettings>(cx),
-                    cx,
-                )
-                .background,
-            ))
+            .bg(nocterm_ui::hsla(nocterm_ui::terminal_background(cx)))
             .track_focus(&self.focus)
             .child(self.nav.render(&self.pages, self.selected_page, cx))
             .child(
@@ -309,8 +315,10 @@ impl Render for SettingsView {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.pages.slots[self.selected_page].scroll)
+                    .when(viewport, |body| body.overflow_hidden())
+                    .when(!viewport, |body| {
+                        body.overflow_y_scroll().track_scroll(&slot.scroll)
+                    })
                     .child(content),
             )
     }

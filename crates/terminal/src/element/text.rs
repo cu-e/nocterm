@@ -19,6 +19,7 @@ pub(super) fn paint_text(
     let geometry = &layout.geometry;
     let mut segment = Segment::default();
     let start = usize::from(row) * usize::from(frame.size.cols);
+    let mut roles = highlights.row_roles(start);
     let mut combining = frame.combining
         [frame.combining.partition_point(|(index, _)| *index < start)..]
         .iter()
@@ -33,7 +34,7 @@ pub(super) fn paint_text(
         }
         let foreground = layout.colors.text_foreground(
             cell,
-            highlights.role_at(start + usize::from(col), cell),
+            roles.at(start + usize::from(col), cell),
             block_cursor_col == Some(col),
         );
         let marks = combining.next_if(|(index, _)| *index == start + usize::from(col));
@@ -58,33 +59,31 @@ struct Segment {
     runs: Vec<TextRun>,
     /// Holds anything that leaves a mark; blank segments are not shaped.
     visible: bool,
+    run_style: Option<RunStyle>,
 }
 
 impl Segment {
     fn push_cell(&mut self, cell: &GridCell, marks: &str, foreground: Hsla, font: &Font) {
         let hidden = cell.style.hidden || cell.ch.is_control();
         let ch = if hidden { ' ' } else { cell.ch };
-        self.push(ch, text_run(ch, cell.style, foreground, font));
-        if !hidden {
-            for mark in marks.chars() {
-                self.push(mark, text_run(mark, cell.style, foreground, font));
-            }
-        }
-    }
-
-    fn push(&mut self, ch: char, run: TextRun) {
-        self.visible |= ch != ' ' || run.underline.is_some() || run.strikethrough.is_some();
+        let style = RunStyle::new(cell.style, foreground);
+        let start = self.text.len();
         self.text.push(ch);
-        match self.runs.last_mut() {
-            Some(last)
-                if last.font == run.font
-                    && last.color == run.color
-                    && last.underline == run.underline
-                    && last.strikethrough == run.strikethrough =>
-            {
-                last.len += run.len;
-            }
-            _ => self.runs.push(run),
+        if !hidden {
+            self.text.push_str(marks);
+        }
+        self.visible |= ch != ' '
+            || (!hidden && marks.chars().any(|mark| mark != ' '))
+            || style.underline
+            || style.strikeout;
+        let bytes = self.text.len() - start;
+        if self.run_style == Some(style)
+            && let Some(last) = self.runs.last_mut()
+        {
+            last.len += bytes;
+        } else {
+            self.runs.push(style.text_run(bytes, font));
+            self.run_style = Some(style);
         }
     }
 
@@ -127,35 +126,58 @@ impl Segment {
         self.text.clear();
         self.runs.clear();
         self.visible = false;
+        self.run_style = None;
     }
 }
 
-fn text_run(ch: char, style: Style, color: Hsla, base: &Font) -> TextRun {
-    let decoration = |on: bool| on.then_some((px(1.0), Some(color)));
-    TextRun {
-        len: ch.len_utf8(),
-        font: Font {
-            weight: if style.bold {
-                FontWeight::BOLD
-            } else {
-                FontWeight::NORMAL
-            },
-            style: if style.italic {
-                FontStyle::Italic
-            } else {
-                FontStyle::Normal
-            },
-            ..base.clone()
-        },
-        color,
-        background_color: None,
-        underline: decoration(style.underline).map(|(thickness, color)| UnderlineStyle {
-            thickness,
+#[derive(Clone, Copy, PartialEq)]
+struct RunStyle {
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strikeout: bool,
+    color: Hsla,
+}
+
+impl RunStyle {
+    fn new(style: Style, color: Hsla) -> Self {
+        Self {
+            bold: style.bold,
+            italic: style.italic,
+            underline: style.underline,
+            strikeout: style.strikeout,
             color,
-            wavy: false,
-        }),
-        strikethrough: decoration(style.strikeout)
-            .map(|(thickness, color)| StrikethroughStyle { thickness, color }),
+        }
+    }
+
+    fn text_run(self, len: usize, base: &Font) -> TextRun {
+        let color = self.color;
+        let decoration = |on: bool| on.then_some((px(1.0), Some(color)));
+        TextRun {
+            len,
+            font: Font {
+                weight: if self.bold {
+                    FontWeight::BOLD
+                } else {
+                    FontWeight::NORMAL
+                },
+                style: if self.italic {
+                    FontStyle::Italic
+                } else {
+                    FontStyle::Normal
+                },
+                ..base.clone()
+            },
+            color,
+            background_color: None,
+            underline: decoration(self.underline).map(|(thickness, color)| UnderlineStyle {
+                thickness,
+                color,
+                wavy: false,
+            }),
+            strikethrough: decoration(self.strikeout)
+                .map(|(thickness, color)| StrikethroughStyle { thickness, color }),
+        }
     }
 }
 

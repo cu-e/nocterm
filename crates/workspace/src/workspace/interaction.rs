@@ -312,9 +312,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if transition.visibility_changed().is_some() {
-            cx.emit(WorkspaceEvent::PanelVisibilityChanged);
-        }
+        Self::emit_panel_changes(&transition, cx);
         match transition.into_focus() {
             PanelFocus::Preserve => {}
             PanelFocus::Panel(focus) => window.focus(&focus, cx),
@@ -332,6 +330,14 @@ impl Workspace {
             }
         }
         cx.notify();
+    }
+    pub(super) fn emit_panel_changes(transition: &PanelTransition, cx: &mut Context<Self>) {
+        if transition.visibility_changed().is_some() {
+            cx.emit(WorkspaceEvent::PanelVisibilityChanged);
+        }
+        if transition.selection_changed() {
+            cx.emit(WorkspaceEvent::PanelSelectionChanged);
+        }
     }
     pub(super) fn widen_group(
         &mut self,

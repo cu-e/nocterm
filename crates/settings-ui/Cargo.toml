@@ -20,4 +20,5 @@ gpui-kit.workspace = true
 workspace = true
 
 [dev-dependencies]
+nocterm-settings.workspace = true
 gpui-kit = { workspace = true, features = ["test-support"] }

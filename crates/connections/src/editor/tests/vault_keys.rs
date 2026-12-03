@@ -125,6 +125,107 @@ fn a_key_already_in_the_vault_is_chosen_from_the_list(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn scrolling_long_key_list_can_choose_and_save_the_last_key(cx: &mut TestAppContext) {
+    let keys = MemoryVaultSshKeys::default();
+    for index in 0..96 {
+        keys.generate(format!("Key {index:02}"))
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+    }
+    let last = keys_of(&keys).pop().unwrap();
+    let (handle, workspace, _opened, installed) =
+        crate::test_support::workspace_with_keys(cx, Arc::new(keys));
+    open_authentication(cx, handle, &workspace, &installed, None);
+    act(cx, handle, |window, cx| window.click("auth-vault-key", cx));
+    act(cx, handle, |window, cx| {
+        assert!(window.try_find("vault-key-0").is_some());
+        assert!(window.try_find("vault-key-95").is_none());
+        window.scroll(
+            "editor-vault-key-list",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-100_000.))),
+            cx,
+        );
+    });
+    act(cx, handle, |window, cx| {
+        assert!(window.try_find("vault-key-0").is_none());
+        window.click("vault-key-95", cx);
+    });
+    act(cx, handle, |window, cx| window.click("editor-save", cx));
+    assert_eq!(
+        saved_profiles(cx, &installed)[0].auth,
+        Auth::VaultKey {
+            credential: last.credential,
+            public_key: last.public_key.as_str().to_owned(),
+        }
+    );
+}
+
+#[gpui_kit::test]
+#[ignore = "manual measurement of the SSH-key editor with a populated vault"]
+fn measure_vault_key_editor_open_and_scroll(cx: &mut TestAppContext) {
+    use gpui_kit::{PlatformInput, ScrollDelta, ScrollWheelEvent, point};
+    use std::{io::Write as _, time::Instant};
+
+    for count in [32, 512] {
+        let keys = MemoryVaultSshKeys::default();
+        for index in 0..count {
+            keys.generate(format!("Synthetic key {index:04}"))
+                .now_or_never()
+                .unwrap()
+                .unwrap();
+        }
+        let first = keys_of(&keys).remove(0);
+        let (handle, workspace, _opened, installed) =
+            crate::test_support::workspace_with_keys(cx, Arc::new(keys));
+        open_authentication(cx, handle, &workspace, &installed, None);
+        let start = Instant::now();
+        act(cx, handle, |window, cx| window.click("auth-vault-key", cx));
+        let mut samples = Vec::with_capacity(32);
+        let opened_at = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let opened_at = start.elapsed();
+                let position = window.find("vault-key-0").bounds().center();
+                let wheel = |delta| {
+                    PlatformInput::ScrollWheel(ScrollWheelEvent {
+                        position,
+                        delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+                        ..Default::default()
+                    })
+                };
+                for _ in 0..32 {
+                    let start = Instant::now();
+                    window.dispatch_event(wheel(-12.), cx);
+                    window.render_frame(cx);
+                    samples.push(start.elapsed());
+                }
+                window.dispatch_event(wheel(100_000.), cx);
+                window.render_frame(cx);
+                window.click("vault-key-0", cx);
+                opened_at
+            })
+            .unwrap();
+        act(cx, handle, |window, cx| window.click("editor-save", cx));
+        assert_eq!(
+            saved_profiles(cx, &installed)[0].auth,
+            Auth::VaultKey {
+                credential: first.credential,
+                public_key: first.public_key.as_str().into(),
+            }
+        );
+        samples.sort_unstable();
+        writeln!(
+            std::io::stdout().lock(),
+            "keys={count} open={opened_at:?} wheel p50={:?} p95={:?}",
+            samples[16],
+            samples[30]
+        )
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
 fn saving_without_a_chosen_key_keeps_the_editor_open(cx: &mut TestAppContext) {
     let keys = MemoryVaultSshKeys::default();
     keys.set_locked(true);

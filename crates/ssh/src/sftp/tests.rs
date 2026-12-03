@@ -1,3 +1,5 @@
+mod directory;
+
 use super::*;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::time::{Duration, timeout};
@@ -24,34 +26,6 @@ fn request_id(packet: &[u8]) -> u32 {
     u32::from_be_bytes(packet[1..5].try_into().unwrap())
 }
 
-#[test]
-fn hostile_directory_listing_is_bounded_and_names_cannot_escape_parent() {
-    let mut budget = ListingBudget::default();
-    assert!(budget.entry("ordinary:file\\name").is_ok());
-    for name in ["", "../outside", "/outside", "a\0b"] {
-        assert!(ListingBudget::default().entry(name).is_err());
-    }
-    assert!(
-        ListingBudget::default()
-            .entry(&"a".repeat(MAX_ENTRY_NAME + 1))
-            .is_err()
-    );
-    let mut count = ListingBudget {
-        entries: MAX_DIRECTORY_ENTRIES,
-        ..Default::default()
-    };
-    assert!(count.entry("next").is_err());
-    let mut bytes = ListingBudget {
-        bytes: MAX_DIRECTORY_BYTES,
-        ..Default::default()
-    };
-    assert!(bytes.entry("next").is_err());
-    let mut pages = ListingBudget {
-        pages: MAX_DIRECTORY_ENTRIES,
-        ..Default::default()
-    };
-    assert!(pages.page().is_err());
-}
 #[tokio::test]
 async fn upload_admission_never_opens_beyond_the_handle_limit() {
     let mut registry = HashMap::new();
@@ -75,129 +49,6 @@ async fn upload_admission_never_opens_beyond_the_handle_limit() {
     assert_eq!(registry.len(), MAX_OPEN_UPLOADS);
 }
 
-async fn directory_open(peer: &mut DuplexStream) {
-    assert_eq!(packet(peer).await[0], 1);
-    send(peer, &[2, 0, 0, 0, 3]).await;
-    let open = packet(peer).await;
-    assert_eq!(open[0], 11);
-    let mut handle = vec![102];
-    handle.extend(request_id(&open).to_be_bytes());
-    handle.extend(4u32.to_be_bytes());
-    handle.extend(b"list");
-    send(peer, &handle).await;
-}
-async fn directory_names(peer: &mut DuplexStream, id: u32, names: &[String], mode: u32) {
-    let mut bytes = vec![104];
-    bytes.extend(id.to_be_bytes());
-    bytes.extend((names.len() as u32).to_be_bytes());
-    for name in names {
-        bytes.extend((name.len() as u32).to_be_bytes());
-        bytes.extend(name.as_bytes());
-        bytes.extend(0u32.to_be_bytes());
-        bytes.extend(4u32.to_be_bytes());
-        bytes.extend(mode.to_be_bytes());
-    }
-    send(peer, &bytes).await;
-}
-#[tokio::test]
-async fn rejected_directory_page_closes_its_remote_handle() {
-    for name in ["../outside".into(), "x".repeat(MAX_ENTRY_NAME + 1)] {
-        let (client, mut peer) = tokio::io::duplex(8192);
-        let raw = RawSftpSession::new(client);
-        let fake = tokio::spawn(async move {
-            directory_open(&mut peer).await;
-            let read = packet(&mut peer).await;
-            assert_eq!(read[0], 12);
-            directory_names(&mut peer, request_id(&read), &[name], 0o100600).await;
-            let close = packet(&mut peer).await;
-            assert_eq!(close[0], 4);
-            status(&mut peer, request_id(&close), StatusCode::Ok).await;
-        });
-        timeout(Duration::from_secs(3), raw.init())
-            .await
-            .unwrap()
-            .unwrap();
-        let sftp = Sftp {
-            raw,
-            atomic_replace: false,
-        };
-        assert!(
-            timeout(Duration::from_secs(3), listing(&sftp, "/root"))
-                .await
-                .unwrap()
-                .is_err()
-        );
-        timeout(Duration::from_secs(3), fake)
-            .await
-            .unwrap()
-            .unwrap();
-    }
-}
-#[tokio::test]
-async fn listing_pipelines_eight_link_stats_and_preserves_server_order() {
-    let (client, mut peer) = tokio::io::duplex(8192);
-    let raw = RawSftpSession::new(client);
-    let names: Vec<_> = (0..16).map(|n| format!("link-{n}")).collect();
-    let expected = names.clone();
-    let fake = tokio::spawn(async move {
-        directory_open(&mut peer).await;
-        let read = packet(&mut peer).await;
-        assert_eq!(read[0], 12);
-        directory_names(&mut peer, request_id(&read), &names, 0o120777).await;
-        for _ in 0..2 {
-            let mut ids = Vec::new();
-            // No response until the complete window arrives: sequential
-            // enrichment would deadlock here and fail the timeout.
-            for _ in 0..8 {
-                let stat = packet(&mut peer).await;
-                assert_eq!(stat[0], 17);
-                ids.push(request_id(&stat));
-            }
-            for id in ids.into_iter().rev() {
-                let mut attrs = vec![105];
-                attrs.extend(id.to_be_bytes());
-                attrs.extend(4u32.to_be_bytes());
-                attrs.extend(0o040755u32.to_be_bytes());
-                send(&mut peer, &attrs).await;
-            }
-        }
-        let read = packet(&mut peer).await;
-        assert_eq!(read[0], 12);
-        status(&mut peer, request_id(&read), StatusCode::Eof).await;
-        let close = packet(&mut peer).await;
-        assert_eq!(close[0], 4);
-        status(&mut peer, request_id(&close), StatusCode::Ok).await;
-    });
-    timeout(Duration::from_secs(3), raw.init())
-        .await
-        .unwrap()
-        .unwrap();
-    let sftp = Sftp {
-        raw,
-        atomic_replace: false,
-    };
-    let entries = timeout(Duration::from_secs(3), listing(&sftp, "/root"))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        entries
-            .iter()
-            .map(|entry| entry.name.clone())
-            .collect::<Vec<_>>(),
-        expected
-    );
-    assert!(
-        entries
-            .iter()
-            .all(|entry| entry.kind == EntryKind::Directory && entry.is_symlink)
-    );
-    timeout(Duration::from_secs(3), fake)
-        .await
-        .unwrap()
-        .unwrap();
-}
-
 #[tokio::test]
 async fn download_closes_handle_when_fstat_rejects_object_changed_after_lstat() {
     let (client, mut peer) = tokio::io::duplex(1024);
@@ -217,15 +68,18 @@ async fn download_closes_handle_when_fstat_rejects_object_changed_after_lstat() 
         let mut handle = vec![102];
         handle.extend(request_id(&open).to_be_bytes());
         handle.extend(6u32.to_be_bytes());
-        handle.extend(b"handle");
+        let opaque_handle = b"\xff\x00file";
+        handle.extend(opaque_handle);
         send(&mut peer, &handle).await;
         let fstat = packet(&mut peer).await;
         assert_eq!(fstat[0], 8);
+        assert_eq!(&fstat[9..], opaque_handle);
         attrs[1..5].copy_from_slice(&request_id(&fstat).to_be_bytes());
         attrs[9..13].copy_from_slice(&0o040755u32.to_be_bytes());
         send(&mut peer, &attrs).await;
         let close = packet(&mut peer).await;
         assert_eq!(close[0], 4);
+        assert_eq!(&close[9..], opaque_handle);
         status(&mut peer, request_id(&close), StatusCode::Ok).await;
     });
     timeout(Duration::from_secs(3), raw.init())
@@ -686,40 +540,4 @@ async fn read_batch_refuses_oversized_windows_without_touching_the_connection() 
             Err(FsError::Other(_))
         ));
     }
-}
-
-async fn listing(sftp: &Sftp, path: &str) -> Result<Vec<DirEntry>, FsError> {
-    let (mut reply, _result) = oneshot::channel();
-    read_dir(sftp, path, &mut reply).await
-}
-
-#[tokio::test]
-async fn cancelling_a_listing_closes_its_handle_without_waiting_for_a_page() {
-    let (client, mut peer) = tokio::io::duplex(8192);
-    let raw = RawSftpSession::new(client);
-    let (reading, started) = tokio::sync::oneshot::channel();
-    let fake = tokio::spawn(async move {
-        directory_open(&mut peer).await;
-        let read = packet(&mut peer).await;
-        assert_eq!(read[0], 12);
-        reading.send(()).unwrap();
-        let close = packet(&mut peer).await;
-        assert_eq!(close[0], 4);
-        status(&mut peer, request_id(&close), StatusCode::Ok).await;
-    });
-    raw.init().await.unwrap();
-    let sftp = Sftp {
-        raw,
-        atomic_replace: false,
-    };
-    let (mut reply, result) = oneshot::channel();
-    let (listing, ()) = tokio::join!(read_dir(&sftp, "/root", &mut reply), async {
-        started.await.unwrap();
-        drop(result);
-    });
-    assert!(listing.is_err());
-    timeout(Duration::from_secs(3), fake)
-        .await
-        .unwrap()
-        .unwrap();
 }

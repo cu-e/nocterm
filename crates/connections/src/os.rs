@@ -55,12 +55,14 @@ pub fn rgb(color: &str) -> Option<u32> {
         return None;
     }
     let hex = &color[1..];
-    let hex = if hex.len() == 3 {
-        hex.chars().flat_map(|digit| [digit, digit]).collect()
-    } else {
-        hex.to_owned()
-    };
-    u32::from_str_radix(&hex, 16).ok()
+    let rgb = u32::from_str_radix(hex, 16).ok()?;
+    if hex.len() == 6 {
+        return Some(rgb);
+    }
+    let red = (rgb >> 8) * 0x11;
+    let green = ((rgb >> 4) & 0xF) * 0x11;
+    let blue = (rgb & 0xF) * 0x11;
+    Some((red << 16) | (green << 8) | blue)
 }
 
 /// A standalone SVG document of `os`, drawn in `color`.
@@ -198,7 +200,15 @@ mod tests {
         for valid in ["#fff", "#E95420", "#0d597f"] {
             assert!(is_valid_color(valid), "{valid}");
         }
-        for invalid in ["", "fff", "#ffff", "#12345g", "red", "#E95420\"/><script"] {
+        for invalid in [
+            "",
+            "fff",
+            "#ffff",
+            "#12345g",
+            "#+12",
+            "red",
+            "#E95420\"/><script",
+        ] {
             assert!(!is_valid_color(invalid), "{invalid}");
             assert_eq!(rgb(invalid), None);
         }

@@ -3,7 +3,9 @@ mod container_picker;
 mod container_row;
 use container_picker::{ContainerPicker, ContainerPickerEvent};
 mod image_picker;
+mod inventory;
 mod registry_search;
+mod search;
 use super::navigation::WizardStep;
 use crate::Installed;
 use crate::languages::{LanguageChooser, LanguagesChanged};
@@ -11,7 +13,7 @@ use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, Subscription, Window,
     component::input::{InputEvent, InputState},
 };
-use image_picker::{ImageChanged, ImagePicker};
+use image_picker::{ImageChanged, ImagePicker, ImageSourceChanged};
 use nocterm_containers::Engine;
 use nocterm_explorer::directory::Directory;
 use nocterm_project_model::{HostLocator, ProjectId, RootPath};
@@ -130,7 +132,8 @@ impl WorkspaceOptions {
             |this, containers, event: &ContainerPickerEvent, cx| match event {
                 ContainerPickerEvent::Changed => this.draft_changed(cx),
                 ContainerPickerEvent::Inventory => this.controls.images.update(cx, |images, cx| {
-                    images.inventory(containers.read(cx).inventory());
+                    let containers = containers.read(cx);
+                    images.inventory(containers.inventory(), containers.loading());
                     cx.notify()
                 }),
             },
@@ -143,6 +146,12 @@ impl WorkspaceOptions {
                 this.draft_changed(cx);
             }),
         );
+        subscriptions.push(cx.subscribe(
+            &controls.images,
+            |this, _, _: &ImageSourceChanged, cx| {
+                this.update_inventory_demand(cx);
+            },
+        ));
         subscriptions.push(
             cx.subscribe(&controls.languages, |this, _, _: &LanguagesChanged, cx| {
                 this.draft_changed(cx)
@@ -259,6 +268,7 @@ impl WorkspaceOptions {
     }
     pub(super) fn show_step(&mut self, step: WizardStep, cx: &mut Context<Self>) {
         self.step = step;
+        self.update_inventory_demand(cx);
         cx.notify();
     }
     fn path(&self, cx: &App) -> String {
@@ -392,12 +402,32 @@ impl WorkspaceOptions {
                 self.locked,
                 cx,
             );
-            images.inventory(self.containers.read(cx).inventory());
+            let containers = self.containers.read(cx);
+            images.inventory(containers.inventory(), containers.loading());
             cx.notify();
         });
         self.controls
             .languages
             .update(cx, |languages, cx| languages.configure(self.locked, cx));
+        self.update_inventory_demand(cx);
+    }
+
+    fn update_inventory_demand(&self, cx: &mut Context<Self>) {
+        let needed = self.step == WizardStep::Connection
+            && !self.locked
+            && match self.choices.mode {
+                CreationMode::Direct => false,
+                CreationMode::Existing => true,
+                CreationMode::New => self.controls.images.read(cx).shows_local_images(),
+            };
+        self.containers
+            .update(cx, |containers, cx| containers.set_demand(needed, cx));
+    }
+
+    pub(super) fn cancel_inventory(&mut self, cx: &mut Context<Self>) {
+        self.locked = true;
+        self.containers
+            .update(cx, ContainerPicker::cancel_discovery);
     }
 }
 

@@ -1,6 +1,6 @@
 //! Ordered field rules: specific messages win over structural tokens.
 use super::Role;
-use regex::Regex;
+use regex::{Match, Regex};
 use std::{net::IpAddr, sync::LazyLock};
 
 pub(super) struct Token {
@@ -51,35 +51,42 @@ fn boundary(text: &str, start: usize, end: usize, address: bool) -> bool {
 pub(super) fn recognize(text: &str, start_complete: bool, end_complete: bool) -> Vec<Token> {
     let mut tokens = Vec::new();
     for rule in RULES.iter() {
-        for captures in rule.regex.captures_iter(text) {
-            let whole = captures.get(0).expect("full match");
+        let mut accept = |whole: Match<'_>, value: Match<'_>| {
             if (!start_complete && whole.start() == 0)
                 || (!end_complete && whole.end() == text.len())
+                || !boundary(
+                    text,
+                    whole.start(),
+                    whole.end(),
+                    rule.address || rule.role == Role::Version,
+                )
+                || (rule.address && whole.as_str().parse::<IpAddr>().is_err())
             {
-                continue;
+                return false;
             }
-            if !boundary(
-                text,
-                whole.start(),
-                whole.end(),
-                rule.address || rule.role == Role::Version,
-            ) {
-                continue;
-            }
-            if rule.address && whole.as_str().parse::<IpAddr>().is_err() {
-                continue;
-            }
-            let value = captures
-                .name("value")
-                .or_else(|| captures.name("number"))
-                .unwrap_or(whole);
             tokens.push(Token {
                 start: value.start(),
                 end: value.end(),
                 role: rule.role,
             });
-            if tokens.len() == MAX_TOKENS {
-                return tokens;
+            tokens.len() == MAX_TOKENS
+        };
+        if rule.regex.captures_len() == 1 {
+            for whole in rule.regex.find_iter(text) {
+                if accept(whole, whole) {
+                    return tokens;
+                }
+            }
+        } else {
+            for captures in rule.regex.captures_iter(text) {
+                let whole = captures.get(0).expect("full match");
+                let value = captures
+                    .name("value")
+                    .or_else(|| captures.name("number"))
+                    .unwrap_or(whole);
+                if accept(whole, value) {
+                    return tokens;
+                }
             }
         }
     }

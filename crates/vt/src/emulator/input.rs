@@ -1,4 +1,7 @@
 use super::*;
+use alacritty_terminal::{
+    index::Side as GridSide, selection::SelectionType, term::viewport_to_point,
+};
 
 impl Emulator {
     /// Moves the viewport through the scrollback, returning whether its display changed.
@@ -44,6 +47,44 @@ impl Emulator {
         self.term.selection.is_some()
     }
 
+    /// Begins a selection at a cell of the viewport, replacing any other.
+    pub fn start_selection(&mut self, kind: SelectionKind, at: CellPoint, side: Side) {
+        let kind = match kind {
+            SelectionKind::Cells => SelectionType::Simple,
+            SelectionKind::Words => SelectionType::Semantic,
+            SelectionKind::Lines => SelectionType::Lines,
+        };
+        let point = self.grid_point(at);
+        self.term.selection = Some(Selection::new(kind, point, grid_side(side)));
+    }
+
+    /// Extends the selection to a cell of the viewport, returning whether
+    /// the endpoint changed in the grid's coordinates.
+    pub fn update_selection(&mut self, at: CellPoint, side: Side) -> bool {
+        let point = self.grid_point(at);
+        let Some(selection) = &mut self.term.selection else {
+            return false;
+        };
+        let previous = selection.clone();
+        selection.update(point, grid_side(side));
+        *selection != previous
+    }
+
+    /// Selects retained history and the screen without touching search state.
+    pub fn select_all(&mut self) {
+        let grid = self.term.grid();
+        let mut selection = Selection::new(
+            SelectionType::Simple,
+            Point::new(grid.topmost_line(), Column(0)),
+            GridSide::Left,
+        );
+        selection.update(
+            Point::new(grid.bottommost_line(), Column(grid.columns() - 1)),
+            GridSide::Right,
+        );
+        self.term.selection = Some(selection);
+    }
+
     pub fn clear_selection(&mut self) {
         self.term.selection = None;
     }
@@ -56,6 +97,21 @@ impl Emulator {
             self.clear_selection();
         }
         changed
+    }
+    fn grid_point(&self, at: CellPoint) -> Point {
+        let row = at.row.min(self.size.rows - 1);
+        let col = at.col.min(self.size.cols - 1);
+        viewport_to_point(
+            self.term.grid().display_offset(),
+            Point::new(usize::from(row), Column(usize::from(col))),
+        )
+    }
+}
+
+fn grid_side(side: Side) -> GridSide {
+    match side {
+        Side::Left => GridSide::Left,
+        Side::Right => GridSide::Right,
     }
 }
 

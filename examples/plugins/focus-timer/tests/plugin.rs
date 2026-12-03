@@ -22,7 +22,7 @@ fn host() -> Host {
 
 fn press(host: &mut Host, local: &str, key: &str) -> Vec<String> {
     let effects = host
-        .event(&mut FocusTimer, local, Event::Activated { key: key.into() })
+        .event_typed(&mut FocusTimer, local, Event::Activated { key: key.into() })
         .expect("the event is answered");
     effects
         .0
@@ -46,11 +46,11 @@ fn texts(view: &nocterm_plugin_sdk::api::View) -> Vec<String> {
 fn the_bar_shows_the_minutes_since_the_stored_start() {
     let mut host = host();
     host.observe::<Clock>(clock(1_000));
-    let idle = host.render(&mut FocusTimer, "bar").unwrap();
+    let idle = host.render_typed(&mut FocusTimer, "bar").unwrap();
     assert_eq!(texts(&idle), ["Focus"]);
 
     host.store("start", "988");
-    let running = host.render(&mut FocusTimer, "bar").unwrap();
+    let running = host.render_typed(&mut FocusTimer, "bar").unwrap();
     assert_eq!(texts(&running), ["Focus 12m"]);
 }
 
@@ -102,7 +102,7 @@ fn the_panel_meter_follows_the_goal_setting() {
     let mut host = host();
     host.observe::<Clock>(clock(1_010)).store("start", "1000");
 
-    let view = host.render(&mut FocusTimer, "panel").unwrap();
+    let view = host.render_typed(&mut FocusTimer, "panel").unwrap();
 
     assert_eq!(texts(&view)[0], "10 of 25 min");
     assert!(view.nodes.iter().any(|n| n.kind == NodeKind::Meter(40)));
@@ -152,6 +152,6 @@ fn closing_the_panel_asks_the_host_to_close_it() {
 fn a_plugin_without_the_clock_still_draws() {
     let mut host = host();
     host.observe_error::<Clock>(HostError::Unavailable);
-    let view = host.render(&mut FocusTimer, "panel").unwrap();
+    let view = host.render_typed(&mut FocusTimer, "panel").unwrap();
     assert!(texts(&view)[0].starts_with("No round yet"));
 }

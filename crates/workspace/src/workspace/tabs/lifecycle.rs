@@ -57,10 +57,15 @@ impl Tabs {
     ) -> Option<TabTransition> {
         let index = self.entries.iter().position(|entry| entry.id() == id)?;
         let previous = self.active_central_id;
-        let location = self.item_location(id, cx);
+        let selected_local = self.local.selected() == Some(id);
+        let panel = self.entries[index].panel();
+        let location = if focused || previous == Some(id) || selected_local {
+            self.topology.location(panel, cx)
+        } else {
+            None
+        };
         let closed = self.entries.remove(index).detach();
-        self.groups
-            .leave(PanelId::from(closed.dock_item.entity_id()));
+        self.groups.leave(panel);
         self.topology.remove(closed.dock_item, window, cx);
         self.reconcile_empty_regions(window, cx);
         closed.handle.close(window, cx);
@@ -69,7 +74,7 @@ impl Tabs {
             .and_then(|pane| pane.active_panel())
             .and_then(|panel| self.item_for_panel(panel))
             .map(TabEntry::id);
-        if self.local.selected() == Some(id) {
+        if selected_local {
             let selected = replacement
                 .filter(|id| self.local_entry(*id).is_some())
                 .or_else(|| {

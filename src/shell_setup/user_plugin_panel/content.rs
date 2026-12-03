@@ -11,9 +11,9 @@ use gpui_kit::{
     App, AppContext as _, Entity, FocusHandle, IntoElement as _, WeakEntity,
     component::{ActiveTheme as _, Icon, tooltip::Tooltip},
 };
-use nocterm_plugin_api::{Event, Refresh, View};
+use nocterm_plugin_api::{Event, Refresh};
 use nocterm_plugin_host::{Call, CallError, Input, PluginHost};
-use nocterm_plugin_model::ContributionId;
+use nocterm_plugin_model::{ContributionId, PluginId};
 use nocterm_plugin_ports::PluginProviders;
 use nocterm_plugin_view::{FrameKind, Hooks, Interaction, Origin, PluginView, ViewStyle};
 use nocterm_workspace::Workspace;
@@ -40,7 +40,6 @@ pub(super) struct Content {
     visible: bool,
     /// The visibility the plugin was last told, by a `visibility-changed` event.
     told: Option<bool>,
-    last: Option<View>,
     appearance: ViewStyle,
     panel: Option<(WeakEntity<Workspace>, ContributionId)>,
     driver: WeakEntity<RefreshDriver>,
@@ -84,7 +83,6 @@ impl Content {
             next: now,
             visible: false,
             told: None,
-            last: None,
             appearance,
             panel: None,
             driver: driver.downgrade(),
@@ -144,7 +142,15 @@ impl Content {
             });
         }
     }
-    pub(super) fn tick(&mut self, now: Instant, cx: &mut App) -> Option<Instant> {
+    pub(super) fn is_of(&self, plugin: &PluginId) -> bool {
+        &self.call.plugin == plugin
+    }
+
+    pub(super) fn invalidate(&mut self, now: Instant) {
+        self.next = now;
+    }
+
+    pub(super) fn deadline(&mut self, now: Instant, cx: &mut App) -> Option<Instant> {
         if let Some((workspace, id)) = &self.panel {
             self.visible = workspace
                 .read_with(cx, |workspace, _| workspace.panel_is_open(id))
@@ -154,35 +160,30 @@ impl Content {
         if !self.visible {
             return None;
         }
-        if now >= self.next || self.host.read(cx).revision() != self.revision {
-            self.refresh(now, cx);
-        }
-        Some(self.next)
+        let next = if self.next > now && self.host.read(cx).revision() != self.revision {
+            now
+        } else {
+            self.next
+        };
+        Some(next)
     }
 
     /// Asks the host for the view and shows it. A plugin that failed shows the fault chip; one
     /// over the render budget keeps its last view and is asked again soon.
-    fn refresh(&mut self, now: Instant, cx: &mut App) {
-        let answer = self
-            .host
-            .update(cx, |host, cx| host.render(&self.call, &self.providers, cx));
+    pub(super) fn refresh(&mut self, now: Instant, cx: &mut App) -> Instant {
+        let answer = self.host.update(cx, |host, cx| {
+            host.render_validated(&self.call, &self.providers, cx)
+        });
         self.revision = self.host.read(cx).revision();
         self.restyle(cx);
         match answer {
             Ok(view) => {
-                self.next = now + wait_of(view.refresh);
-                let changed = self
-                    .last
-                    .as_ref()
-                    .is_none_or(|last| last.nodes != view.nodes);
-                if changed {
-                    let shown = view.clone();
-                    self.view.update(cx, |plugin_view, cx| {
-                        if let Err(error) = plugin_view.show(shown) { tracing::warn!(%error, plugin = %self.call.plugin, "a plugin view was refused"); }
+                self.next = now + wait_of(view.refresh());
+                self.view.update(cx, |plugin_view, cx| {
+                    if plugin_view.show_validated(view) {
                         cx.notify();
-                    });
-                }
-                self.last = Some(view);
+                    }
+                });
             }
             Err(CallError::Throttled { retry_after_ms }) => {
                 self.next = now + Duration::from_millis(u64::from(retry_after_ms)).max(MIN_WAIT);
@@ -199,7 +200,6 @@ impl Content {
             Err(error) => {
                 tracing::debug!(%error, plugin = %self.call.plugin, "a plugin view is not drawn");
                 self.next = now + IDLE;
-                self.last = None;
                 self.view.update(cx, |plugin_view, cx| {
                     if !plugin_view.is_fault() {
                         plugin_view.fault();
@@ -208,6 +208,7 @@ impl Content {
                 });
             }
         }
+        self.next
     }
 }
 

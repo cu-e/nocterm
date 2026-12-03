@@ -58,7 +58,7 @@ fn connection(index: usize) -> ConnectionSummary {
         flag: Some(Arc::new(Image::from_bytes(
             ImageFormat::Svg,
             b"<svg xmlns='http://www.w3.org/2000/svg' width='16' height='11'><path fill='red' d='M0 0H16V11H0Z'/></svg>".to_vec(),
-        ))),
+        )).into()),
     }
 }
 

@@ -8,9 +8,9 @@
 //! change is offered again instead of being lost.
 use super::{ProfileReplication, ReplicationEvent, ReplicationFailure};
 use crate::{ConnectionStore, ConnectionsError};
-use gpui::{AsyncApp, Entity, WeakEntity};
+use gpui::{App, AppContext, AsyncApp, Entity, WeakEntity};
 use nocterm_connections_model::{
-    profiles::{Profile, ProfileError, ProfileId, Profiles},
+    profiles::{CheckedProfile, Profile, ProfileError, ProfileId},
     replica::{
         ProfileReplica, RemoteProfile, ReplicaCursor, ReplicaError, ReplicaState, ReplicaVersion,
         SyncedEntry,
@@ -22,6 +22,31 @@ use std::{collections::HashSet, sync::Arc};
 
 /// Passes tried before a profile that keeps changing under us is reported.
 pub(super) const MAX_ATTEMPTS: usize = 3;
+const CREATE_BATCH: usize = 64;
+
+struct PreparedCreate {
+    id: ProfileId,
+    version: ReplicaVersion,
+    profile: Result<CheckedProfile, ProfileError>,
+}
+
+impl PreparedCreate {
+    fn check(action: ReplicaAction) -> Self {
+        let ReplicaAction::SaveLocal {
+            version,
+            profile,
+            expected: None,
+        } = action
+        else {
+            unreachable!("only creations are batched");
+        };
+        Self {
+            id: profile.id,
+            version,
+            profile: CheckedProfile::new(*profile),
+        }
+    }
+}
 
 pub(super) enum Outcome {
     Synced,
@@ -160,12 +185,13 @@ impl Round {
     async fn attempt(&self, cx: &mut AsyncApp) -> Result<bool, Stop> {
         self.require_readable_local(cx)?;
         let (changes, cursor) = self.fetch(cx).await?;
-        let actions = self.plan(&changes, cx)?;
+        let actions = self.plan(&changes, cx);
+        drop(changes);
         match self.apply(actions, cx).await? {
             Applied::Retry => return Ok(true),
-            Applied::Refused => self.record(cx, move |state| state.advance(cursor))?,
+            Applied::Refused => self.advance_cursor(cursor, cx)?,
             Applied::Done => {
-                self.record(cx, move |state| state.advance(cursor))?;
+                self.advance_cursor(cursor, cx)?;
                 self.events
                     .update(cx, |this, _| this.forget_refusals())
                     .map_err(gone)?;
@@ -205,19 +231,21 @@ impl Round {
         }
     }
 
-    fn plan(
-        &self,
-        changes: &[RemoteProfile],
-        cx: &mut AsyncApp,
-    ) -> Result<Vec<ReplicaAction>, Stop> {
-        let local: Profiles = self
-            .store
-            .read_with(cx, |store, cx| store.profiles(cx).clone());
-        let state = self.state.read_with(cx, |state, _| state.visible().clone());
-        Ok(rules::plan(&local, changes, &state))
+    fn plan(&self, changes: &[RemoteProfile], cx: &mut AsyncApp) -> Vec<ReplicaAction> {
+        self.store.read_with(cx, |store, cx| {
+            rules::plan(store.profiles(cx), changes, self.state.read(cx).visible())
+        })
     }
 
     async fn apply(&self, actions: Vec<ReplicaAction>, cx: &mut AsyncApp) -> Result<Applied, Stop> {
+        if actions.len() > 1
+            && self.store.read_with(cx, |store, _| store.is_memory_only())
+            && actions
+                .iter()
+                .all(|action| matches!(action, ReplicaAction::SaveLocal { expected: None, .. }))
+        {
+            return self.apply_creates(actions, cx).await;
+        }
         let mut skipped = HashSet::new();
         let mut applied = Applied::Done;
         let mut refused = false;
@@ -251,6 +279,86 @@ impl Round {
             Applied::Done if refused => Applied::Refused,
             other => other,
         })
+    }
+
+    async fn apply_creates(
+        &self,
+        actions: Vec<ReplicaAction>,
+        cx: &mut AsyncApp,
+    ) -> Result<Applied, Stop> {
+        let mut pending = actions.into_iter();
+        let mut applied = Applied::Done;
+        while !pending.as_slice().is_empty() {
+            let actions: Vec<_> = pending.by_ref().take(CREATE_BATCH).collect();
+            let group = cx
+                .background_executor()
+                .spawn(async move { actions.into_iter().map(PreparedCreate::check).collect() })
+                .await;
+            cx.update(|cx| self.publish_create_group(group, &mut applied, cx))?;
+            // Publication observers can close or replace the mirror. Let cancellation
+            // take effect before processing another group or advancing the cursor.
+            cx.spawn(async |_| {}).await;
+        }
+        Ok(applied)
+    }
+
+    fn publish_create_group(
+        &self,
+        group: Vec<PreparedCreate>,
+        applied: &mut Applied,
+        cx: &mut App,
+    ) -> Result<(), Stop> {
+        let outcomes = self
+            .store
+            .update(cx, |store, cx| {
+                store.save_missing_profiles(
+                    group.iter().filter_map(|entry| entry.profile.as_ref().ok()),
+                    cx,
+                )
+            })
+            .map_err(|error| halt(ReplicationFailure::Local(error)))?;
+        let mut agreed = Vec::new();
+        let mut rejected = Vec::new();
+        let mut outcomes = outcomes.into_iter();
+        for PreparedCreate {
+            id,
+            version,
+            profile,
+        } in group
+        {
+            let outcome = profile.and_then(|profile| {
+                outcomes.next().expect("one outcome per checked profile")?;
+                Ok(profile.into_profile())
+            });
+            match outcome {
+                Ok(profile) => agreed.push(SyncedEntry { version, profile }),
+                Err(ProfileError::Conflict(_)) => *applied = Applied::Retry,
+                Err(error) => {
+                    if matches!(*applied, Applied::Done) {
+                        *applied = Applied::Deferred;
+                    }
+                    rejected.push((id, error));
+                }
+            }
+        }
+        if !agreed.is_empty() {
+            self.record(cx, move |state| {
+                for entry in agreed {
+                    state.agree(entry.profile.id, entry);
+                }
+            })?;
+        }
+        for (id, error) in rejected {
+            self.skipped(
+                id,
+                ReplicationFailure::Rejected {
+                    id,
+                    source: error.into(),
+                },
+                cx,
+            )?;
+        }
+        Ok(())
     }
 
     async fn execute(&self, action: ReplicaAction, cx: &mut AsyncApp) -> Result<(), Flow> {
@@ -399,7 +507,7 @@ impl Round {
 
     fn record(
         &self,
-        cx: &mut AsyncApp,
+        cx: &mut impl AppContext,
         edit: impl FnOnce(&mut ReplicaState) + 'static,
     ) -> Result<(), Stop> {
         self.state
@@ -408,11 +516,26 @@ impl Round {
             .map_err(|error| halt(ReplicationFailure::State(error)))
     }
 
+    fn advance_cursor(&self, cursor: ReplicaCursor, cx: &mut AsyncApp) -> Result<(), Stop> {
+        self.state
+            .update(cx, |state, cx| {
+                if state.visible().cursor() == Some(&cursor)
+                    && !state.is_closing()
+                    && !state.is_dirty()
+                {
+                    return Ok(());
+                }
+                state.update_latest(move |state| state.advance(cursor), cx)?;
+                Ok(())
+            })
+            .map_err(|error| halt(ReplicationFailure::State(error)))
+    }
+
     fn skipped(
         &self,
         id: ProfileId,
         failure: ReplicationFailure,
-        cx: &mut AsyncApp,
+        cx: &mut impl AppContext,
     ) -> Result<(), Stop> {
         self.events
             .update(cx, |this, cx| this.announce_skip(id, failure, cx))

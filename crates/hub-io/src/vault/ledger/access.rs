@@ -13,6 +13,14 @@ pub(super) struct LedgerAccess {
 }
 
 impl LedgerAccess {
+    pub(super) async fn vault_list(&self) -> Result<tokio::sync::OwnedSemaphorePermit, VaultError> {
+        self.slot
+            .cache_work()
+            .vault_list()
+            .await
+            .map_err(|error| VaultError::Io(std::io::Error::other(error)))
+    }
+
     pub(super) async fn operation(&self) -> Result<tokio::sync::OwnedSemaphorePermit, VaultError> {
         self.slot
             .cache_work()

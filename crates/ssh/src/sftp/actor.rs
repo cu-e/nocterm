@@ -117,12 +117,12 @@ pub(super) async fn dispatch(
                 Err(e) => Err(e),
             });
         }
-        FsRequest::ReadDir(path, mut reply) => {
+        FsRequest::ReadDir(path, purpose, mut reply) => {
             if reply.is_canceled() {
                 return;
             }
             let result = match result {
-                Ok(s) => read_dir(&s, &path, &mut reply).await,
+                Ok(s) => read_dir(&s, &path, purpose, &mut reply).await,
                 Err(e) => Err(e),
             };
             let _ = reply.send(result);

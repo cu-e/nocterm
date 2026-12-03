@@ -28,7 +28,7 @@ impl FactsPrepared {
         shutdown: &ShutdownCoordinator,
         cx: &mut App,
     ) -> Result<(Entity<FactsService>, Vec<gpui::Subscription>), StoreError> {
-        let countries: Vec<_> = self
+        let countries: HashSet<_> = self
             .known
             .countries()
             .filter_map(|code| CountryCode::new(code).ok())
@@ -60,9 +60,11 @@ impl FactsPrepared {
             policy,
         });
         entity.update(cx, |facts, cx| {
-            facts.synchronize(cx);
+            let (publication, _) = facts.synchronize(cx);
+            facts.request_manual_flags(&publication);
+            let network = facts.observations.network_enabled();
             for code in countries {
-                let _ = facts.request_flag(code, cx);
+                facts.flags.request(code, network);
             }
             facts.progress(cx);
         });

@@ -2,12 +2,9 @@
 //! restarts, but disappear with the broker (reboot) or after their lifetime.
 use std::{
     collections::HashMap,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
     time::{Duration, Instant},
 };
+use tokio::sync::watch;
 use zeroize::Zeroizing;
 pub(crate) const MAX_ATTEMPTS: u8 = 3;
 const MAX_ENTRIES: usize = 64;
@@ -42,10 +39,32 @@ pub(crate) struct Entry {
     pub binding: String,
     pub key: Zeroizing<[u8; 32]>,
     pub touched: Instant,
-    pub cancel: Arc<AtomicBool>,
-    pub busy: bool,
+    active_release: Option<watch::Sender<bool>>,
     pub attempts_remaining: u8,
 }
+impl Entry {
+    pub(crate) fn start_release(&mut self, caller: &Owner) -> Option<watch::Receiver<bool>> {
+        if self.active_release.is_some() {
+            return None;
+        }
+        let (cancel, cancelled) = watch::channel(false);
+        // A disconnecting caller cancels only its own authentication.
+        self.owner.connection.clone_from(&caller.connection);
+        self.active_release = Some(cancel);
+        Some(cancelled)
+    }
+
+    pub(crate) fn cancel_release(&self) {
+        if let Some(cancel) = &self.active_release {
+            cancel.send_replace(true);
+        }
+    }
+
+    pub(crate) fn finish_release(&mut self) {
+        self.active_release = None;
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Store {
     entries: HashMap<String, Entry>,
@@ -83,7 +102,7 @@ impl Store {
         self.entries.retain(|_, e| {
             let replaced = e.owner.uid == owner.uid && e.binding == binding;
             if replaced {
-                e.cancel.store(true, Ordering::SeqCst);
+                e.cancel_release();
             }
             !replaced
         });
@@ -107,8 +126,7 @@ impl Store {
                 binding,
                 key,
                 touched: Instant::now(),
-                cancel: Arc::new(AtomicBool::new(false)),
-                busy: false,
+                active_release: None,
                 attempts_remaining: MAX_ATTEMPTS,
             },
         );
@@ -138,9 +156,7 @@ impl Store {
         if !self.entries.contains_key(token) {
             return Ok(());
         }
-        self.entry(owner, binding, token)?
-            .cancel
-            .store(true, Ordering::SeqCst);
+        self.entry(owner, binding, token)?.cancel_release();
         self.entries.remove(token);
         Ok(())
     }
@@ -149,14 +165,14 @@ impl Store {
     pub(crate) fn disconnected(&mut self, name: &str) {
         for entry in self.entries.values_mut() {
             if entry.owner.connection == name {
-                entry.cancel.store(true, Ordering::SeqCst);
+                entry.cancel_release();
             }
         }
     }
     pub(crate) fn expire(&mut self) {
         self.entries.retain(|_, e| {
             if e.touched.elapsed() > LIFETIME {
-                e.cancel.store(true, Ordering::SeqCst);
+                e.cancel_release();
                 false
             } else {
                 true
@@ -228,9 +244,13 @@ mod tests {
         let token = store
             .enroll(a.clone(), id.clone(), Zeroizing::new([42; 32]))
             .unwrap();
-        let cancel = store.entry(&a, &id, &token).unwrap().cancel.clone();
+        let cancel = store
+            .entry(&a, &id, &token)
+            .unwrap()
+            .start_release(&a)
+            .unwrap();
         store.disconnected(":1.1");
-        assert!(cancel.load(Ordering::SeqCst));
+        assert!(*cancel.borrow());
         assert!(store.entry(&a, &id, &token).is_ok());
         let token = store
             .enroll(a.clone(), id.clone(), Zeroizing::new([42; 32]))
@@ -286,13 +306,12 @@ mod tests {
         ));
         let (first, token) = oldest.unwrap();
         let entry = store.entry(&first, &id, &token).unwrap();
-        let cancel = entry.cancel.clone();
-        entry.busy = true;
+        let cancel = entry.start_release(&first).unwrap();
         entry.touched = Instant::now() - LIFETIME - Duration::from_secs(1);
         let admitted = store
             .enroll(newcomer.clone(), id.clone(), Zeroizing::new([0; 32]))
             .unwrap();
-        assert!(cancel.load(Ordering::SeqCst));
+        assert!(*cancel.borrow());
         assert!(matches!(
             store.entry(&first, &id, &token),
             Err(RegistrationError::Unavailable)
@@ -300,10 +319,10 @@ mod tests {
         let cancel = store
             .entry(&newcomer, &id, &admitted)
             .unwrap()
-            .cancel
-            .clone();
+            .start_release(&newcomer)
+            .unwrap();
         store.disconnected(&newcomer.connection);
-        assert!(cancel.load(Ordering::SeqCst));
+        assert!(*cancel.borrow());
         assert!(store.entry(&newcomer, &id, &admitted).is_ok());
         assert!(
             store
@@ -347,9 +366,13 @@ mod tests {
         let token = store
             .enroll(a.clone(), binding.clone(), Zeroizing::new([42; 32]))
             .unwrap();
-        let cancel = store.entry(&a, &binding, &token).unwrap().cancel.clone();
+        let cancel = store
+            .entry(&a, &binding, &token)
+            .unwrap()
+            .start_release(&a)
+            .unwrap();
         store.remove(&a, &binding, &token).unwrap();
-        assert!(cancel.load(Ordering::SeqCst));
+        assert!(*cancel.borrow());
         assert!(matches!(
             store.entry(&a, &binding, &token),
             Err(RegistrationError::Unavailable)
@@ -369,7 +392,11 @@ mod tests {
         let token = store
             .enroll(a.clone(), binding.clone(), Zeroizing::new([42; 32]))
             .unwrap();
-        let cancel = store.entry(&a, &binding, &token).unwrap().cancel.clone();
+        let cancel = store
+            .entry(&a, &binding, &token)
+            .unwrap()
+            .start_release(&a)
+            .unwrap();
         let error = store
             .enroll_with_entropy(a.clone(), binding.clone(), Zeroizing::new([7; 32]), |_| {
                 Err(getrandom::Error::UNSUPPORTED)
@@ -386,7 +413,7 @@ mod tests {
         assert_eq!(error.to_string(), "Randomness unavailable");
         assert!(!format!("{error:?}").contains(&token));
         assert!(!format!("{error:?}").contains(&binding));
-        assert!(cancel.load(Ordering::SeqCst));
+        assert!(*cancel.borrow());
         assert!(matches!(
             store.entry(&a, &binding, &token),
             Err(RegistrationError::Unavailable)

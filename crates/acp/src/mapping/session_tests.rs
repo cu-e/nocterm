@@ -3,7 +3,7 @@ use super::{
     info::{auth_methods, capabilities, remote_error},
     requests::{
         new_session, opened, permission, prompt, prompt_outcome, servers, set_config, set_mode,
-        wire_outcome, wire_session,
+        wire_outcome,
     },
     session::notice,
 };
@@ -124,8 +124,10 @@ fn requests_carry_neutral_facts_to_the_protocol_unchanged() {
         session: SessionId::new("s"),
         content: vec![Content::text("go")],
     });
-    assert_eq!(request.session_id, wire_session(&SessionId::new("s")));
-    assert_eq!(request.prompt.len(), 1);
+    assert_eq!(
+        serde_json::to_value(request).unwrap(),
+        json!({"sessionId":"s","prompt":[{"type":"text","text":"go"}]}),
+    );
     let request = set_mode(SetMode {
         session: SessionId::new("s"),
         mode: ModeId::new("plan"),

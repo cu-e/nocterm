@@ -8,11 +8,24 @@ pub(super) fn text(bytes: &[u8]) -> Result<&str, FsError> {
 }
 pub(super) fn metadata(bytes: &[u8]) -> Result<FileMetadata, FsError> {
     let data = text(bytes)?.trim();
-    let fields: Vec<_> = data.split(':').collect();
-    if fields.len() != 8 {
+    let mut fields = data.split(':');
+    let [
+        Some(_),
+        Some(_),
+        Some(mode),
+        Some(size),
+        Some(permissions),
+        Some(uid),
+        Some(gid),
+        Some(modified),
+    ] = std::array::from_fn(|_| fields.next())
+    else {
+        return Err(malformed());
+    };
+    if fields.next().is_some() {
         return Err(malformed());
     }
-    let mode = u32::from_str_radix(fields[2], 16).map_err(|_| malformed())?;
+    let mode = u32::from_str_radix(mode, 16).map_err(|_| malformed())?;
     Ok(FileMetadata {
         kind: match mode & 0o170000 {
             0o040000 => EntryKind::Directory,
@@ -20,11 +33,11 @@ pub(super) fn metadata(bytes: &[u8]) -> Result<FileMetadata, FsError> {
             _ => EntryKind::Other,
         },
         is_symlink: mode & 0o170000 == 0o120000,
-        size: Some(fields[3].parse().map_err(|_| malformed())?),
-        permissions: Some(u32::from_str_radix(fields[4], 8).map_err(|_| malformed())?),
-        uid: Some(fields[5].parse().map_err(|_| malformed())?),
-        gid: Some(fields[6].parse().map_err(|_| malformed())?),
-        modified: fields[7].parse::<u64>().ok(),
+        size: Some(size.parse().map_err(|_| malformed())?),
+        permissions: Some(u32::from_str_radix(permissions, 8).map_err(|_| malformed())?),
+        uid: Some(uid.parse().map_err(|_| malformed())?),
+        gid: Some(gid.parse().map_err(|_| malformed())?),
+        modified: modified.parse::<u64>().ok(),
     })
 }
 pub(super) fn entry(name: String, metadata: FileMetadata) -> DirEntry {
@@ -36,22 +49,21 @@ pub(super) fn entry(name: String, metadata: FileMetadata) -> DirEntry {
     }
 }
 pub(super) fn listing(bytes: &[u8]) -> Result<Vec<DirEntry>, FsError> {
-    if !bytes.is_empty() && bytes.last() != Some(&0) {
-        return Err(malformed());
+    if bytes.is_empty() {
+        return Ok(Vec::new());
     }
-    let parts: Vec<_> = bytes
-        .strip_suffix(&[0])
-        .unwrap_or(bytes)
-        .split(|byte| *byte == 0)
-        .filter(|_| !bytes.is_empty())
-        .collect();
-    let (pairs, remainder) = parts.as_chunks::<2>();
-    if !remainder.is_empty() || pairs.len() > 100_000 {
+    let Some(data) = bytes.strip_suffix(&[0]) else {
+        return Err(malformed());
+    };
+    let mut parts = data.split(|byte| *byte == 0);
+    let fields = parts.clone().count();
+    if !fields.is_multiple_of(2) || fields / 2 > 100_000 {
         return Err(malformed());
     }
     let mut names = 0usize;
-    let mut entries = Vec::with_capacity(pairs.len());
-    for [name, details] in pairs {
+    let mut entries = Vec::with_capacity(fields / 2);
+    while let Some(name) = parts.next() {
+        let details = parts.next().ok_or_else(malformed)?;
         names = names.saturating_add(name.len());
         if name.is_empty() || name.len() > 4096 || name.contains(&b'/') || names > 8 * 1024 * 1024 {
             return Err(malformed());

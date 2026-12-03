@@ -223,3 +223,55 @@ fn a_hub_window_offers_its_hub_agents_and_a_local_window_none() {
         AgentLaunch::hub_agent(home, "a1".into(), "x".into()).id
     );
 }
+
+#[test]
+fn single_agent_resolution_matches_complete_directory() {
+    let mut settings = AiSettings::default();
+    let defaults = catalog();
+    let default_agents = AvailableAgents::resolve(&defaults, &settings);
+    for id in ["alpha", "beta", "unknown"] {
+        assert_eq!(
+            AvailableAgents::resolve_one(&defaults, &settings, id),
+            default_agents.get(id).cloned()
+        );
+    }
+    settings
+        .agents
+        .insert("alpha".into(), custom("/opt/alpha-acp"));
+    settings.agents.insert(
+        "beta".into(),
+        AgentServerSettings {
+            enabled: false,
+            ..Default::default()
+        },
+    );
+    settings
+        .agents
+        .insert("custom".into(), custom("/opt/alpha-acp"));
+    settings.agents.insert("other".into(), custom("/opt/other"));
+    settings
+        .agents
+        .insert("invalid/id".into(), custom("/opt/other"));
+    settings
+        .agents
+        .insert("missing-command".into(), Default::default());
+    for enabled in [true, false] {
+        settings.enabled = enabled;
+        let catalog = catalog();
+        let all = AvailableAgents::resolve(&catalog, &settings);
+        for id in [
+            "alpha",
+            "beta",
+            "custom",
+            "other",
+            "invalid/id",
+            "missing-command",
+            "unknown",
+        ] {
+            assert_eq!(
+                AvailableAgents::resolve_one(&catalog, &settings, id),
+                all.get(id).cloned()
+            );
+        }
+    }
+}

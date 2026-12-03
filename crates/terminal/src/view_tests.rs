@@ -8,6 +8,13 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+#[path = "view/find_history_tests.rs"]
+mod find_history_tests;
+#[path = "view/history_selection_tests.rs"]
+mod history_selection_tests;
+#[path = "view/output_visibility_tests.rs"]
+mod output_visibility_tests;
+
 #[derive(Default)]
 pub(crate) struct Scripted {
     drivers: Mutex<Vec<Arc<SessionDriver>>>,
@@ -641,6 +648,38 @@ fn find_modes_survive_live_output_invalidation_resize_and_throttled_refresh(
             find.options().regex && !find.options().case_sensitive && find.options().whole_word
         );
     });
+}
+
+#[gpui_kit::test]
+fn device_replies_preserve_visible_find_results(cx: &mut TestAppContext) {
+    let (handle, view, transport) = fixture(cx);
+    let driver = scripted_driver(&transport, 0);
+    drain(&driver);
+    emit(cx, &transport, 0, Event::Output(b"target target".to_vec()));
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |v, cx| {
+            v.open_find(Some("target".into()), false, window, cx)
+        });
+    })
+    .unwrap();
+    complete(cx, &view);
+
+    emit(cx, &transport, 0, Event::Output(b"\x1b[6n".to_vec()));
+    assert_eq!(drain(&driver), [b"\x1b[1;14R".to_vec()]);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let view = view.read(cx);
+        let find = view.terminal.read(cx).find();
+        assert!(!find.searching());
+        assert_eq!(find.result().count, 2);
+        assert!(
+            view.painted_frame()
+                .cells
+                .iter()
+                .any(|cell| cell.search_hit)
+        );
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

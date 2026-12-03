@@ -5,6 +5,7 @@ use nocterm_ai::model::session::{PromptOutcome, SessionNotice, SessionUpdate, St
 use nocterm_ai::model::usage::{ContextUsage, TokenTotals};
 
 mod context_usage;
+mod image_selection;
 mod menu_stability;
 
 #[gpui_kit::test]
@@ -75,6 +76,63 @@ fn implicit_markdown_images_are_disabled_and_config_labels_show_selection() {
     );
     assert_eq!(crate::thread::config_label(&option), "First");
 }
+
+#[test]
+fn markdown_preserves_ordinary_text_and_neutralizes_each_image_syntax() {
+    use crate::panel::widgets::safe_markdown;
+    for (source, expected) in [
+        ("λ! (x < y) ![", "λ! (x < y) ["),
+        ("普通! a < b <im", "普通! a < b <im"),
+        ("![[cat]]", "[[cat]]"),
+        ("<img src='λ'><img>", "&lt;img src='λ'>&lt;img>"),
+        ("<![λ]<img![中]", "<[λ]&lt;img[中]"),
+    ] {
+        assert_eq!(safe_markdown(source), expected);
+    }
+}
+
+#[test]
+#[ignore = "manual measurement of agent Markdown image neutralization"]
+fn measure_markdown_preparation() {
+    use crate::panel::widgets::safe_markdown;
+    use std::{hint::black_box, io::Write as _, time::Instant};
+    for (name, unit, expected) in [
+        ("plain", "λ! a < b\n", "λ! a < b\n"),
+        ("markdown", "![λ](x)\n", "[λ](x)\n"),
+        ("html", "<img src='x'>\n", "&lt;img src='x'>\n"),
+        ("mixed", "![λ](x)<img>\n", "[λ](x)&lt;img>\n"),
+    ] {
+        let repeats = 1024 * 1024 / unit.len();
+        let input = unit.repeat(repeats);
+        assert_eq!(safe_markdown(&input), expected.repeat(repeats));
+        let start = Instant::now();
+        for _ in 0..32 {
+            black_box(safe_markdown(black_box(&input)));
+        }
+        writeln!(std::io::stdout().lock(), "{name}: {:?}", start.elapsed()).unwrap();
+    }
+}
+
+#[test]
+fn streamed_markdown_disables_images_at_every_chunk_boundary() {
+    use crate::panel::widgets::{safe_markdown, safe_markdown_extension};
+    let source = "текст ![secret](file:///hidden)<img src='x'> end";
+    for (boundary, _) in source.char_indices() {
+        let prefix = safe_markdown(&source[..boundary]);
+        let streamed = safe_markdown_extension(source, boundary)
+            .map(|extension| prefix + &extension)
+            .unwrap_or_else(|| safe_markdown(source));
+        assert_eq!(
+            streamed,
+            "текст [secret](file:///hidden)&lt;img src='x'> end"
+        );
+    }
+    assert_eq!(safe_markdown_extension(source, 1), None);
+    assert_eq!(
+        safe_markdown_extension(source, source.len() - 4).as_deref(),
+        Some(" end")
+    );
+}
 #[gpui_kit::test]
 fn image_preparation_runs_once_and_renders_a_cached_small_static_preview(cx: &mut TestAppContext) {
     let codec = image_codec();
@@ -102,30 +160,117 @@ fn image_preparation_runs_once_and_renders_a_cached_small_static_preview(cx: &mu
         .unwrap();
     cx.run_until_parked();
     assert_eq!(codec.requests().len(), 1);
-    // Draw the real composer strip, then deliver its image asset completion.
     cx.update_window(f.handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     cx.run_until_parked();
-    let rendered = cx
-        .update_window(f.handle, |_, window, cx| {
-            window.draw(cx).clear(cx);
-            assert!(expected.is_asset_cached(cx));
-            expected
-                .clone()
-                .get_render_image(window, cx)
-                .expect("successful preview rendering must load its supplied PNG")
-        })
-        .unwrap();
-    assert_eq!(rendered.frame_count(), 1);
-    assert_eq!(rendered.size(0), gpui_kit::size(2u32.into(), 2u32.into()));
-    assert_eq!(rendered.as_bytes(0).unwrap().len(), 2 * 2 * 4);
     cx.update_window(f.handle, |_, window, cx| {
         window.draw(cx).clear(cx);
-        assert!(window.has_image_atlas_entry(&rendered));
-        let reused = expected.clone().get_render_image(window, cx).unwrap();
-        assert!(Arc::ptr_eq(&rendered, &reused));
+        assert!(window.find(("remove-image", 0usize)).bounds().size.height > gpui_kit::px(0.));
+        assert!(!expected.is_asset_cached(cx));
     })
     .unwrap();
+    assert_eq!(codec.requests().len(), 1);
+    thread.update(cx, |thread, cx| thread.send("send cached image".into(), cx));
+    super::queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, _| {
+        assert!(
+            window.find(("agent-entry", 0usize)).bounds().size.height
+                > gpui_kit::rems(10.).to_pixels(window.rem_size())
+        );
+    })
+    .unwrap();
+    assert_eq!(
+        codec.requests().len(),
+        1,
+        "the transcript reuses the composer preview"
+    );
+}
+
+#[gpui_kit::test]
+fn pasting_an_image_previews_the_inspected_decode_and_sends_the_original(cx: &mut TestAppContext) {
+    let codec = image_codec();
+    codec.reuse_inspected_decode();
+    let f = fixture_with_width(
+        cx,
+        26.,
+        workspace_resolver(),
+        crate::ImageDeps::new(codec.clone(), codec.clone()),
+    );
+    f.connector.support_images();
+    new_chat(&f, cx);
+    super::queue_layout::settle(&f, cx);
+    let (notifications, _observer) = super::invalidation::count_panel_notifications(&f, cx);
+    let data = image_bytes();
+    let preview = Arc::new(gpui_kit::Image::from_bytes(
+        gpui_kit::ImageFormat::Png,
+        data.clone(),
+    ));
+    f.panel
+        .update(cx, |panel, cx| panel.add_image_bytes(data, cx));
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        // The footer must update in the normal cached draw.
+        window.draw(cx).clear(cx);
+        assert!(window.find(("remove-image", 0usize)).bounds().size.height > gpui_kit::px(0.));
+        assert!(!preview.is_asset_cached(cx));
+    })
+    .unwrap();
+    assert_eq!(notifications.get(), 0, "pasting stays in the chat's footer");
+
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    thread.update(cx, |thread, cx| thread.send("send pasted image".into(), cx));
+    super::queue_layout::settle(&f, cx);
+    let requests = f.commands.prompts.lock().unwrap();
+    assert!(requests[0].content.contains(&prompt_image().content()));
+    assert!(matches!(
+        codec.requests().as_slice(),
+        [nocterm_ai::testing::ImageRequest::Inspect(_)]
+    ));
+}
+
+#[gpui_kit::test]
+fn sending_while_the_attachment_preview_loads_remeasures_the_transcript_once(
+    cx: &mut TestAppContext,
+) {
+    let codec = image_codec();
+    let images = crate::ImageDeps::new(codec.clone(), codec.clone());
+    let f = fixture_with_width(cx, 26., workspace_resolver(), images.clone());
+    f.connector.support_images();
+    new_chat(&f, cx);
+    let permits = (0..4)
+        .map(|_| images.admit_work().unwrap())
+        .collect::<Vec<_>>();
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    let attachment = prompt_image();
+    let payload = attachment.content();
+    thread.update(cx, |thread, cx| {
+        thread.accept_composer_images(vec![attachment], cx).unwrap();
+    });
+    super::queue_layout::settle(&f, cx);
+    thread.update(cx, |thread, cx| {
+        thread.send("send loading image".into(), cx)
+    });
+    super::queue_layout::settle(&f, cx);
+    assert!(codec.requests().is_empty());
+    assert!(
+        f.commands.prompts.lock().unwrap()[0]
+            .content
+            .contains(&payload)
+    );
+    let row_height = |cx: &mut TestAppContext| {
+        cx.update_window(f.handle, |_, window, _| {
+            window.find(("agent-entry", 0usize)).bounds().size.height
+        })
+        .unwrap()
+    };
+    let loading_height = row_height(cx);
+    drop(permits);
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    assert!(row_height(cx) > loading_height);
     assert_eq!(codec.requests().len(), 1);
 }
 

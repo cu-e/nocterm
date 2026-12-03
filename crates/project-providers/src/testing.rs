@@ -18,6 +18,7 @@ struct PreparationScript {
     discarded: Vec<OwnedContainer>,
     inventories: VecDeque<Vec<EngineInventory>>,
     discovered: Vec<Arc<dyn HostExec>>,
+    discovery_gate: Option<BoxFuture<'static, ()>>,
     prepared: Vec<Arc<dyn HostExec>>,
     updates: VecDeque<Vec<SetupUpdate>>,
     gate: Option<BoxFuture<'static, ()>>,
@@ -41,6 +42,13 @@ impl FakeProjectPreparation {
             .map_err(|_| ProjectSetupError::Canceled)?
             .inventories
             .push_back(inventory);
+        Ok(())
+    }
+    pub fn suspend_discovery(&self, gate: BoxFuture<'static, ()>) -> Result<(), ProjectSetupError> {
+        self.state
+            .lock()
+            .map_err(|_| ProjectSetupError::Canceled)?
+            .discovery_gate = Some(gate);
         Ok(())
     }
     pub fn discovered(&self) -> Result<Vec<Arc<dyn HostExec>>, ProjectSetupError> {
@@ -109,9 +117,18 @@ impl ProjectPreparation for FakeProjectPreparation {
     fn discover(&self, exec: Arc<dyn HostExec>) -> SetupFuture<Vec<EngineInventory>> {
         let state = self.state.clone();
         async move {
-            let mut state = state.lock().map_err(|_| ProjectSetupError::Canceled)?;
-            state.discovered.push(exec);
-            Ok(state.inventories.pop_front().unwrap_or_default())
+            let (gate, inventory) = {
+                let mut state = state.lock().map_err(|_| ProjectSetupError::Canceled)?;
+                state.discovered.push(exec);
+                (
+                    state.discovery_gate.take(),
+                    state.inventories.pop_front().unwrap_or_default(),
+                )
+            };
+            if let Some(gate) = gate {
+                gate.await;
+            }
+            Ok(inventory)
         }
         .boxed()
     }

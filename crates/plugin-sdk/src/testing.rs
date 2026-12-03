@@ -51,7 +51,10 @@ use nocterm_plugin_api::{
 use nocterm_plugin_model::{ContributionId, ContributionKind, SettingValue, SettingValues};
 use thiserror::Error;
 
-use crate::{__private::dispatch, Observable, Plugin};
+use crate::{
+    __private::{dispatch, dispatch_typed},
+    Observable, Plugin, TypedPlugin,
+};
 
 /// Why a test call did not produce what the plugin meant.
 #[derive(Debug, Error)]
@@ -169,7 +172,7 @@ impl Host {
 
     /// Renders the contribution `local`; the host's validation applies to the view.
     pub fn render<P: Plugin>(&mut self, plugin: &mut P, local: &str) -> Result<View, TestError> {
-        self.draw(plugin, local, None, Zone::Center)
+        self.draw(|bytes| dispatch(plugin, bytes), local, None, Zone::Center)
     }
 
     /// Renders the bar of the terminal `terminal`, which the toolbar `local` draws in that tab,
@@ -180,7 +183,12 @@ impl Host {
         local: &str,
         terminal: &str,
     ) -> Result<View, TestError> {
-        self.draw(plugin, local, Some(terminal), Zone::Center)
+        self.draw(
+            |bytes| dispatch(plugin, bytes),
+            local,
+            Some(terminal),
+            Zone::Center,
+        )
     }
 
     /// As [`Host::render_bar`] for a bar the user moved to a side, which runs as a column:
@@ -191,7 +199,12 @@ impl Host {
         local: &str,
         terminal: &str,
     ) -> Result<View, TestError> {
-        self.draw(plugin, local, Some(terminal), Zone::Left)
+        self.draw(
+            |bytes| dispatch(plugin, bytes),
+            local,
+            Some(terminal),
+            Zone::Left,
+        )
     }
 
     /// Sends `event` to the contribution `local` and applies the effects it answers with.
@@ -201,7 +214,7 @@ impl Host {
         local: &str,
         event: Event,
     ) -> Result<Effects, TestError> {
-        self.report(plugin, local, None, event)
+        self.report(|bytes| dispatch(plugin, bytes), local, None, event)
     }
 
     /// Sends `event` from the bar of the terminal `terminal` to the contribution `local`, which
@@ -213,34 +226,95 @@ impl Host {
         terminal: &str,
         event: Event,
     ) -> Result<Effects, TestError> {
-        self.report(plugin, local, Some(terminal), event)
+        self.report(
+            |bytes| dispatch(plugin, bytes),
+            local,
+            Some(terminal),
+            event,
+        )
     }
 
-    fn draw<P: Plugin>(
+    /// Renders a plugin that uses typed storage reads.
+    pub fn render_typed<P: TypedPlugin>(
         &mut self,
         plugin: &mut P,
+        local: &str,
+    ) -> Result<View, TestError> {
+        self.draw(
+            |bytes| dispatch_typed(plugin, bytes),
+            local,
+            None,
+            Zone::Center,
+        )
+    }
+
+    /// Renders a typed plugin's terminal bar in the given zone.
+    pub fn render_typed_bar<P: TypedPlugin>(
+        &mut self,
+        plugin: &mut P,
+        local: &str,
+        terminal: &str,
+        zone: Zone,
+    ) -> Result<View, TestError> {
+        self.draw(
+            |bytes| dispatch_typed(plugin, bytes),
+            local,
+            Some(terminal),
+            zone,
+        )
+    }
+
+    /// Sends an event to a typed plugin and applies its effects.
+    pub fn event_typed<P: TypedPlugin>(
+        &mut self,
+        plugin: &mut P,
+        local: &str,
+        event: Event,
+    ) -> Result<Effects, TestError> {
+        self.report(|bytes| dispatch_typed(plugin, bytes), local, None, event)
+    }
+
+    /// Sends an event from a terminal bar to a typed plugin and applies its effects.
+    pub fn typed_bar_event<P: TypedPlugin>(
+        &mut self,
+        plugin: &mut P,
+        local: &str,
+        terminal: &str,
+        event: Event,
+    ) -> Result<Effects, TestError> {
+        self.report(
+            |bytes| dispatch_typed(plugin, bytes),
+            local,
+            Some(terminal),
+            event,
+        )
+    }
+
+    fn draw(
+        &mut self,
+        run: impl FnOnce(&[u8]) -> Result<Vec<u8>, AbiError>,
         local: &str,
         terminal: Option<&str>,
         along: Zone,
     ) -> Result<View, TestError> {
         let local = self.contribution(local)?;
         let snapshot = self.snapshot(&local, terminal, along);
-        match self.call(plugin, &Call::render(local, &snapshot))? {
+        match self.call(run, &Call::render(local, &snapshot))? {
             Answer::View(view) => view.into_validated().map_err(TestError::View),
             Answer::Effects(_) => Err(TestError::Answer),
         }
     }
 
-    fn report<P: Plugin>(
+    fn report(
         &mut self,
-        plugin: &mut P,
+        run: impl FnOnce(&[u8]) -> Result<Vec<u8>, AbiError>,
         local: &str,
         terminal: Option<&str>,
         event: Event,
     ) -> Result<Effects, TestError> {
         let local = self.contribution(local)?;
         let snapshot = self.snapshot(&local, terminal, Zone::Center);
-        let Answer::Effects(effects) = self.call(plugin, &Call::event(local, event, &snapshot))?
+        let Answer::Effects(effects) = self.call(run, &Call::event(local, event, &snapshot))?
         else {
             return Err(TestError::Answer);
         };
@@ -264,9 +338,13 @@ impl Host {
         }
     }
 
-    fn call<P: Plugin>(&mut self, plugin: &mut P, call: &Call) -> Result<Answer, TestError> {
+    fn call(
+        &mut self,
+        run: impl FnOnce(&[u8]) -> Result<Vec<u8>, AbiError>,
+        call: &Call,
+    ) -> Result<Answer, TestError> {
         let input = encode_call(call).map_err(TestError::Abi)?;
-        let output = dispatch(plugin, &input).map_err(TestError::Abi)?;
+        let output = run(&input).map_err(TestError::Abi)?;
         let reply = decode_reply(&output).map_err(TestError::Abi)?;
         let lines = accepted_log(&reply.log).map_err(TestError::Reply)?;
         self.log.extend(lines);

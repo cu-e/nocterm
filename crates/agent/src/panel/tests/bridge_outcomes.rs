@@ -288,3 +288,99 @@ fn a_call_the_bridge_rejected_shows_the_command_and_the_error() {
     assert_eq!(output.sections[0].label, "Error");
     assert!(output.sections[0].text.starts_with("tool call error"));
 }
+
+fn update_dense_bridge_rows(
+    rows: usize,
+    records: usize,
+    repeats: usize,
+    cx: &mut TestAppContext,
+) -> std::time::Duration {
+    use nocterm_ai::model::tools::{ToolChanges, ToolPatch};
+    let f = fixture(cx);
+    f.bridge.next.store(17, Ordering::SeqCst);
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    let session = cx.update(|cx| thread.read(cx).session().clone().unwrap());
+    let arguments = |i| json!({"index":i,"fixture":"x".repeat(1024)});
+    for i in 0..rows {
+        update(
+            &f,
+            &session,
+            SessionUpdate::ToolCall(Box::new(
+                ToolRecord::new(format!("row-{i}"), title("codex", "fixture"))
+                    .raw_input(arguments(i)),
+            )),
+            cx,
+        );
+    }
+    for i in 0..records {
+        f.rejections
+            .try_send(nocterm_ai::BridgeRejection {
+                registration_id: 17,
+                tool: "fixture".into(),
+                arguments: arguments(i),
+                error: "fixture rejection".into(),
+            })
+            .unwrap();
+        cx.run_until_parked();
+    }
+    let started = std::time::Instant::now();
+    for i in 0..repeats {
+        update(
+            &f,
+            &session,
+            SessionUpdate::ToolCallUpdate(Box::new(ToolPatch::new(
+                format!("row-{}", rows - 1),
+                ToolChanges::default().status(if i % 2 == 0 {
+                    ToolStatus::Running
+                } else {
+                    ToolStatus::Succeeded
+                }),
+            ))),
+            cx,
+        );
+    }
+    let elapsed = started.elapsed();
+    cx.update(|cx| {
+        let transcript = thread.read(cx).transcript();
+        assert_eq!(transcript.entries.len(), rows);
+        for (i, entry) in transcript.entries.iter().enumerate() {
+            let Entry::Tool(call) = entry else {
+                panic!("tool row");
+            };
+            assert_eq!(call.raw_input, Some(arguments(i)));
+            if i < records {
+                let display = tool_display::ToolDisplay::from_call(call).unwrap();
+                assert_eq!(display.arguments, arguments(i));
+                assert!(matches!(display.outcome, Some(tool_display::ToolOutcome::Err(_))));
+            } else {
+                assert!(tool_display::ToolDisplay::from_call(call).is_none());
+            }
+        }
+        assert!(matches!(transcript.entries.last(), Some(Entry::Tool(call)) if call.status == ToolStatus::Succeeded));
+    });
+    elapsed
+}
+
+#[gpui_kit::test]
+fn multiple_bridge_rejections_preserve_only_the_matching_provider_rows(cx: &mut TestAppContext) {
+    update_dense_bridge_rows(32, 4, 4, cx);
+}
+
+#[gpui_kit::test]
+#[ignore = "manual bridge reconciliation through provider and bridge events"]
+fn measure_dense_bridge_event_reconciliation(cx: &mut TestAppContext) {
+    use std::io::Write as _;
+    let rows = std::env::var("NOCTERM_PROFILE_BRIDGE_ROWS")
+        .unwrap_or_else(|_| "2000".into())
+        .parse()
+        .unwrap();
+    let records = 16;
+    let elapsed = update_dense_bridge_rows(rows, records, 100, cx);
+    writeln!(
+        std::io::stdout().lock(),
+        "bridge_events rows={rows} records={records} wall_ns={}",
+        elapsed.as_nanos()
+    )
+    .unwrap();
+}

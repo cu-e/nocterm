@@ -210,3 +210,35 @@ fn renamed_from_must_be_a_fresh_valid_key() {
     ));
     assert!(schema_of(vec![moved]).validate(&[]).is_ok());
 }
+
+#[test]
+fn a_guest_reads_visible_fields_and_legacy_aliases_without_reading_secret_values() {
+    let mut schema = renamed();
+    let mut secret = field("token", text("", 16));
+    secret.renamed_from = Some(Cow::Borrowed("old_token"));
+    if let FieldKind::Text { secret, .. } = &mut secret.kind {
+        *secret = true;
+    }
+    schema.groups.to_mut()[0].fields.to_mut().push(secret);
+    let stored = values(&[
+        ("city", SettingValue::Text("Rome".into())),
+        ("token", SettingValue::Text("example".into())),
+        ("old_token", SettingValue::Text("example".into())),
+        ("ignored", SettingValue::Bool(true)),
+    ]);
+    let mut lookups = vec![];
+    let visible = resolve_visible(&schema, |key| {
+        lookups.push(key.to_string());
+        stored.get(key).cloned()
+    });
+
+    assert_eq!(lookups, ["town", "city"]);
+    assert_eq!(
+        visible,
+        schema.without_secrets(&resolve(&schema, &stored).0)
+    );
+    assert_eq!(
+        visible.get("town"),
+        Some(&SettingValue::Text("Rome".into()))
+    );
+}

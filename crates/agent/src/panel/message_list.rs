@@ -2,11 +2,12 @@
 use super::{
     AgentPanel,
     image_pipeline::{
-        CompletedPreview, ImageKey, ImagePipeline, PreviewSource, PreviewState, PreviewTicket,
+        CompletedPreview, ImageKey, ImagePipeline, PreviewRegions, PreviewSource, PreviewState,
+        PreviewTicket,
     },
     message_markdown::MessageMarkdown,
     navigation::MessageNavigation,
-    stream::StreamReveal,
+    stream::{REVEAL_INTERVAL, StreamReveal},
 };
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, Task, WeakEntity,
@@ -98,6 +99,12 @@ impl MessageList {
     pub(super) fn thread(&self) -> Option<Entity<crate::thread::AgentThread>> {
         self.thread.as_ref()?.upgrade()
     }
+    pub(super) fn thread_for(
+        &self,
+        binding: &ActiveListBinding,
+    ) -> Option<Entity<crate::thread::AgentThread>> {
+        self.current(binding).then(|| self.thread()).flatten()
+    }
     fn current(&self, binding: &ActiveListBinding) -> bool {
         self.binding
             .as_ref()
@@ -110,7 +117,7 @@ impl MessageList {
         self.row_count = 0;
         self.navigation.clear();
         self.expanded.clear();
-        self.pipeline.clear();
+        self.clear_previews(cx);
         self.binding = None;
         self.thread = None;
         self.markdown.clear();
@@ -118,18 +125,28 @@ impl MessageList {
     pub(super) fn observe_rows(
         &mut self,
         chat: EntityId,
+        generation: u64,
         entries: &[Entry],
         dirty: &[usize],
         live: bool,
         reduced: bool,
     ) -> MessageRows {
-        self.markdown.invalidate(dirty);
+        let replaced = self.markdown.observe_transcript(generation);
         let previous = self.row_count;
         self.row_count = entries.len();
-        self.navigation.observe(chat, entries, dirty);
-        let mut changed = dirty.to_vec();
-        changed.extend(entries.len()..self.row_count.min(previous));
-        changed.extend(self.reveal.observe(entries, dirty, live, reduced));
+        let changed = if replaced {
+            self.navigation.clear();
+            self.navigation.observe(chat, entries, &[]);
+            self.tick = None;
+            self.reveal = StreamReveal::default();
+            self.reveal.observe(entries, &[], live, reduced);
+            (0..entries.len().min(previous)).collect()
+        } else {
+            self.navigation.observe(chat, entries, dirty);
+            let mut changed = dirty.to_vec();
+            changed.extend(self.reveal.observe(entries, dirty, live, reduced));
+            changed
+        };
         MessageRows {
             previous,
             count: self.row_count,
@@ -155,12 +172,14 @@ impl MessageList {
         binding: &ActiveListBinding,
         entries: &[Entry],
         reduced: bool,
+        elapsed: Duration,
     ) -> Option<Vec<usize>> {
         if !self.current(binding) {
             return None;
         }
         self.tick = None;
-        Some(self.reveal.advance(entries, reduced))
+        let changed = self.reveal.advance(entries, reduced, elapsed);
+        (!changed.is_empty()).then_some(changed)
     }
     pub(super) fn apply_reveal(&mut self, changed: Vec<usize>, cx: &mut Context<AgentPanel>) {
         self.remeasure_rows(changed, cx);
@@ -173,11 +192,13 @@ impl MessageList {
         let Some(binding) = self.binding() else {
             return;
         };
+        let executor = cx.background_executor().clone();
+        let scheduled = executor.now();
+        let timer = executor.timer(REVEAL_INTERVAL);
         self.tick = Some(cx.spawn(async move |panel, cx| {
-            cx.background_executor()
-                .timer(Duration::from_millis(16))
-                .await;
-            let _ = panel.update(cx, |panel, cx| panel.on_reveal_tick(binding, cx));
+            timer.await;
+            let elapsed = executor.now().saturating_duration_since(scheduled);
+            let _ = panel.update(cx, |panel, cx| panel.on_reveal_tick(binding, elapsed, cx));
         }));
     }
     fn remeasure_rows(&self, mut rows: Vec<usize>, cx: &mut Context<AgentPanel>) {
@@ -225,8 +246,8 @@ impl MessageList {
     pub(super) fn revealed_slice<'a>(&self, row: usize, text: &'a str) -> &'a str {
         self.reveal.slice(row, text)
     }
-    pub(super) fn markdown_current(&self, row: usize, source_len: usize) -> bool {
-        self.markdown.current(row, source_len)
+    pub(super) fn markdown_source_len(&self, row: usize) -> Option<usize> {
+        self.markdown.source_len(row)
     }
     pub(super) fn revealing(&self) -> bool {
         self.reveal.pending()
@@ -235,11 +256,10 @@ impl MessageList {
     pub(super) fn prepare_markdown(
         &mut self,
         row: usize,
-        text: String,
-        source_len: usize,
+        update: super::message_markdown::MarkdownUpdate,
         cx: &mut Context<AgentPanel>,
     ) {
-        self.markdown.prepare(row, text, source_len, cx);
+        self.markdown.prepare(row, update, cx);
     }
     pub(super) fn markdown(&self, row: usize) -> Option<&Entity<TextViewState>> {
         self.markdown.state(row)
@@ -247,11 +267,21 @@ impl MessageList {
     pub(super) fn preview_state(&self, key: &ImageKey) -> Option<&PreviewState> {
         self.pipeline.state(key)
     }
-    pub(super) fn has_preview(&self, key: &ImageKey) -> bool {
-        self.pipeline.contains_key(key)
+    pub(super) fn request_preview(
+        &mut self,
+        source: &PreviewSource,
+        row: Option<usize>,
+        cx: &mut App,
+    ) -> Option<PreviewTicket> {
+        self.pipeline.request(source, row, cx)
     }
-    pub(super) fn request_preview(&mut self, source: PreviewSource) -> Option<PreviewTicket> {
-        self.pipeline.request(source)
+    pub(super) fn clear_previews(&mut self, cx: &mut App) {
+        self.pipeline.clear(cx);
+    }
+    pub(super) fn reusable_previews(
+        &self,
+    ) -> Vec<std::sync::Weak<super::image_pipeline::PreviewRender>> {
+        self.pipeline.reusable_previews()
     }
     pub(super) fn install_preview_task(&mut self, ticket: PreviewTicket, task: Task<()>) {
         self.pipeline.install_task(ticket, task);
@@ -260,26 +290,26 @@ impl MessageList {
         &mut self,
         binding: &ActiveListBinding,
         ticket: PreviewTicket,
-        row: Option<usize>,
         image: Option<CompletedPreview>,
         cx: &mut Context<AgentPanel>,
-    ) -> bool {
-        if !self.current(binding) || !self.pipeline.complete(ticket, image) {
-            return false;
+    ) -> Option<PreviewRegions> {
+        if !self.current(binding) {
+            return None;
         }
-        if let Some(row) = row {
-            self.remeasure_rows(vec![row], cx);
-        }
-        true
+        let (rows, regions) = self.pipeline.complete(ticket, image)?;
+        self.remeasure_rows(
+            rows.into_iter()
+                .filter(|&row| row < self.row_count)
+                .collect(),
+            cx,
+        );
+        Some(regions)
     }
     pub(super) fn inspector(&self) -> Arc<dyn ImageInspector> {
         self.pipeline.inspector()
     }
     pub(super) fn image_deps(&self) -> crate::ImageDeps {
         self.pipeline.image_deps()
-    }
-    pub(super) fn admit_image_work(&self) -> Option<crate::image_deps::ImageWorkPermit> {
-        self.pipeline.admit_work()
     }
     pub(super) fn scroller(&self, cx: &mut Context<AgentPanel>) -> MessageScroller {
         MessageScroller::new(

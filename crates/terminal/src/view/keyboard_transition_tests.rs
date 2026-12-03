@@ -94,3 +94,28 @@ fn ordinary_output_and_protocol_queries_preserve_owned_releases(cx: &mut TestApp
         .unwrap();
     assert_eq!(drain(&driver), [b"\x1b[1;1:3A".to_vec()]);
 }
+
+#[gpui_kit::test]
+fn a_binding_after_refocus_retires_the_held_key(cx: &mut TestAppContext) {
+    let (handle, view, transport) = fixture(cx);
+    let driver = scripted_driver(&transport, 0);
+    emit(cx, &transport, 0, Event::Output(b"\x1b[>3u".to_vec()));
+    drain(&driver);
+
+    cx.update_window(handle, |_, window, cx| {
+        let focus = view.read(cx).focus_handle(cx);
+        window.blur(cx);
+        window.render_frame(cx);
+        window.focus(&focus, cx);
+        window.render_frame(cx);
+        press_up(window, cx);
+        assert_eq!(drain(&driver), [b"\x1b[A".to_vec()]);
+
+        cx.bind_keys([gpui_kit::KeyBinding::new("up", Copy, Some(KEY_CONTEXT))]);
+        window.render_frame(cx);
+        press_up(window, cx);
+        release_up(window, cx);
+        assert!(drain(&driver).is_empty());
+    })
+    .unwrap();
+}

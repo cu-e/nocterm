@@ -77,24 +77,29 @@ pub fn plan(
 ) -> Vec<ReplicaAction> {
     let latest = latest_changes(changes, state);
     let local_by_id: HashMap<_, _> = local.iter().map(|profile| (profile.id, profile)).collect();
-    let mut remembered: Vec<ProfileId> = state.entries().map(|(id, _)| id).collect();
-    remembered.sort_unstable();
-    let mut seen = HashSet::new();
-    local
+    let mut seen = HashSet::with_capacity(local.iter().len());
+    let actions_for = |id| {
+        let remote = latest.get(&id).copied();
+        if remote.is_none() && state.is_unrecognized(id) {
+            return Vec::new();
+        }
+        reconcile(local_by_id.get(&id).copied(), remote, state.entry(id))
+    };
+    let mut actions: Vec<_> = local
         .iter()
         .map(|profile| profile.id)
         .chain(changes.iter().map(|change| change.id))
-        .chain(remembered)
         .filter(|id| seen.insert(*id))
-        .filter(|id| !state.is_unrecognized(*id) || latest.contains_key(id))
-        .flat_map(|id| {
-            reconcile(
-                local_by_id.get(&id).copied(),
-                latest.get(&id).copied(),
-                state.entry(id),
-            )
-        })
-        .collect()
+        .flat_map(actions_for)
+        .collect();
+    let mut remembered: Vec<_> = state
+        .entries()
+        .map(|(id, _)| id)
+        .filter(|id| !seen.contains(id))
+        .collect();
+    remembered.sort_unstable();
+    actions.extend(remembered.into_iter().flat_map(actions_for));
+    actions
 }
 
 /// The change that stands for each profile: the later one of the feed. Late entries older

@@ -4,7 +4,8 @@ use alloc::{string::String, string::ToString, vec::Vec};
 use thiserror::Error;
 
 use super::{
-    ChoiceOption, FieldEdit, FieldKind, SettingValue, SettingValues, SettingsSchema, sanitize_text,
+    ChoiceOption, FieldEdit, FieldKind, FieldSpec, SettingValue, SettingValues, SettingsSchema,
+    sanitize_text,
 };
 
 /// An edit the schema refuses. The text is meant to appear under the field.
@@ -36,6 +37,15 @@ pub fn apply(
     let field = schema
         .field(key)
         .ok_or_else(|| FieldError::UnknownKey(key.to_string()))?;
+    apply_field(field, current, edit)
+}
+
+pub(super) fn apply_field(
+    field: &FieldSpec,
+    current: &SettingValues,
+    edit: FieldEdit,
+) -> Result<SettingValue, FieldError> {
+    let key = field.key.as_ref();
     let wrong_kind = || FieldError::WrongKind {
         key: key.to_string(),
     };
@@ -68,7 +78,6 @@ pub fn apply(
             },
             FieldEdit::Toggle { option, on },
         ) => {
-            let key = field.key.as_ref();
             check_option(key, options, &option)?;
             let base = field
                 .current(current)

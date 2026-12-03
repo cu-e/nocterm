@@ -93,8 +93,7 @@ impl ProjectedSource {
         let profile = connections
             .read(cx)
             .profiles(cx)
-            .iter()
-            .find(|row| row.id.to_string() == *association)?
+            .get_by_canonical_id(&association)?
             .id;
         Some(Self {
             association,
@@ -204,6 +203,7 @@ impl ProbeSource {
 pub(crate) struct ProbeSources {
     sources: RefCell<Vec<ProbeSource>>,
     rotation: Cell<usize>,
+    pending_workspace_turns: Cell<usize>,
     observer: RefCell<Option<Rc<dyn HostObserver>>>,
 }
 impl ProbeSources {
@@ -223,12 +223,44 @@ impl ProbeSources {
             });
         }
     }
+    /// Workspace events are delivered before the deferred projection can read
+    /// their final state. Retain the number of admission opportunities, but
+    /// stop repeating the complete projection once the sources are settled.
+    pub(crate) fn schedule_workspace_scan(
+        self: &Rc<Self>,
+        connections: &WeakEntity<Connections>,
+        facts: &WeakEntity<FactsService>,
+        cx: &mut App,
+    ) {
+        let pending = self.pending_workspace_turns.get();
+        self.pending_workspace_turns.set(pending.saturating_add(1));
+        if pending != 0 {
+            return;
+        }
+        let (sources, connections, facts) =
+            (Rc::downgrade(self), connections.clone(), facts.clone());
+        cx.defer(move |cx| {
+            if let Some(sources) = sources.upgrade() {
+                let turns = sources.pending_workspace_turns.replace(0);
+                if let (Some(connections), Some(facts)) = (connections.upgrade(), facts.upgrade()) {
+                    for _ in 0..turns {
+                        if !sources.scan(&connections, &facts, cx) {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Returns whether another immediate admission turn may be useful.
     pub(crate) fn scan(
         &self,
         connections: &Entity<Connections>,
         facts: &Entity<FactsService>,
         cx: &mut App,
-    ) {
+    ) -> bool {
+        let mut admitted = false;
         let observer = self.observer.borrow().clone();
         let mut sources = self.sources.borrow_mut();
         sources.retain(|source| source.workspace.upgrade().is_some());
@@ -238,7 +270,7 @@ impl ProbeSources {
             let index = (start + offset) % count;
             let source = &mut sources[index];
             let mut arrived = Vec::new();
-            let requests = source.reproject(connections, &mut arrived, cx);
+            let mut requests = source.reproject(connections, &mut arrived, cx);
             if let Some(observer) = observer.as_ref() {
                 for (host, source) in arrived {
                     observer.connected(host, source, cx);
@@ -250,31 +282,41 @@ impl ProbeSources {
                 continue;
             }
             let first = source.cursor % length;
-            let mut indexed: Vec<_> = requests.into_iter().enumerate().collect();
-            indexed.rotate_left(first);
-            for (position, request) in indexed {
-                match facts.update(cx, |facts, cx| facts.request_probe(request, cx)) {
+            requests.rotate_left(first);
+            if let Some((offset, outcome)) =
+                facts.update(cx, |facts, cx| facts.request_probe_turn(requests, cx))
+            {
+                let position = (first + offset) % length;
+                match outcome {
                     Err(FactsAdmissionError::Capacity { .. }) => {
                         source.cursor = position;
                         self.rotation.set(index);
-                        return;
+                        return true;
                     }
-                    Err(FactsAdmissionError::Closing) => return,
+                    Err(FactsAdmissionError::Closing) => {
+                        if offset != 0 {
+                            source.cursor = position;
+                        }
+                        return false;
+                    }
                     Ok(ProbeOutcome::Admitted { .. }) => {
+                        admitted = true;
                         source.cursor = (position + 1) % length;
                         self.rotation.set((index + 1) % count);
-                        break;
                     }
                     Ok(ProbeOutcome::Settled)
                     | Err(
                         FactsAdmissionError::MissingProfile
                         | FactsAdmissionError::EndpointMismatch
                         | FactsAdmissionError::StaleSource,
-                    ) => source.cursor = (position + 1) % length,
+                    ) => unreachable!("the admission turn consumes settled requests"),
                 }
+            } else {
+                source.cursor = first;
             }
         }
         facts.update(cx, |facts, cx| facts.yield_probe_turn(cx));
+        admitted
     }
 }
 

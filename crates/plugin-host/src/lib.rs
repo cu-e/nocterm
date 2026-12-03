@@ -19,6 +19,7 @@
 //! written.
 //! Owns: checked publication receipts and prepared package/runtime admission, bounded
 //! per-window samples and fair retry admission; closing a window releases its retained samples.
+//! Host-originated guest calls invalidate that plugin's views through a typed event.
 //! Does not own: any provider or the `Observe`/`Apply` traits (`nocterm-plugin-ports`), the
 //! packages on disk (`PluginPackages`), a runtime, views, consent dialogs, settings forms or any
 //! settings section.
@@ -75,6 +76,15 @@ pub use records::{
 };
 pub use registry::{PluginStatus, PluginSummary, RestoredPlugin};
 pub use session::{SessionData, SessionRecords};
+
+/// A host-originated guest call may have changed what this plugin shows.
+pub struct GuestChanged(nocterm_plugin_model::PluginId);
+
+impl GuestChanged {
+    pub fn plugin(&self) -> &nocterm_plugin_model::PluginId {
+        &self.0
+    }
+}
 
 #[cfg(test)]
 mod tests;

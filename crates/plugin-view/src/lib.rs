@@ -1,7 +1,8 @@
 //! Renders validated user plugin views inside a host frame, as the application draws its own.
 //!
-//! A plugin returns a [`View`](nocterm_plugin_api::View) of plain nodes. [`PluginView`] checks it
-//! again and draws it with the colours of a [`ViewStyle`]. The components of the contract
+//! A plugin returns a [`View`](nocterm_plugin_api::View) of plain nodes. [`PluginView`] draws
+//! checked views with the colours of a [`ViewStyle`] and checks raw views passed directly to it.
+//! The components of the contract
 //! (section, item, icon button, caption, field, and a chart drawn as the application draws its
 //! graphs) are drawn with the measures of the application's own panels, so a plugin needs no
 //! styling to fit in. The frame is the host's: a bar item and a toolbar (a strip across, a rail

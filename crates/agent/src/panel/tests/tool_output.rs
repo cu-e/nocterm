@@ -464,3 +464,189 @@ fn unexpected_large_metadata_stays_inside_generic_bounded_output() {
     assert!(output.parameters.is_empty());
     assert!(output.sections[0].text.contains("largelarge"));
 }
+
+#[test]
+#[ignore = "manual expanded saved tool input/output projection workload"]
+fn measure_expanded_bridge_projection() {
+    use crate::panel::entries::tool_input;
+    use std::{hint::black_box, io::Write as _, time::Instant};
+    let bytes = std::env::var("NOCTERM_PROFILE_EXPANDED_BYTES")
+        .unwrap_or_else(|_| "65536".into())
+        .parse::<usize>()
+        .unwrap();
+    let mode = std::env::var("NOCTERM_PROFILE_EXPANDED_MODE").unwrap_or_else(|_| "both".into());
+    let input = "x".repeat(bytes);
+    let stdout = "y".repeat(bytes);
+    let arguments = json!({"terminal_id":"t1","program":"sh","args":["-c",input]});
+    let mut output = exec_result("exited");
+    output["stdout"] = json!(stdout);
+    let mut display = ToolDisplay::requested("exec_command".into(), arguments.clone());
+    display.finish(Ok(output));
+    assert!(display.outcome.is_some());
+    let mut call = ToolRecord::new("fixture", "mcp.nocterm-17.exec_command")
+        .status(ToolStatus::Succeeded)
+        .raw_input(arguments);
+    display.attach(&mut call);
+    let repeats = 1000;
+    let start = Instant::now();
+    for _ in 0..repeats {
+        if mode != "output" {
+            let body = black_box(tool_input::source(black_box(&call))).unwrap();
+            assert_eq!(body.text, input);
+        }
+        if mode != "input" {
+            let body = black_box(source(black_box(&call), false)).unwrap();
+            assert_eq!(body.sections[0].text, stdout);
+        }
+    }
+    let elapsed = start.elapsed();
+    writeln!(
+        std::io::stdout().lock(),
+        "mode={mode} bytes={bytes} repeats={repeats} elapsed_ns={}",
+        elapsed.as_nanos()
+    )
+    .unwrap();
+}
+
+fn saved_generic_call(arguments: Value, outcome: Value) -> ToolRecord {
+    let mut display = ToolDisplay::requested("future_fixture".into(), arguments);
+    display.finish(Ok(outcome));
+    assert!(display.outcome.is_some());
+    let mut call = ToolRecord::new("fixture", "Nocterm future tool").status(ToolStatus::Succeeded);
+    display.attach(&mut call);
+    call
+}
+
+#[test]
+fn generic_literal_preserves_empty_values_separators_unicode_and_depth_limit() {
+    use crate::panel::entries::tool_input;
+    let mut deep = json!("not visible");
+    for _ in 0..16 {
+        deep = json!([deep]);
+    }
+    let payload = json!({
+        "a": [{}, "", [null, true, 12, "line\n界"]],
+        "b": {"empty": [], "nothing": null},
+        "c": deep
+    });
+    let expected = "a: \n\n\n\nNone\n\ntrue\n\n12\n\nline\n界\nb: empty: \nnothing: None\nc: …";
+    let call = saved_generic_call(payload.clone(), payload);
+    let input = tool_input::source(&call).unwrap();
+    let output = source(&call, false).unwrap();
+    assert_eq!(input.label, "Requested parameters");
+    assert_eq!(input.text, expected);
+    assert_eq!(output.sections[0].label, "Tool output");
+    assert_eq!(output.sections[0].text, expected);
+}
+
+#[test]
+#[ignore = "manual nested generic tool formatting workload"]
+fn measure_generic_tool_literal_projection() {
+    use crate::panel::entries::tool_input;
+    use std::{hint::black_box, io::Write as _, time::Instant};
+    let bytes = std::env::var("NOCTERM_PROFILE_GENERIC_BYTES")
+        .unwrap_or_else(|_| "65536".into())
+        .parse::<usize>()
+        .unwrap();
+    let depth = std::env::var("NOCTERM_PROFILE_GENERIC_DEPTH")
+        .unwrap_or_else(|_| "6".into())
+        .parse::<usize>()
+        .unwrap();
+    assert!(depth <= 7);
+    let leaf = "界".repeat(bytes / 3);
+    let mut payload = json!({"leaf":leaf});
+    for _ in 0..depth {
+        payload = json!({"layer":[payload]});
+    }
+    let expected = format!("{}leaf: {leaf}", "layer: ".repeat(depth));
+    let call = saved_generic_call(payload.clone(), payload);
+    let repeats = 1000;
+    let start = Instant::now();
+    for _ in 0..repeats {
+        let input = black_box(tool_input::source(black_box(&call))).unwrap();
+        assert_eq!(input.text, expected);
+        let output = black_box(source(black_box(&call), false)).unwrap();
+        assert_eq!(output.sections[0].text, expected);
+    }
+    writeln!(
+        std::io::stdout().lock(),
+        "bytes={bytes} depth={depth} repeats={repeats} elapsed_ns={}",
+        start.elapsed().as_nanos()
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "manual known command result projection workload"]
+fn measure_known_tool_result_projection() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+    let bytes = std::env::var("NOCTERM_PROFILE_KNOWN_BYTES")
+        .unwrap_or_else(|_| "65536".into())
+        .parse::<usize>()
+        .unwrap();
+    let mode = std::env::var("NOCTERM_PROFILE_KNOWN_MODE").unwrap_or_else(|_| "saved".into());
+    let stdout = "x".repeat(bytes);
+    let mut payload = exec_result("exited");
+    payload["stdout"] = json!(stdout);
+    let args = json!({"terminal_id":"t1","program":"true"});
+    let mut fixture = call("exec_command", args.clone(), payload.clone(), false);
+    match mode.as_str() {
+        "saved" => {
+            let mut display = ToolDisplay::requested("exec_command".into(), args);
+            display.finish(Ok(payload));
+            assert!(display.outcome.is_some());
+            display.attach(&mut fixture);
+        }
+        "direct" => {}
+        "wrapped" => {
+            fixture.raw_output =
+                Some(json!({"result":{"content":[{"type":"text","text":payload.to_string()}]}}));
+        }
+        "duplicate" => {
+            fixture.content = serde_json::from_value(json!([
+                {"type":"content","content":{"type":"text","text":payload.to_string()}}
+            ]))
+            .unwrap();
+        }
+        _ => panic!("unknown workload"),
+    }
+    let repeats = 1000;
+    let start = Instant::now();
+    for _ in 0..repeats {
+        let output = black_box(source(black_box(&fixture), false)).unwrap();
+        assert_eq!(output.sections.len(), 2);
+        assert_eq!(output.sections[0].label, "Standard output");
+        assert_eq!(output.sections[0].text, stdout);
+        assert!(output.parameters.contains(&"Process: Exited".into()));
+    }
+    writeln!(
+        std::io::stdout().lock(),
+        "mode={mode} bytes={bytes} repeats={repeats} elapsed_ns={}",
+        start.elapsed().as_nanos()
+    )
+    .unwrap();
+}
+
+#[test]
+fn duplicate_check_preserves_an_independent_raw_result_when_content_exceeds_limits() {
+    let mut payload = exec_result("exited");
+    let stdout = "x".repeat(512 * 1024);
+    payload["stdout"] = json!(stdout);
+    let mut call = call(
+        "exec_command",
+        json!({"terminal_id":"t1","program":"true"}),
+        payload.clone(),
+        false,
+    );
+    call.content = serde_json::from_value(json!([
+        {"type":"content","content":{"type":"text","text":payload.to_string()}}
+    ]))
+    .unwrap();
+    let output = source(&call, false).unwrap();
+    assert_eq!(
+        output.sections[0].text,
+        "Tool result exceeds display limits"
+    );
+    assert_eq!(output.sections[1].label, "Standard output");
+    assert_eq!(output.sections[1].text, stdout);
+}

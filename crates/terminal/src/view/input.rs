@@ -1,7 +1,7 @@
 use super::paste::{dropped_paths, quote_paths_with_syntax};
 use super::*;
 use crate::file_drop::FileDropError;
-use gpui_kit::KeyUpEvent;
+use gpui_kit::{KeyUpEvent, Subscription};
 use nocterm_vt::{
     KeyEncoding, KeyEvent, KeyEventKind, KeyboardState, encode_key_event, encode_text_commit,
 };
@@ -11,6 +11,7 @@ use nocterm_workspace::FileDrag;
 pub(super) struct ViewInput {
     keyboard: keyboard::KeyboardInput,
     marked_text: Option<String>,
+    binding_observer: Option<Subscription>,
     focused: bool,
 }
 impl ViewInput {
@@ -20,7 +21,7 @@ impl ViewInput {
     pub(super) fn focus_changed(&mut self, focused: bool) {
         self.focused = focused;
         if !focused {
-            self.keyboard.clear();
+            self.clear_keys();
         }
     }
     pub(super) fn composing(&self) -> bool {
@@ -43,9 +44,13 @@ impl ViewInput {
     }
     fn clear_keys(&mut self) {
         self.keyboard.clear();
+        self.binding_observer = None;
     }
     fn sync(&mut self, state: KeyboardState, alt_screen: bool, epoch: u64, protocol_epoch: u64) {
         self.keyboard.sync(state, alt_screen, epoch, protocol_epoch);
+        if !state.report_event_types {
+            self.binding_observer = None;
+        }
     }
     fn clear_pending(&mut self) {
         self.keyboard.clear_pending();
@@ -222,6 +227,13 @@ impl TerminalView {
             (chars.next().is_none() && !ch.is_control()).then_some(ch)
         });
         let modes = self.terminal.read(cx).emulator().modes();
+        if modes.keyboard.report_event_types {
+            // A later binding may consume the repeat before it reaches this
+            // handler. Retire that physical key through GPUI's binding observer.
+            self.input
+                .binding_observer
+                .get_or_insert_with(|| cx.observe_keystrokes(Self::on_keyboard_binding));
+        }
         match encode_key_event(&key_event, modes) {
             KeyEncoding::Encoded(bytes) => {
                 cx.stop_propagation();
@@ -292,7 +304,7 @@ impl TerminalView {
         }
     }
 
-    pub(super) fn on_keyboard_binding(
+    fn on_keyboard_binding(
         &mut self,
         event: &gpui_kit::KeystrokeEvent,
         window: &mut Window,
@@ -307,18 +319,14 @@ impl TerminalView {
 
 impl TerminalView {
     pub(super) fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.paste_text(&text, cx);
+        let terminal = self.terminal.read(cx);
+        if !terminal.is_connected() || terminal.prompt().is_some() {
+            return;
         }
-    }
-
-    fn paste_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        let modes = self.terminal.read(cx).emulator().modes();
-        self.type_text(
-            std::str::from_utf8(&encode_paste(text, modes))
-                .expect("paste wrapping preserves UTF-8"),
-            cx,
-        );
+        let read = cx.read_from_clipboard_async();
+        self.terminal
+            .update(cx, |terminal, cx| terminal.paste_clipboard(read, cx));
+        self.wake_cursor(cx);
     }
 
     pub(super) fn drop_files(
@@ -345,11 +353,9 @@ impl TerminalView {
             };
         match result {
             Ok(text) => {
-                let result = self.terminal.update(cx, |terminal, cx| {
-                    terminal.paste_paths(&text, cx)?;
-                    terminal.complete_native_paste(cx);
-                    Ok::<_, FileDropError>(())
-                });
+                let result = self
+                    .terminal
+                    .update(cx, |terminal, cx| terminal.paste_paths(&text, cx));
                 if let Err(error) = result {
                     nocterm_ui::notice::warning(
                         window,

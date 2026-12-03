@@ -20,6 +20,7 @@ pub(super) struct Commands {
     /// Each reopened session, and whether it was forked.
     pub(super) restores: Mutex<Vec<(SessionId, bool)>>,
     pub(super) restore_errors: Mutex<std::collections::VecDeque<AgentError>>,
+    pub(super) restore_history: Mutex<Option<Vec<SessionUpdate>>>,
     /// The MCP servers each new session was given.
     pub(super) servers: Mutex<Vec<Vec<ExternalToolEndpoint>>>,
     /// The configuration options every session reports.
@@ -74,7 +75,13 @@ impl AgentCommands for Commands {
         };
         let config = self.config.options();
         let modes = self.config.modes();
-        async move { Ok(opened(session, config, modes)) }.boxed()
+        let history = self.restore_history.lock().unwrap().take();
+        async move {
+            let mut response = opened(session, config, modes);
+            response.history = history;
+            Ok(response)
+        }
+        .boxed()
     }
     fn prompt(&self, r: PromptRequest) -> BoxFuture<'static, Result<PromptOutcome, AgentError>> {
         self.prompts.lock().unwrap().push(r);

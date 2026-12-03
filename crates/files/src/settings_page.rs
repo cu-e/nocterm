@@ -1,9 +1,11 @@
 //! Settings → Explorer: what folder statistics count, and which programs
 //! open files on this computer and on servers, by file type.
 
+mod listing;
+mod render;
 mod text;
 
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use crate::{ExplorerSettings, INDEXING_ENTRIES_RANGE, OpenRule, Opener};
 use gpui_kit::{
@@ -192,11 +194,12 @@ pub struct ExplorerPage {
     fields: BTreeMap<Key, Field>,
     /// How many rules the rule fields were made for.
     rules: usize,
+    list: listing::RuleList,
     _settings: Subscription,
 }
 
-fn explorer(settings: &nocterm_store::SettingsHandle, cx: &App) -> ExplorerSettings {
-    settings.setting::<ExplorerSettings>(cx).clone()
+fn explorer(settings: &nocterm_store::SettingsHandle, cx: &App) -> Arc<ExplorerSettings> {
+    settings.document(cx).section_snapshot::<ExplorerSettings>()
 }
 
 impl ExplorerPage {
@@ -207,7 +210,7 @@ impl ExplorerPage {
     ) -> Self {
         let view = cx.weak_entity();
         let window_handle = window.window_handle();
-        let observed = settings.observe(cx, move |cx| {
+        let observed = settings.observe_section::<ExplorerSettings>(cx, move |cx| {
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = view.update(cx, |page, cx| {
                     page.sync(window, cx);
@@ -219,6 +222,7 @@ impl ExplorerPage {
             focus: cx.focus_handle(),
             fields: BTreeMap::new(),
             rules: 0,
+            list: listing::RuleList::new(cx),
             settings,
             _settings: observed,
         };
@@ -276,6 +280,7 @@ impl ExplorerPage {
     fn add_rule_fields(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.fields.retain(|key, _| !key.is_rule());
         self.rules = explorer(&self.settings, cx).open.rules.len();
+        self.list.replace(self.rules, cx);
         for ix in 0..self.rules {
             for key in [
                 Key::Extensions(ix),
@@ -296,10 +301,12 @@ impl ExplorerPage {
             self.add_rule_fields(window, cx);
         }
         for (key, field) in &mut self.fields {
-            let value = key.read(&explorer);
             let input = field.input.read(cx);
-            let focused = input.focus_handle(cx).is_focused(window);
-            if focused || field.debounce.is_some() || input.value() == value.as_str() {
+            if input.focus_handle(cx).is_focused(window) || field.debounce.is_some() {
+                continue;
+            }
+            let value = key.read(&explorer);
+            if input.value() == value.as_str() {
                 continue;
             }
             field.error = None;
@@ -307,6 +314,7 @@ impl ExplorerPage {
                 .input
                 .update(cx, |input, cx| input.set_value(value, window, cx));
         }
+        self.list.remeasure();
     }
 
     /// Saves a field's text if it is valid.
@@ -316,11 +324,12 @@ impl ExplorerPage {
         };
         field.debounce = None;
         let value = field.input.read(cx).value().to_string();
-        let mut candidate = explorer(&self.settings, cx);
+        let current = explorer(&self.settings, cx);
+        let mut candidate = (*current).clone();
         match key.write(&mut candidate, &value) {
             Ok(()) => {
                 field.error = None;
-                if candidate != explorer(&self.settings, cx) {
+                if candidate != *current {
                     self.settings
                         .update::<ExplorerSettings>(cx, move |settings| {
                             let _ = key.write(settings, &value);
@@ -330,6 +339,7 @@ impl ExplorerPage {
             }
             Err(error) => field.error = Some(error.to_string().into()),
         }
+        self.list.remeasure_key(key);
         cx.notify();
     }
 
@@ -337,12 +347,18 @@ impl ExplorerPage {
         match self.fields.get(&key) {
             Some(field) => {
                 let identity = match key {
-                    Key::Program(Side::Local) => {
-                        Some(("explorer-local-program", "Local editor program"))
-                    }
-                    Key::Program(Side::Remote) => {
-                        Some(("explorer-remote-program", "Remote editor program"))
-                    }
+                    Key::Program(Side::Local) => Some((
+                        SharedString::from("explorer-local-program"),
+                        "Local editor program",
+                    )),
+                    Key::Program(Side::Remote) => Some((
+                        SharedString::from("explorer-remote-program"),
+                        "Remote editor program",
+                    )),
+                    Key::RuleProgram(ix, Side::Local) => Some((
+                        format!("explorer-rule-local-program-{ix}").into(),
+                        "File type local program",
+                    )),
                     _ => None,
                 };
                 Input::new(&field.input)
@@ -475,156 +491,6 @@ fn presets(
                 }))
         }))
         .into_any_element()
-}
-
-impl Render for ExplorerPage {
-    #[expect(clippy::too_many_lines, reason = "predates the limit")]
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let explorer = explorer(&self.settings, cx);
-        let indexing = &explorer.indexing;
-        let statistics = vec![
-            form::row(
-                "Count local folders",
-                "Count the files and the size of the folder shown on this computer.",
-                switch(
-                    "explorer-index-local",
-                    indexing.local,
-                    |s, on| s.indexing.local = on,
-                    cx,
-                ),
-                cx,
-            ),
-            form::row(
-                "Count remote folders",
-                "Count the files and the size of the folder shown on a server, over SFTP.",
-                switch(
-                    "explorer-index-remote",
-                    indexing.remote,
-                    |s, on| s.indexing.remote = on,
-                    cx,
-                ),
-                cx,
-            ),
-            form::row(
-                "Skip home folders",
-                "Do not count a home folder itself: it is usually huge. Its subfolders are still counted.",
-                switch(
-                    "explorer-skip-home",
-                    indexing.skip_home,
-                    |s, on| s.indexing.skip_home = on,
-                    cx,
-                ),
-                cx,
-            ),
-            form::row(
-                "Skip file system roots",
-                "Do not count / or a drive's root.",
-                switch(
-                    "explorer-skip-root",
-                    indexing.skip_root,
-                    |s, on| s.indexing.skip_root = on,
-                    cx,
-                ),
-                cx,
-            ),
-            form::stacked_row(
-                "Folders never entered",
-                "Counted, but not looked into, wherever they are. Separate names with commas.",
-                self.input(Key::Excluded),
-                self.error(Key::Excluded),
-                cx,
-            ),
-            form::row(
-                "Local entry limit",
-                "Stop counting a local folder after this many entries.",
-                div().w(rems(8.)).child(self.input(Key::MaxLocal)),
-                cx,
-            ),
-            form::row(
-                "Remote entry limit",
-                "Stop counting a remote folder after this many entries; each folder costs a round trip.",
-                div().w(rems(8.)).child(self.input(Key::MaxRemote)),
-                cx,
-            ),
-        ];
-        let limit_errors = [Key::MaxLocal, Key::MaxRemote]
-            .into_iter()
-            .filter_map(|key| self.error(key))
-            .map(|error| form::error_text(error, cx))
-            .collect::<Vec<_>>();
-        let remote_choices = REMOTE_EDITORS.map(|editor| (editor, editor));
-        let open = vec![
-            form::stacked_row(
-                "On this computer",
-                "Program and arguments for local files. Leave the program empty for the system's default application; a terminal editor needs a terminal, such as kitty -e nvim.",
-                v_flex()
-                    .gap_2()
-                    .child(self.command(Key::Program(Side::Local), Key::Args(Side::Local)))
-                    .child(presets(
-                        "explorer-local-preset",
-                        &explorer.open.local.program,
-                        &[("System default", "")],
-                        Side::Local,
-                        cx,
-                    )),
-                self.error(Key::Args(Side::Local)),
-                cx,
-            ),
-            form::stacked_row(
-                "On servers",
-                "The editor started in a new terminal tab on the server. {file} stands for the file; without it the file comes last.",
-                v_flex()
-                    .gap_2()
-                    .child(self.command(Key::Program(Side::Remote), Key::Args(Side::Remote)))
-                    .child(presets(
-                        "explorer-remote-preset",
-                        &explorer.open.remote.program,
-                        &remote_choices,
-                        Side::Remote,
-                        cx,
-                    )),
-                self.error(Key::Args(Side::Remote)),
-                cx,
-            ),
-        ];
-        let mut types: Vec<AnyElement> = (0..self.rules).map(|ix| self.rule(ix, cx)).collect();
-        if types.is_empty() {
-            types.push(form::note(
-                "Every file opens with the programs above. Add a file type to open some files differently.",
-                cx,
-            ));
-        }
-        types.push(
-            h_flex()
-                .py_2()
-                .child(
-                    Button::new("explorer-rule-add")
-                        .small()
-                        .icon(IconName::Plus)
-                        .label("Add file type")
-                        .on_click(cx.listener(|page, _, _, cx| {
-                            page.settings
-                                .update::<ExplorerSettings>(cx, |settings| {
-                                    settings.open.rules.push(OpenRule::default());
-                                })
-                                .detach();
-                        })),
-                )
-                .into_any_element(),
-        );
-        v_flex()
-            .w_full()
-            .track_focus(&self.focus)
-            .child(form::page_header(
-                "Explorer",
-                Some("Folder sizes and the programs that open files.".into()),
-                cx,
-            ))
-            .child(form::section("Folder statistics", statistics, cx))
-            .children(limit_errors)
-            .child(form::section("Open files", open, cx))
-            .child(form::section("File types", types, cx))
-    }
 }
 
 impl Focusable for ExplorerPage {

@@ -2,7 +2,7 @@ use super::*;
 use std::{
     io::{BufRead as _, BufReader},
     process::{Child, Command, Stdio},
-    sync::atomic::AtomicUsize,
+    sync::atomic::{AtomicUsize, Ordering},
 };
 use zbus::{Proxy, connection::Builder, object_server::SignalEmitter, zvariant::OwnedObjectPath};
 struct Bus {
@@ -60,7 +60,7 @@ struct Device {
     mode: Arc<AtomicUsize>,
     scripts: Arc<std::sync::Mutex<std::collections::VecDeque<ScanScript>>>,
     events: Arc<std::sync::Mutex<Vec<String>>>,
-    cancel: Arc<AtomicBool>,
+    cancel: watch::Sender<bool>,
 }
 #[zbus::interface(name = "net.reactivated.Fprint.Device")]
 impl Device {
@@ -99,7 +99,7 @@ impl Device {
             ));
         }
         if self.mode.load(Ordering::SeqCst) == 7 {
-            self.cancel.store(true, Ordering::SeqCst);
+            self.cancel.send_replace(true);
         }
         // Stale success emitted during stop must not authorize the next scan.
         Self::verify_status(&emitter, "verify-match", true)
@@ -173,8 +173,9 @@ async fn key_expiry_runs_while_unrelated_name_ownership_keeps_changing() {
         )
         .unwrap();
     let observe_store = store.clone();
+    let changes = connection_losses(&service).await.unwrap();
     let observer = tokio::spawn(async move {
-        observe_connections(service, observe_store, Duration::from_millis(30))
+        observe_connections(changes, observe_store, Duration::from_millis(30))
             .await
             .unwrap();
     });
@@ -207,10 +208,10 @@ async fn key_expiry_runs_while_unrelated_name_ownership_keeps_changing() {
         let mut store = store.lock().await;
         let entry = store.entry(&owner, &binding, &token).unwrap();
         entry.touched -= Duration::from_secs(9 * 60 * 60);
-        entry.cancel.clone()
+        entry.start_release(&owner).unwrap()
     };
     let expired = tokio::time::timeout(Duration::from_millis(750), async {
-        while !cancelled.load(Ordering::SeqCst) || events.load(Ordering::SeqCst) <= 5 {
+        while !*cancelled.borrow() || events.load(Ordering::SeqCst) <= 5 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })

@@ -3,11 +3,11 @@
 use super::{
     ConnectionEditor, field, password::PasswordField, text, vault_key::VaultKeyField, watch,
 };
-use crate::{SavedPasswords, VaultPlace};
+use crate::{SavedPassword, SavedPasswords, VaultPlace};
 use gpui_kit::{App, Context, Entity, Subscription, Window, component::input::InputState};
 use nocterm_connections_model::draft::{AuthKind, AuthenticationDraft};
 use nocterm_connections_model::profiles::Profile;
-use nocterm_session::{Auth, Secret};
+use nocterm_session::{Auth, CredentialId, Secret};
 use nocterm_ssh_keys::VaultSshKeys;
 use std::sync::Arc;
 pub(super) struct AuthenticationFields {
@@ -113,11 +113,13 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Icon, Selectable as _, Sizable as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        scroll::{Scrollbar, ScrollbarMode},
+        v_flex,
     },
     div,
     prelude::*,
-    rems,
+    px, rems, uniform_list,
 };
 use nocterm_ui::{IconName, form};
 
@@ -269,26 +271,10 @@ impl AuthenticationFields {
     /// The passwords the vault keeps, to sign in with one of them; none when it keeps none.
     fn saved_passwords_row(&self, cx: &mut Context<ConnectionEditor>) -> Option<AnyElement> {
         let field = self.password.read(cx);
-        if field.listed().is_empty() {
+        if !field.has_saved_passwords() {
             return None;
         }
-        let chosen = field.chosen();
         let query = field.query().clone();
-        let matching: Vec<(usize, String, usize, bool)> = field
-            .matching(cx)
-            .into_iter()
-            .map(|(index, saved)| {
-                let picked = chosen == Some(saved.id);
-                (index, saved.label.clone(), saved.servers, picked)
-            })
-            .collect();
-        let empty = matching.is_empty();
-        let rows: Vec<AnyElement> = matching
-            .into_iter()
-            .map(|(index, label, servers, picked)| {
-                saved_password_row(index, label, servers, picked, cx)
-            })
-            .collect();
         let list = v_flex()
             .w_full()
             .gap_0p5()
@@ -301,10 +287,7 @@ impl AuthenticationFields {
                         .cleanable(true),
                 ),
             )
-            .children(rows)
-            .when(empty, |list| {
-                list.child(form::note("No saved password has this name.", cx))
-            });
+            .child(render_saved_passwords(field, cx));
         Some(form::stacked_row(
             "Saved passwords",
             "Sign in with a password the vault keeps. One password can sign in to several \
@@ -316,18 +299,66 @@ impl AuthenticationFields {
     }
 }
 
+fn render_saved_passwords(field: &PasswordField, cx: &Context<ConnectionEditor>) -> AnyElement {
+    let count = field.matching_count();
+    if count == 0 {
+        return form::note("No saved password has this name.", cx);
+    }
+    if count <= 8 {
+        return v_flex()
+            .gap_0p5()
+            .children((0..count).filter_map(|position| password_at(field, position, cx)))
+            .into_any_element();
+    }
+
+    let scroll = field.scroll();
+    div()
+        .relative()
+        .id("editor-saved-password-list")
+        .test_support()
+        .child(
+            uniform_list(
+                "editor-saved-password-rows",
+                count,
+                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                    let field = this.authentication.password.read(cx);
+                    range
+                        .filter_map(|position| password_at(field, position, cx))
+                        .map(|row| div().pb_0p5().child(row))
+                        .collect()
+                }),
+            )
+            .w_full()
+            .h(px(216.))
+            .track_scroll(&scroll),
+        )
+        .child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always))
+        .into_any_element()
+}
+
+fn password_at(
+    field: &PasswordField,
+    position: usize,
+    cx: &Context<ConnectionEditor>,
+) -> Option<AnyElement> {
+    let (index, saved) = field.matching_password(position)?;
+    Some(saved_password_row(index, saved, field.chosen(), cx))
+}
+
 /// One saved password to sign in with: its name and how many servers use it, left aligned,
 /// the chosen one marked.
 fn saved_password_row(
     index: usize,
-    label: String,
-    servers: usize,
-    picked: bool,
-    cx: &mut Context<ConnectionEditor>,
+    saved: &SavedPassword,
+    chosen: Option<CredentialId>,
+    cx: &Context<ConnectionEditor>,
 ) -> AnyElement {
     let theme = cx.theme();
     let hover = theme.foreground.opacity(0.06);
-    let servers = match servers {
+    let id = saved.id;
+    let picked = chosen == Some(id);
+    let label = SharedString::from(saved.label.as_str());
+    let servers = match saved.servers {
         0 => "no server yet".to_owned(),
         1 => "1 server".to_owned(),
         n => format!("{n} servers"),
@@ -367,7 +398,7 @@ fn saved_password_row(
         .on_click(cx.listener(move |this, _, window, cx| {
             this.authentication
                 .password()
-                .update(cx, |field, cx| field.choose(index, window, cx));
+                .update(cx, |field, cx| field.choose(id, window, cx));
         }))
         .into_any_element()
 }
@@ -376,27 +407,10 @@ impl AuthenticationFields {
     /// The vault's keys to choose from, and ways to add one.
     fn vault_key_rows(&self, cx: &mut Context<ConnectionEditor>) -> Vec<AnyElement> {
         let field = self.vault_key.read(cx);
-        let keys = field.listed().iter().enumerate().map(|(index, key)| {
-            Button::new(SharedString::from(format!("vault-key-{index}")))
-                .small()
-                .ghost()
-                .label(format!("{} \u{b7} {}", key.label, key.fingerprint))
-                .selected(field.is_chosen(key))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.authentication
-                        .vault_key()
-                        .update(cx, |field, cx| field.choose_listed(index, cx));
-                }))
-        });
-        let list = v_flex().gap_1().children(keys).children(
-            field
-                .note()
-                .map(|note| div().text_xs().child(note.to_owned())),
-        );
         let mut rows = vec![form::stacked_row(
             "Key",
             "The keys the vault holds.",
-            list.into_any_element(),
+            render_vault_keys(field, cx),
             None,
             cx,
         )];
@@ -470,4 +484,68 @@ impl AuthenticationFields {
             cx,
         )
     }
+}
+
+fn vault_key_button(
+    field: &VaultKeyField,
+    index: usize,
+    cx: &Context<ConnectionEditor>,
+) -> Option<Button> {
+    let key = field.listed().get(index)?;
+    let credential = key.credential;
+    Some(
+        Button::new(SharedString::from(format!("vault-key-{index}")))
+            .small()
+            .ghost()
+            .label(format!("{} \u{b7} {}", key.label, key.fingerprint))
+            .selected(field.is_chosen(key))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.authentication
+                    .vault_key()
+                    .update(cx, |field, cx| field.choose_listed(credential, cx));
+            })),
+    )
+}
+
+fn render_vault_keys(field: &VaultKeyField, cx: &Context<ConnectionEditor>) -> AnyElement {
+    let count = field.listed().len();
+    let list = if count <= 8 {
+        v_flex()
+            .gap_1()
+            .children((0..count).filter_map(|index| vault_key_button(field, index, cx)))
+            .into_any_element()
+    } else {
+        let scroll = field.scroll();
+        div()
+            .relative()
+            .id("editor-vault-key-list")
+            .test_support()
+            .child(
+                uniform_list(
+                    "editor-vault-key-rows",
+                    count,
+                    cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
+                        let field = this.authentication.vault_key.read(cx);
+                        range
+                            .filter_map(|index| vault_key_button(field, index, cx))
+                            .map(|button| div().pb_1().child(button.w_full()))
+                            .collect()
+                    }),
+                )
+                .w_full()
+                .h(px(216.))
+                .track_scroll(&scroll),
+            )
+            .child(Scrollbar::vertical(&scroll).mode(ScrollbarMode::Always))
+            .into_any_element()
+    };
+    v_flex()
+        .gap_1()
+        .child(list)
+        .children(
+            field
+                .note()
+                .map(|note| div().text_xs().child(note.to_owned())),
+        )
+        .into_any_element()
 }

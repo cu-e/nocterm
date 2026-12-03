@@ -7,8 +7,10 @@ use nocterm_ai::model::tools::ToolRecord;
 use nocterm_ai::{
     ToolFailure,
     thread::Entry,
-    tool_display::{self, ToolDisplay},
+    tool_display::{self, RawEnvelope, ToolDisplay},
 };
+
+const MAX_RECORDS: usize = 128;
 
 #[derive(Default)]
 pub(super) struct ToolDisplays {
@@ -28,10 +30,12 @@ struct Record {
 }
 
 impl Record {
-    fn matches(&self, call: &ToolRecord) -> bool {
-        self.row.as_ref() == Some(&call.id)
-            || tool_display::raw_envelope(call, &self.server)
-                .is_some_and(|request| request == self.request)
+    fn matches(&self, call: &ToolRecord, envelope: Option<&RawEnvelope<'_>>) -> bool {
+        self.row.as_ref() == Some(&call.id) || self.request_matches(envelope)
+    }
+
+    fn request_matches(&self, envelope: Option<&RawEnvelope<'_>>) -> bool {
+        envelope.is_some_and(|envelope| envelope.matches(&self.server, &self.request))
     }
 
     fn revoke_destination(&mut self) {
@@ -87,10 +91,17 @@ impl ToolDisplays {
         &mut self,
         entries: &[Entry],
     ) -> Vec<super::document::ToolMetadataPatch> {
+        if self.records.is_empty() {
+            return Vec::new();
+        }
         self.revoke_ambiguous_destinations(entries);
+        let has_unbound = self
+            .records
+            .iter()
+            .any(|record| !record.ambiguous && record.row.is_none());
         let mut changed = Vec::new();
-        for index in self.start..entries.len() {
-            let Entry::Tool(call) = &entries[index] else {
+        for (index, entry) in entries.iter().enumerate().skip(self.start) {
+            let Entry::Tool(call) = entry else {
                 continue;
             };
             let bound = self
@@ -98,43 +109,29 @@ impl ToolDisplays {
                 .iter()
                 .position(|record| record.row.as_ref() == Some(&call.id));
             let candidate = bound.or_else(|| {
-                let matches: Vec<_> = self
-                    .records
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, record)| {
-                        !record.ambiguous
-                            && record.row.is_none()
-                            && tool_display::raw_envelope(call, &record.server)
-                                .is_some_and(|request| request == record.request)
-                    })
-                    .map(|(index, _)| index)
-                    .collect();
-                if matches.len() != 1 {
+                if !has_unbound {
                     return None;
                 }
-                let record = &self.records[matches[0]];
-                let rows = entries[self.start..]
-                    .iter()
-                    .filter(|entry| {
-                        let Entry::Tool(other) = entry else {
-                            return false;
-                        };
-                        ToolDisplay::from_call(other).is_none()
-                            && tool_display::raw_envelope(other, &record.server)
-                                .is_some_and(|request| request == record.request)
-                    })
-                    .count();
-                (rows == 1).then_some(matches[0])
+                let envelope = RawEnvelope::from_call(call)?;
+                let candidate = unique(self.records.iter().enumerate().filter_map(
+                    |(index, record)| {
+                        (!record.ambiguous
+                            && record.row.is_none()
+                            && record.request_matches(Some(&envelope)))
+                        .then_some(index)
+                    },
+                ))?;
+                // The preceding ambiguity pass already proved there is at
+                // most one matching row for every unbound, non-ambiguous record.
+                (!ToolDisplay::has_valid_metadata(call)).then_some(candidate)
             });
             let Some(candidate) = candidate else {
                 continue;
             };
             let record = &mut self.records[candidate];
-            let Entry::Tool(call) = &entries[index] else {
-                continue;
-            };
-            record.row = Some(call.id.clone());
+            if record.row.is_none() {
+                record.row = Some(call.id.clone());
+            }
             if let Ok(value) = serde_json::to_value(&record.display)
                 && call
                     .meta
@@ -149,30 +146,45 @@ impl ToolDisplays {
     }
 
     fn revoke_ambiguous_destinations(&mut self, entries: &[Entry]) {
-        let ambiguous: Vec<_> = self
-            .records
-            .iter()
-            .enumerate()
-            .filter(|(_, record)| {
-                record.ambiguous
-                    || self
-                        .records
-                        .iter()
-                        .filter(|other| {
-                            other.server == record.server && other.request == record.request
-                        })
-                        .count()
-                        > 1
-                    || entries[self.start..]
-                        .iter()
-                        .filter(|entry| matches!(entry, Entry::Tool(call) if record.matches(call)))
-                        .count()
-                        > 1
-            })
-            .map(|(index, _)| index)
-            .collect();
-        for index in ambiguous {
-            self.records[index].revoke_destination();
+        for index in 0..self.records.len() {
+            let record = &self.records[index];
+            let ambiguous = record.ambiguous
+                || self
+                    .records
+                    .iter()
+                    .filter(|other| {
+                        other.server == record.server && other.request == record.request
+                    })
+                    .take(2)
+                    .count()
+                    > 1;
+            if ambiguous {
+                self.records[index].revoke_destination();
+            }
+        }
+        if self.records.iter().any(|record| !record.ambiguous) {
+            self.revoke_duplicate_rows(&entries[self.start..]);
+        }
+    }
+
+    fn revoke_duplicate_rows(&mut self, entries: &[Entry]) {
+        // Each record only needs to distinguish zero, one, or multiple rows.
+        // Parse a row's envelope once, irrespective of the number of bridge records.
+        let mut seen = [false; MAX_RECORDS];
+        for entry in entries {
+            let Entry::Tool(call) = entry else {
+                continue;
+            };
+            let envelope = RawEnvelope::from_call(call);
+            for (record, seen) in self.records.iter_mut().zip(&mut seen) {
+                if !record.ambiguous && record.matches(call, envelope.as_ref()) {
+                    if *seen {
+                        record.revoke_destination();
+                    } else {
+                        *seen = true;
+                    }
+                }
+            }
         }
     }
 
@@ -182,7 +194,7 @@ impl ToolDisplays {
         request: (String, serde_json::Value),
         display: ToolDisplay,
     ) -> Option<u64> {
-        if self.records.len() >= 128 {
+        if self.records.len() >= MAX_RECORDS {
             for record in &mut self.records {
                 if record.server == server && record.request == request {
                     record.revoke_destination();
@@ -208,6 +220,11 @@ impl ToolDisplays {
         let (tool, arguments) = tool_display::request(request);
         self.record_raw(server, (tool.into(), arguments), display);
     }
+}
+
+fn unique<T>(mut matches: impl Iterator<Item = T>) -> Option<T> {
+    let first = matches.next()?;
+    matches.next().is_none().then_some(first)
 }
 
 #[cfg(test)]

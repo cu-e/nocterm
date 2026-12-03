@@ -164,3 +164,139 @@ fn the_tray_stays_below_the_bar_and_inside_the_editor(cx: &mut TestAppContext) {
         assert!(inside(tray, bounds(&fixture, "layout-editor", cx)));
     }
 }
+
+#[gpui_kit::test]
+fn changing_the_layout_at_the_same_width_refits_the_preview(cx: &mut TestAppContext) {
+    use nocterm_plugin_model::ContributionId;
+    use nocterm_window_layout::{LayoutPreset, LayoutSettings, PresetId};
+
+    let fixture = super::open_with(
+        LayoutSettings {
+            presets: vec![LayoutPreset {
+                id: PresetId::new("p1"),
+                name: "Spare".into(),
+                tray: [
+                    "shell.servers",
+                    "shell.files",
+                    "shell.agent",
+                    "shell.terminal",
+                    "tools.clock",
+                    "tools.cpu",
+                    "plain.note",
+                    "off.item",
+                ]
+                .map(ContributionId::new)
+                .into(),
+                ..LayoutPreset::default()
+            }],
+            ..LayoutSettings::default()
+        },
+        cx,
+    );
+    fixture.resize(660., cx);
+    let id = "layout-preview:shell.transfers";
+    let tight = bounds(&fixture, id, cx).size.width;
+    fixture.click("layout-choice:p1", cx);
+    let roomy = bounds(&fixture, id, cx).size.width;
+    assert!(roomy > tight + gpui_kit::px(20.), "{roomy:?} / {tight:?}");
+
+    fixture.click("layout-choice:default", cx);
+    assert_eq!(bounds(&fixture, id, cx).size.width, tight);
+}
+
+#[gpui_kit::test]
+#[ignore = "manual layout editor resize workload"]
+fn measure_preview_during_repeated_resizes(cx: &mut TestAppContext) {
+    use std::io::Write as _;
+
+    let fixture = open(cx);
+    let mut elapsed = Vec::new();
+    for _ in 0..7 {
+        let start = std::time::Instant::now();
+        for width in (1..=24).chain((1..=24).rev()) {
+            fixture.resize(250. + width as f32 * 48., cx);
+        }
+        elapsed.push(start.elapsed());
+    }
+    elapsed.sort_unstable();
+    let preview = bounds(&fixture, "layout-preview", cx);
+    let tray = bounds(&fixture, "layout-tray", cx);
+    assert!(preview.bottom() <= tray.top());
+    assert_eq!(
+        fixture.stored(cx),
+        nocterm_window_layout::LayoutSettings::default()
+    );
+    writeln!(
+        std::io::stdout().lock(),
+        "48 preview resizes per sample, median {:?}",
+        elapsed[3]
+    )
+    .unwrap();
+}
+
+#[gpui_kit::test]
+#[ignore = "manual layout editor profile of settings publications and subsequent frames"]
+fn measure_layout_editor_publications(cx: &mut TestAppContext) {
+    use gpui_kit::test::TestWindowExt as _;
+    use nocterm_plugin_enablement::PluginEnablement;
+    use nocterm_plugin_model::{ContributionId, PluginId};
+    use nocterm_ui::TerminalSettings;
+    use nocterm_window_layout::{LayoutPreset, LayoutSettings, PresetId};
+    use std::io::Write as _;
+
+    let count = std::env::var("NOCTERM_PROFILE_PRESETS")
+        .map_or(Ok(32), |count| count.parse::<usize>())
+        .unwrap();
+    let fixture = super::open_with(
+        LayoutSettings {
+            presets: (1..=count)
+                .map(|i| LayoutPreset {
+                    id: PresetId::from_owned(format!("p{i}")),
+                    name: format!("Saved layout {i}"),
+                    tray: ["shell.files", "plain.note"]
+                        .map(ContributionId::new)
+                        .into(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        },
+        cx,
+    );
+    cx.update(|cx| fixture.settings.register::<TerminalSettings>(cx));
+    for mode in ["unrelated", "enablement"] {
+        for sample in 0..7 {
+            let start = std::time::Instant::now();
+            for i in 0..32 {
+                let receipt = cx.update(|cx| {
+                    if mode == "unrelated" {
+                        fixture
+                            .settings
+                            .update::<TerminalSettings>(cx, move |settings| {
+                                settings.scrollback_lines = 10_001 + i % 2;
+                            })
+                    } else {
+                        fixture
+                            .settings
+                            .update::<PluginEnablement>(cx, move |settings| {
+                                settings.disabled.retain(|id| id.as_str() != "tools");
+                                if i % 2 == 0 {
+                                    settings.disabled.push(PluginId::new("tools"));
+                                }
+                            })
+                    }
+                });
+                cx.foreground_executor().block_test(receipt).unwrap();
+                fixture.frame(cx, |window, _| {
+                    assert!(window.try_find("layout-preview").is_some());
+                });
+            }
+            writeln!(
+                std::io::stdout().lock(),
+                "mode={mode} sample={sample} presets={count} elapsed_ns={}",
+                start.elapsed().as_nanos()
+            )
+            .unwrap();
+        }
+    }
+}

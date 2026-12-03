@@ -1,10 +1,11 @@
 //! The chats of one hub as this device last read them, kept in a private file.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+use nocterm_ai::local_environment::LocalEnvironment;
 use nocterm_hub_proto::v2;
-use nocterm_hubs_model::HubId;
+use nocterm_hubs_model::source_identity::{LegacyConfiguredAccount, LocalAccountPartition};
 use serde::{Deserialize, Serialize};
 
 /// A list larger than this is not ours.
@@ -48,17 +49,25 @@ pub(super) struct ChatList {
     rows: Vec<Row>,
     /// Local id of a chat started on this device → its hub chat.
     started_here: BTreeMap<String, String>,
-}
-
-fn path(root: &Path, hub: &HubId) -> PathBuf {
-    let stem = crate::credentials::file_stem(hub.address());
-    root.join(format!("{stem}.chats.json"))
+    #[serde(skip)]
+    pending_publication: bool,
 }
 
 impl ChatList {
-    /// The list kept for `hub`, or an empty one when none is kept or it cannot be read.
-    pub(super) fn load(root: &Path, hub: &HubId) -> Self {
-        let read = nocterm_core::fs::read_regular_bounded(&path(root, hub), MAX_FILE_BYTES);
+    pub(super) fn path(root: &Path, account: &LegacyConfiguredAccount) -> PathBuf {
+        let partition = LocalAccountPartition::LegacyConfigured(account.clone());
+        let stem = LocalEnvironment::HubAccount(partition).storage_key();
+        root.join(format!("{stem}.chats.json"))
+    }
+
+    pub(super) fn legacy_path(root: &Path, account: &LegacyConfiguredAccount) -> PathBuf {
+        let stem = crate::credentials::file_stem(account.hub().address());
+        root.join(format!("{stem}.chats.json"))
+    }
+
+    /// The saved list, or an empty one when none is kept or it cannot be read.
+    pub(super) fn load(path: &Path) -> Self {
+        let read = nocterm_core::fs::read_regular_bounded(path, MAX_FILE_BYTES);
         let Ok(bytes) = read else {
             return Self::default();
         };
@@ -68,21 +77,35 @@ impl ChatList {
             .unwrap_or_default()
     }
 
+    pub(super) fn has_snapshot(&self) -> bool {
+        self.v == FORMAT
+    }
+
+    /// Only aliases for chat IDs confirmed by the signed-in account survive migration.
+    pub(super) fn recover_aliases(&mut self, legacy: Self) {
+        for (local, remote) in legacy.started_here {
+            if self.rows.iter().any(|row| row.id == remote) {
+                self.remember(&local, &remote);
+            }
+        }
+    }
+
     /// Keeps the list; a failure is logged, the list still works in memory.
-    pub(super) fn save(&self, root: &Path, hub: &HubId) {
-        let saved = Self {
-            v: FORMAT,
-            rows: self.rows.clone(),
-            started_here: self.started_here.clone(),
-        };
-        let written = serde_json::to_vec(&saved)
+    pub(super) fn save(&mut self, path: &Path) {
+        if !self.pending_publication {
+            return;
+        }
+        self.v = FORMAT;
+        let written = serde_json::to_vec(self)
             .map_err(std::io::Error::other)
             .and_then(|bytes| {
-                nocterm_core::fs::write_private_atomic(&path(root, hub), &bytes)
-                    .map_err(std::io::Error::other)
+                nocterm_core::fs::write_private_atomic(path, &bytes).map_err(std::io::Error::other)
             });
-        if let Err(error) = written {
-            tracing::warn!(%error, "the hub's chat list cannot be kept on this device");
+        match written {
+            Ok(()) => self.pending_publication = false,
+            Err(error) => {
+                tracing::warn!(%error, "the hub's chat list cannot be kept on this device")
+            }
         }
     }
 
@@ -95,6 +118,7 @@ impl ChatList {
         self.started_here
             .retain(|_, hub_chat| rows.iter().any(|row| row.id == *hub_chat));
         self.rows = rows;
+        self.pending_publication = true;
         true
     }
 
@@ -103,16 +127,19 @@ impl ChatList {
         if local != hub_chat && !self.started_here.contains_key(local) {
             self.started_here
                 .insert(local.to_owned(), hub_chat.to_owned());
+            self.pending_publication = true;
         }
     }
 
-    /// The ids the history lists the hub chats by.
-    pub(super) fn local_ids(&self) -> impl Iterator<Item = String> + '_ {
-        self.rows.iter().map(|row| {
-            self.started_here
-                .iter()
-                .find(|(_, hub_chat)| **hub_chat == row.id)
-                .map_or_else(|| row.id.clone(), |(local, _)| local.clone())
+    /// Visits the rows once with the ids that the history shows.
+    pub(super) fn catalog_rows(&self) -> impl Iterator<Item = (&str, &Row)> {
+        let mut aliases = HashMap::with_capacity(self.started_here.len());
+        for (local, remote) in &self.started_here {
+            aliases.entry(remote.as_str()).or_insert(local.as_str());
+        }
+        self.rows.iter().map(move |row| {
+            let id = aliases.get(row.id.as_str()).copied().unwrap_or(&row.id);
+            (id, row)
         })
     }
 
@@ -125,11 +152,13 @@ impl ChatList {
     /// Shows a rename or pin before the hub confirms it.
     pub(super) fn apply(&mut self, hub_chat: &str, title: Option<&str>, pinned: Option<bool>) {
         if let Some(row) = self.rows.iter_mut().find(|row| row.id == hub_chat) {
-            if let Some(title) = title {
+            if let Some(title) = title.filter(|title| *title != row.title) {
                 title.clone_into(&mut row.title);
+                self.pending_publication = true;
             }
-            if let Some(pinned) = pinned {
+            if let Some(pinned) = pinned.filter(|pinned| *pinned != row.pinned) {
                 row.pinned = pinned;
+                self.pending_publication = true;
             }
         }
     }
@@ -139,6 +168,7 @@ impl ChatList {
         let hub_chat = self.row_for(id)?.id.clone();
         self.rows.retain(|row| row.id != hub_chat);
         self.started_here.retain(|_, chat| *chat != hub_chat);
+        self.pending_publication = true;
         Some(hub_chat)
     }
 }

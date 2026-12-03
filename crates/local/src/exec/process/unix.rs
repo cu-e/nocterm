@@ -35,6 +35,14 @@ impl Observer {
         )?;
         Ok(!matches!(status, WaitStatus::StillAlive))
     }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn pidfd(&self) -> rustix::io::Result<std::os::fd::OwnedFd> {
+        use rustix::process::{Pid, PidfdFlags, pidfd_open};
+
+        let pid = Pid::from_raw(self.0.as_raw()).ok_or(rustix::io::Errno::INVAL)?;
+        pidfd_open(pid, PidfdFlags::empty())
+    }
 }
 
 #[cfg(any(

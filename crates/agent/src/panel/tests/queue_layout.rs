@@ -248,3 +248,117 @@ fn reopening_the_queue_keeps_its_thumbnail_and_needs_no_animation_ticks(cx: &mut
         "reopening must reuse the existing image preview"
     );
 }
+
+fn enqueue_image_rows(
+    thread: &Entity<crate::thread::AgentThread>,
+    codec: &nocterm_ai::testing::ScriptedImageCodec,
+    cx: &mut TestAppContext,
+) -> Vec<Vec<u8>> {
+    use nocterm_ai::images::PromptImage;
+
+    let mut last_images = Vec::new();
+    thread.update(cx, |thread, cx| {
+        for row in 0..12u8 {
+            let images = (0..4)
+                .map(|column| {
+                    let picture =
+                        image::RgbaImage::from_pixel(2, 2, image::Rgba([row, column, 127, 255]));
+                    let mut output = std::io::Cursor::new(Vec::new());
+                    picture
+                        .write_to(&mut output, image::ImageFormat::Png)
+                        .unwrap();
+                    let bytes = output.into_inner();
+                    if row == 11 {
+                        last_images.push(bytes.clone());
+                    }
+                    image_fixtures::supply_small_png(codec, &bytes);
+                    PromptImage::validate(bytes, codec).unwrap()
+                })
+                .collect();
+            thread.accept_composer_images(images, cx).unwrap();
+            thread.send(format!("queued row {row}"), cx);
+        }
+        assert_eq!(thread.composer().queue().len(), 12);
+    });
+    last_images
+}
+
+#[gpui_kit::test]
+fn opening_a_long_queue_requests_previews_only_from_visible_rows(cx: &mut TestAppContext) {
+    use nocterm_ai::testing::ImageRequest;
+
+    let codec = image_codec();
+    let fixture = fixture_with_width(
+        cx,
+        32.,
+        workspace_resolver(),
+        crate::ImageDeps::new(codec.clone(), codec.clone()),
+    );
+    fixture.connector.support_images();
+    new_chat(&fixture, cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let executor = cx.executor();
+    let pump = || {
+        // A cache-miss loop must reach the assertion instead of hanging the test.
+        for _ in 0..256 {
+            if !executor.tick() {
+                break;
+            }
+        }
+    };
+    let draw = |cx: &mut TestAppContext| {
+        cx.update_window(fixture.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        pump();
+    };
+    let thread = cx.update(|cx| fixture.panel.read(cx).current().unwrap());
+    thread.update(cx, |thread, cx| {
+        thread.clear_composer_context(cx);
+        thread.send("active".into(), cx);
+    });
+    draw(cx);
+    assert_eq!(fixture.commands.prompts.lock().unwrap().len(), 1);
+    let last_images = enqueue_image_rows(&thread, &codec, cx);
+    let requests = || {
+        codec
+            .requests()
+            .into_iter()
+            .filter(|request| matches!(request, ImageRequest::Thumbnail(..)))
+            .count()
+    };
+    draw(cx);
+    assert_eq!(requests(), 0);
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.click("queue-toggle", cx)
+    })
+    .unwrap();
+    pump();
+    for _ in 0..8 {
+        draw(cx);
+    }
+    let initial = requests();
+    assert!(
+        initial > 0 && initial <= 20,
+        "{initial} decode requests in the first viewport"
+    );
+    draw(cx);
+    assert_eq!(
+        requests(),
+        initial,
+        "an unchanged viewport must stop decoding"
+    );
+    cx.update_window(fixture.handle, |_, window, cx| {
+        window.scroll(
+            "agent-queue-scroll",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.))),
+            cx,
+        );
+    })
+    .unwrap();
+    draw(cx);
+    let seen = codec.requests();
+    for original in last_images {
+        assert!(seen.iter().any(|request| matches!(request,
+            ImageRequest::Thumbnail(bytes, _) if bytes.as_ref() == original.as_slice())));
+    }
+}

@@ -104,6 +104,76 @@ fn empty_directory_upload_creates_remote_directory_without_completed_files() {
     let metadata = futures::executor::block_on(fixture.remote.metadata("/dest/empty")).unwrap();
     assert_eq!(metadata.kind, nocterm_session::EntryKind::Directory);
 }
+
+#[tokio::test]
+#[ignore = "manual timing of native directory discovery and small-file publication"]
+async fn measure_small_file_directory_upload() {
+    use std::io::Write as _;
+
+    for (count, nested) in [(0, false), (32, false), (1024, false), (1024, true)] {
+        let mut elapsed = Vec::new();
+        for _ in 0..8 {
+            let fixture = Fixture::new();
+            let source = fixture.root.path().join("tree");
+            std::fs::create_dir(&source).unwrap();
+            let files = (0..count)
+                .map(|index| {
+                    if nested {
+                        format!("group-{}/file-{index:04}", index / 32)
+                    } else {
+                        format!("file-{index:04}")
+                    }
+                })
+                .collect::<Vec<_>>();
+            for (index, relative) in files.iter().enumerate() {
+                let path = source.join(relative);
+                if nested {
+                    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                }
+                std::fs::write(path, [index as u8; 128]).unwrap();
+            }
+
+            let start = Instant::now();
+            let id = fixture.upload(source, CollisionPolicy::Skip);
+            let progress = tokio::time::timeout(Duration::from_secs(10), async {
+                loop {
+                    let revision = fixture.runtime.revision().unwrap();
+                    let progress =
+                        nocterm_transfers::TransferRequests::progress(fixture.runtime.as_ref(), id)
+                            .unwrap();
+                    if progress.state.finished() {
+                        break progress;
+                    }
+                    fixture.runtime.changed_since(revision).unwrap().await;
+                }
+            })
+            .await
+            .unwrap();
+            elapsed.push(start.elapsed());
+            assert_eq!(progress.state, TransferState::Completed);
+            assert_eq!(progress.completed_files, count as u64);
+            assert_eq!(progress.sent_bytes, 128 * count as u64);
+            assert!(progress.errors.is_empty());
+            for (index, relative) in files.iter().enumerate() {
+                assert_eq!(
+                    fixture
+                        .remote
+                        .bytes(&format!("/dest/tree/{relative}"))
+                        .unwrap(),
+                    [index as u8; 128]
+                );
+            }
+        }
+        elapsed.sort_unstable();
+        writeln!(
+            std::io::stderr().lock(),
+            "{count} files, nested={nested}, batch p50={:?}, max={:?}",
+            elapsed[elapsed.len() / 2],
+            elapsed.last().unwrap()
+        )
+        .unwrap();
+    }
+}
 #[test]
 fn empty_directory_download_creates_native_directory_without_completed_files() {
     let fixture = Fixture::new();
@@ -172,10 +242,10 @@ fn upload_keeps_opened_original_source_when_its_ancestor_is_replaced_by_a_link()
 }
 #[test]
 fn source_growth_or_truncation_during_acknowledgement_refuses_publication() {
-    for growth in [false, true] {
+    for (original, modified) in [(128, 3), (128, 129), (100000, 3), (100000, 100001)] {
         let fixture = Fixture::new();
         let source = fixture.root.path().join("file");
-        std::fs::write(&source, vec![1; 100000]).unwrap();
+        std::fs::write(&source, vec![1; original]).unwrap();
         fixture
             .remote
             .seed_file("/dest/file", b"old-final")
@@ -197,7 +267,7 @@ fn source_growth_or_truncation_during_acknowledgement_refuses_publication() {
             .write(true)
             .open(&source)
             .unwrap()
-            .set_len(if growth { 100001 } else { 3 })
+            .set_len(modified)
             .unwrap();
         gate.release();
         let progress = fixture.finished(id);

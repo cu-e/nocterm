@@ -16,6 +16,7 @@ pub struct SessionProbe {
     focus: FocusHandle,
     spec: SessionSpec,
     connected: bool,
+    local: bool,
     fs: Option<Arc<dyn RemoteFs>>,
     exec: Option<Arc<dyn nocterm_session::HostExec>>,
     generation: u64,
@@ -48,6 +49,7 @@ impl SessionProbe {
             focus: cx.focus_handle(),
             spec,
             connected,
+            local: false,
             fs,
             exec: None,
             generation: 0,
@@ -58,6 +60,13 @@ impl SessionProbe {
     /// How many times the tab strip asked for this Item's title: once per drawn tab bar.
     pub fn title_reads(&self) -> usize {
         self.title_reads.get()
+    }
+    /// Supplies the same terminal capability with local command identity.
+    pub fn set_local(&mut self, local: bool, cx: &mut Context<Self>) {
+        if self.local != local {
+            self.local = local;
+            cx.emit(ItemEvent::Changed);
+        }
     }
     /// Supply structured execution without a native session in feature tests.
     pub fn set_executor(
@@ -249,7 +258,7 @@ impl TerminalState for ProbeState {
             source: None,
             source_current: true,
             title: probe.spec.title.clone(),
-            local: false,
+            local: probe.local,
             target: Some(probe.spec.target.clone()),
             profile: probe.spec.profile.clone(),
             status: if probe.connected {

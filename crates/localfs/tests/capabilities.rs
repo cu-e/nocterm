@@ -89,6 +89,38 @@ fn listing_and_sources_preserve_names_bounds_and_same_opened_metadata() {
     ));
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn reading_a_small_source_at_eof_can_see_later_appends() {
+    const CHUNK: usize = 32 * 1024;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("source");
+    std::fs::write(&path, b"start").unwrap();
+    let fs = LocalFilesystem::with_base(root.path().to_owned()).unwrap();
+    let mut source = fs.open_source(&path).unwrap();
+    for bound in [0, CHUNK + 1] {
+        assert!(matches!(
+            source.read(bound),
+            Err(LocalFsError::BoundExceeded("source chunk"))
+        ));
+    }
+    assert_eq!(source.read(CHUNK).unwrap(), b"start");
+    assert!(source.read(CHUNK).unwrap().is_empty());
+    assert!(source.read(CHUNK).unwrap().is_empty());
+
+    let appended = vec![b'x'; CHUNK + 5];
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(&appended)
+        .unwrap();
+    assert_eq!(source.read(CHUNK).unwrap(), appended[..CHUNK]);
+    assert_eq!(source.read(CHUNK).unwrap(), appended[CHUNK..]);
+    assert!(source.read(CHUNK).unwrap().is_empty());
+    source.close().unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn browsing_links_is_read_only_and_strict_handles_survive_ancestor_swaps() {
@@ -165,10 +197,9 @@ fn fifo_replacement_is_rejected_without_waiting_for_a_writer() {
     std::fs::write(&source, b"regular").unwrap();
     assert!(std::fs::metadata(&source).unwrap().is_file());
     std::fs::remove_file(&source).unwrap();
-    rustix::fs::mkfifoat(
-        rustix::fs::CWD,
+    nix::unistd::mkfifo(
         &source,
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
+        nix::sys::stat::Mode::S_IRUSR | nix::sys::stat::Mode::S_IWUSR,
     )
     .unwrap();
     let fs = LocalFilesystem::with_base(root.path().to_owned()).unwrap();

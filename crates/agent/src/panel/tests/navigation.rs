@@ -457,8 +457,8 @@ fn copy_completed_message_uses_full_text_while_reveal_is_pending(cx: &mut TestAp
     cx.update_window(f.handle, |_, window, cx| window.render_frame(cx))
         .unwrap();
     complete_active(&f, cx);
-    let before = cx
-        .update_window(f.handle, |_, window, cx| {
+    let copy_and_measure = |cx: &mut TestAppContext| {
+        cx.update_window(f.handle, |_, window, cx| {
             window.render_frame(cx);
             let height = window.find(("agent-entry", 1usize)).bounds().size.height;
             window.hover(("agent-entry", 1usize), cx);
@@ -466,21 +466,47 @@ fn copy_completed_message_uses_full_text_while_reveal_is_pending(cx: &mut TestAp
             assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), full);
             height
         })
-        .unwrap();
+        .unwrap()
+    };
+    let before = copy_and_measure(cx);
     cx.executor()
-        .advance_clock(std::time::Duration::from_millis(500));
+        .advance_clock(std::time::Duration::from_millis(16));
     cx.run_until_parked();
-    cx.update_window(f.handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(
-            window.find(("agent-entry", 1usize)).bounds().size.height > before,
-            "visible streamed text must continue revealing after copy"
-        );
-        window.hover(("agent-entry", 1usize), cx);
-        window.click(("copy-message", 1usize), cx);
-        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), full);
-    })
-    .unwrap();
+    let first_step = copy_and_measure(cx);
+    assert!(first_step > before, "the reply starts revealing on time");
+
+    let displayed_height = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(f.handle, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(f.handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find(("agent-entry", 1usize)).bounds().size.height
+        })
+        .unwrap()
+    };
+    // Move the clock without running each intervening timer, as when the UI thread stalls.
+    cx.executor()
+        .dispatcher()
+        .as_test()
+        .unwrap()
+        .scheduler()
+        .clock()
+        .advance(std::time::Duration::from_secs(2));
+    let caught_up = displayed_height(cx);
+    assert!(
+        caught_up > first_step,
+        "the first step only shows part of the reply"
+    );
+    cx.update(|cx| cx.set_reduce_motion(true));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(16));
+    assert_eq!(
+        caught_up,
+        displayed_height(cx),
+        "one delayed reveal callback should display the full reply"
+    );
 }
 
 #[gpui_kit::test]

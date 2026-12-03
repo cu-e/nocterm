@@ -32,9 +32,9 @@ mod text;
 mod text_codec;
 
 pub use search::{
-    MAX_NAVIGATION_MATCHES, MAX_REGEX_LINE_BYTES, MAX_SEARCH_QUERY, RegexWork, SearchBatch,
-    SearchDirection, SearchError, SearchMatch, SearchOptions, SearchPoint, SearchProgress,
-    SearchResult, SearchScan,
+    CompletedSearch, MAX_NAVIGATION_MATCHES, MAX_REGEX_LINE_BYTES, MAX_SEARCH_QUERY, RegexWork,
+    SearchAnchor, SearchBatch, SearchDirection, SearchError, SearchMatch, SearchNavigation,
+    SearchOptions, SearchPoint, SearchProgress, SearchResult, SearchScan,
 };
 
 pub use emulator::{
@@ -49,5 +49,5 @@ pub use mouse::{MouseButton, MouseEvent, MouseEventKind, encode_mouse};
 pub use paste::{encode_focus, encode_paste};
 pub use text::{TextQuery, TextTail};
 
-pub use shell_integration::ShellIntegration;
+pub use shell_integration::{ShellInput, ShellIntegration};
 pub use text_codec::TextCodec;

@@ -316,8 +316,8 @@ impl Snapshot {
 }
 
 /// The snapshot of the layout shown, built again only when what it is drawn from changed: the
-/// settings, by their revision, the set of plugins, or the layout picked. An editor never
-/// changes its `legacy_swapped`. It holds the one snapshot drawn last.
+/// typed layout and enablement snapshots, the set of plugins, or the layout picked.
+/// An editor never changes its `legacy_swapped`. It holds the one snapshot drawn last.
 #[derive(Default)]
 pub(crate) struct Snapshots {
     last: Option<(Drawn, Rc<Snapshot>)>,
@@ -325,31 +325,41 @@ pub(crate) struct Snapshots {
 
 /// What a snapshot was built from.
 struct Drawn {
-    revision: u64,
+    layouts: Arc<LayoutSettings>,
+    enablement: Arc<PluginEnablement>,
     catalog: Arc<PluginSet>,
     shown: Option<PresetId>,
 }
 
 impl Snapshots {
-    /// The snapshot for these inputs: the last one when they are the same, else what `build`
-    /// makes of them.
+    /// The snapshot for these inputs: the last one when their identities match, else a
+    /// fresh resolution. Each typed snapshot stays shared with the published document.
     pub(crate) fn get(
         &mut self,
-        revision: u64,
+        layouts: Arc<LayoutSettings>,
+        enablement: Arc<PluginEnablement>,
         catalog: &Arc<PluginSet>,
         shown: Option<&PresetId>,
-        build: impl FnOnce() -> Snapshot,
+        legacy_swapped: bool,
     ) -> Rc<Snapshot> {
         if let Some((drawn, snapshot)) = &self.last
-            && drawn.revision == revision
+            && Arc::ptr_eq(&drawn.layouts, &layouts)
+            && Arc::ptr_eq(&drawn.enablement, &enablement)
             && Arc::ptr_eq(&drawn.catalog, catalog)
             && drawn.shown.as_ref() == shown
         {
             return snapshot.clone();
         }
-        let snapshot = Rc::new(build());
+        let snapshot = Rc::new(Snapshot::new(
+            &layouts,
+            &enablement,
+            legacy_swapped,
+            shown,
+            catalog,
+        ));
         let drawn = Drawn {
-            revision,
+            layouts,
+            enablement,
             catalog: catalog.clone(),
             shown: shown.cloned(),
         };

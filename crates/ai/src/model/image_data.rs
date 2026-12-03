@@ -1,16 +1,40 @@
 //! Immutable encoded image data: clones share their allocation and wire bytes stay a string.
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use std::{ops::Deref, sync::Arc};
+use std::{
+    ops::Deref,
+    sync::{Arc, Weak},
+};
+
+/// Keeps an allocation key reserved without keeping the encoded bytes alive.
+pub struct ImageIdentity {
+    _allocation: Weak<String>,
+}
+
+impl ImageIdentity {
+    /// The allocation framing retained by the weak identity after its bytes drop.
+    pub const RETAINED_BYTES: usize =
+        std::mem::size_of::<String>() + 2 * std::mem::size_of::<usize>();
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageData(Arc<String>);
 impl ImageData {
+    /// Process-local allocation key, valid while a clone or identity is held.
+    pub fn allocation_key(&self) -> usize {
+        Arc::as_ptr(&self.0).addr()
+    }
+
+    pub fn identity(&self) -> ImageIdentity {
+        ImageIdentity {
+            _allocation: Arc::downgrade(&self.0),
+        }
+    }
+
     /// The normalized encoded allocation and its owned String/Arc framing.
     pub fn retained_bytes(&self) -> usize {
         self.0
             .capacity()
-            .saturating_add(std::mem::size_of::<String>())
-            .saturating_add(2 * std::mem::size_of::<usize>())
+            .saturating_add(ImageIdentity::RETAINED_BYTES)
     }
 }
 impl Deref for ImageData {
@@ -76,5 +100,18 @@ mod tests {
             original
         );
         assert_eq!(String::from(copy), "encoded image");
+    }
+
+    #[test]
+    fn preview_identity_reserves_the_key_without_sharing_the_bytes() {
+        let data = ImageData::from("encoded image".repeat(128));
+        let key = data.allocation_key();
+        assert_eq!(data.clone().allocation_key(), key);
+        let identity = data.identity();
+        let bytes = data.as_ptr();
+        let owned = String::from(data);
+        assert_eq!(owned.as_ptr(), bytes);
+        assert_ne!(ImageData::from(owned).allocation_key(), key);
+        drop(identity);
     }
 }

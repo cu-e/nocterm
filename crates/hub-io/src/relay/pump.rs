@@ -111,6 +111,13 @@ async fn download<D: Downlink>(mut down: D, to_transport: RelaySender) -> Ended 
             () = to_transport.closed() => return Ended::Broken,
         };
         match next {
+            // Keep the queue's retained bytes bounded even if a short frame
+            // arrives in a much larger allocation.
+            Ok(Some(data)) if !data.is_empty() && data.capacity() <= RELAY_FRAME_BYTES => {
+                if to_transport.send(data).await.is_err() {
+                    return Ended::Broken;
+                }
+            }
             Ok(Some(data)) => {
                 for frame in data.chunks(RELAY_FRAME_BYTES) {
                     if to_transport.send(frame.to_vec()).await.is_err() {

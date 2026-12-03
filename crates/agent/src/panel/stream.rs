@@ -1,6 +1,27 @@
 //! Display-only reveal visits changed rows and the live backlog, never the whole history.
 use nocterm_ai::thread::Entry;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
+
+pub(super) const REVEAL_INTERVAL: Duration = Duration::from_millis(16);
+
+fn advance_prefix(text: &str, mut end: usize, intervals: u128) -> usize {
+    // Only the newest prefix is published when several animation steps are due.
+    for _ in 0..intervals {
+        if end == text.len() {
+            break;
+        }
+        let remaining = text.len() - end;
+        end += remaining.div_ceil(6).max(12).min(remaining);
+        while !text.is_char_boundary(end) {
+            end += 1;
+        }
+    }
+    end
+}
+
 #[derive(Default)]
 pub(super) struct StreamReveal {
     bytes: HashMap<usize, usize>,
@@ -55,7 +76,13 @@ impl StreamReveal {
         }
         changed
     }
-    pub(super) fn advance(&mut self, entries: &[Entry], reduced: bool) -> Vec<usize> {
+    pub(super) fn advance(
+        &mut self,
+        entries: &[Entry],
+        reduced: bool,
+        elapsed: Duration,
+    ) -> Vec<usize> {
+        let intervals = (elapsed.as_nanos() / REVEAL_INTERVAL.as_nanos()).max(1);
         let mut changed = Vec::with_capacity(self.backlog.len());
         self.backlog.retain(|&index| {
             let Some(Entry::Agent(text)) = entries.get(index) else {
@@ -65,16 +92,15 @@ impl StreamReveal {
                 .bytes
                 .get_mut(&index)
                 .expect("backlog owns reveal position");
-            let mut end = if reduced {
+            let end = if reduced {
                 text.len()
             } else {
-                (*shown + (text.len() - *shown).div_ceil(6).max(12)).min(text.len())
+                advance_prefix(text, (*shown).min(text.len()), intervals)
             };
-            while !text.is_char_boundary(end) {
-                end += 1;
+            if end != *shown {
+                *shown = end;
+                changed.push(index);
             }
-            *shown = end;
-            changed.push(index);
             end < text.len()
         });
         changed
@@ -124,13 +150,35 @@ mod tests {
             assert!(reveal.pending());
         }
         assert_eq!(reveal.text(2000, full), initial);
-        reveal.advance(&entries, false);
+        reveal.advance(&entries, false, REVEAL_INTERVAL);
         assert!(!reveal.text(2000, full).is_empty());
         assert!(reveal.text(2000, full).len() < full.len());
         for _ in 0..100 {
-            reveal.advance(&entries, false);
+            reveal.advance(&entries, false, REVEAL_INTERVAL);
         }
         assert_eq!(reveal.text(2000, full), *full);
+    }
+
+    #[test]
+    fn a_late_tick_publishes_only_the_latest_due_unicode_prefix() {
+        let full = "Ответ 👨‍👩‍👧‍👦 世界!\n".repeat(160);
+        let entries = [Entry::Agent(full.clone())];
+        let mut on_time = StreamReveal::default();
+        let mut delayed = StreamReveal::default();
+        for reveal in [&mut on_time, &mut delayed] {
+            reveal.observe(&[], &[], false, false);
+            reveal.observe(&entries, &[0], true, false);
+        }
+
+        for _ in 0..7 {
+            assert_eq!(on_time.advance(&entries, false, REVEAL_INTERVAL), [0]);
+        }
+        assert_eq!(delayed.advance(&entries, false, REVEAL_INTERVAL * 7), [0]);
+        assert_eq!(delayed.slice(0, &full), on_time.slice(0, &full));
+        assert!(delayed.slice(0, &full).len() < full.len());
+        assert_eq!(delayed.advance(&entries, false, Duration::MAX), [0]);
+        assert_eq!(delayed.slice(0, &full), full);
+        assert!(delayed.advance(&entries, false, REVEAL_INTERVAL).is_empty());
     }
     #[test]
     fn historical_and_reduced_motion_text_is_immediate() {

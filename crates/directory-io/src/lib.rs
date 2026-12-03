@@ -9,7 +9,7 @@ use nocterm_explorer::directory::{
 };
 use nocterm_session::{
     RemoteFs,
-    local_fs::{CancelFlag, ListingLimits, LocalFs},
+    local_fs::{BrowsePurpose, CancelFlag, ListingLimits, LocalFs},
 };
 use std::sync::Arc;
 
@@ -37,10 +37,11 @@ impl DirectoryRead for LocalDirectoryReader {
             let Directory::Local(path) = directory else {
                 return Err(DirectoryError::SourceMismatch);
             };
-            Ok(DirectoryListing::local(source.browse(
+            Ok(DirectoryListing::local_completions(source.browse_entries(
                 &path,
                 ListingLimits::default(),
                 &cancel,
+                BrowsePurpose::DirectoryCompletion,
             )?))
         })
     }

@@ -22,7 +22,7 @@ impl OscGuard {
                 State::Pass => {
                     // ESC itself reaches VTE. The OSC introducer `]` stays
                     // withheld until the bounded sequence can safely dispatch.
-                    if let Some(index) = bytes.iter().position(|byte| *byte == 0x1b) {
+                    if let Some(index) = memchr::memchr(0x1b, bytes) {
                         feed(&bytes[..=index]);
                         bytes = &bytes[index + 1..];
                         self.state = State::Escape;

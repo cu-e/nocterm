@@ -91,10 +91,16 @@ impl ImageFacts {
         self.height
     }
 }
-pub fn preflight(bytes: &[u8]) -> Result<ImageFacts, ImageCodecError> {
-    if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+/// Checks the source length before it can be retained for later inspection.
+pub fn check_source_size(len: usize) -> Result<(), ImageCodecError> {
+    if len == 0 || len > MAX_IMAGE_BYTES {
         return Err(ImageCodecError::SourceSize);
     }
+    Ok(())
+}
+
+pub fn preflight(bytes: &[u8]) -> Result<ImageFacts, ImageCodecError> {
+    check_source_size(bytes.len())?;
     let (format, width, height) =
         header::dimensions(bytes).ok_or(ImageCodecError::UnsupportedFormat)?;
     ImageFacts::new(format, width, height)
@@ -120,6 +126,28 @@ impl InspectedImage {
 }
 pub trait ImageInspector: Send + Sync {
     fn inspect(&self, bytes: Arc<[u8]>) -> Result<InspectedImage, ImageCodecError>;
+
+    /// Inspect the original and optionally return transient work for its first preview.
+    /// Retain the existing physical work permit until the preview work finishes or drops.
+    fn inspect_for_preview(
+        &self,
+        bytes: Arc<[u8]>,
+    ) -> Result<(InspectedImage, Option<Box<dyn DecodedPreviewSource>>), ImageCodecError> {
+        self.inspect(bytes).map(|image| (image, None))
+    }
+}
+/// A validated native decode that can produce one preview without decoding the original again.
+/// It can retain a full-size decoded image, so it belongs to in-flight work.
+pub trait DecodedPreviewSource: Send {
+    fn thumbnail(self: Box<Self>, bounds: PreviewBounds)
+    -> Result<EncodedPreview, ImageCodecError>;
+
+    fn render_preview(
+        self: Box<Self>,
+        bounds: PreviewBounds,
+    ) -> Result<PreviewImage, ImageCodecError> {
+        self.thumbnail(bounds).map(PreviewImage::Png)
+    }
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreviewBounds {
@@ -175,10 +203,75 @@ impl EncodedPreview {
         (self.width, self.height)
     }
 }
+
+/// A checked transport for a single preview frame.
+pub enum PreviewImage {
+    Png(EncodedPreview),
+    Pixels(PreviewPixels),
+}
+impl PreviewImage {
+    /// Validate the returned frame against the bounds of this request.
+    pub fn check_bounds(&self, bounds: PreviewBounds) -> Result<(), ImageCodecError> {
+        let (width, height) = match self {
+            Self::Png(preview) => preview.dimensions(),
+            Self::Pixels(preview) => preview.dimensions(),
+        };
+        if width > bounds.width() || height > bounds.height() {
+            return Err(ImageCodecError::InvalidEvidence);
+        }
+        Ok(())
+    }
+}
+
+/// Owned row-major RGBA8 pixels with nonzero dimensions and no stride padding.
+#[derive(Debug)]
+pub struct PreviewPixels {
+    rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+}
+impl PreviewPixels {
+    pub fn new(
+        width: u32,
+        height: u32,
+        rgba: Vec<u8>,
+        bounds: PreviewBounds,
+    ) -> Result<Self, ImageCodecError> {
+        if width == 0
+            || height == 0
+            || width > bounds.width()
+            || height > bounds.height()
+            || rgba.len() != width as usize * height as usize * 4
+            || rgba.capacity() > MAX_PREVIEW_BYTES
+        {
+            return Err(ImageCodecError::InvalidEvidence);
+        }
+        Ok(Self {
+            rgba,
+            width,
+            height,
+        })
+    }
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+    pub fn into_rgba(self) -> Vec<u8> {
+        self.rgba
+    }
+}
+
 pub trait ImageThumbnailer: Send + Sync {
     fn thumbnail(
         &self,
         bytes: Arc<[u8]>,
         bounds: PreviewBounds,
     ) -> Result<EncodedPreview, ImageCodecError>;
+
+    fn render_preview(
+        &self,
+        bytes: Arc<[u8]>,
+        bounds: PreviewBounds,
+    ) -> Result<PreviewImage, ImageCodecError> {
+        self.thumbnail(bytes, bounds).map(PreviewImage::Png)
+    }
 }

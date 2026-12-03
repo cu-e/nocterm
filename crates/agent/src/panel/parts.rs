@@ -6,7 +6,7 @@
 //! The footer (approvals, status, queue, commands and composer) is cached to its
 //! content while its pickers are closed. Open pickers keep their interaction state
 //! live instead of reusing a content-sized cache's deferred popup.
-use super::AgentPanel;
+use super::{AgentPanel, history::HistoryViewport};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, Render, StyleRefinement, Styled,
     WeakEntity, Window, div,
@@ -16,8 +16,8 @@ use std::hash::{Hash, Hasher};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PartKind {
     Transcript,
-    History,
     Footer,
+    Queue,
 }
 
 pub(super) struct PanelPart {
@@ -33,10 +33,23 @@ impl Render for PanelPart {
     }
 }
 
+struct HistoryPart {
+    panel: WeakEntity<AgentPanel>,
+    viewport: HistoryViewport,
+}
+impl Render for HistoryPart {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.panel
+            .update(cx, |panel, cx| panel.render_history(&mut self.viewport, cx))
+            .unwrap_or_else(|_| div().into_any_element())
+    }
+}
+
 pub(super) struct PanelParts {
     transcript: Entity<PanelPart>,
-    history: Entity<PanelPart>,
+    history: Entity<HistoryPart>,
     footer: Entity<PanelPart>,
+    queue: Entity<PanelPart>,
     transcript_seen: Option<u64>,
     history_seen: Option<u64>,
 }
@@ -47,10 +60,18 @@ impl PanelParts {
             let panel = panel.clone();
             cx.new(|_| PanelPart { panel, kind })
         };
+        let transcript = part(PartKind::Transcript);
+        let footer = part(PartKind::Footer);
+        let queue = part(PartKind::Queue);
+        let history = cx.new(|_| HistoryPart {
+            panel,
+            viewport: HistoryViewport::default(),
+        });
         Self {
-            transcript: part(PartKind::Transcript),
-            history: part(PartKind::History),
-            footer: part(PartKind::Footer),
+            transcript,
+            history,
+            footer,
+            queue,
             transcript_seen: None,
             history_seen: None,
         }
@@ -86,17 +107,26 @@ impl PanelParts {
                 .into_any_element()
         }
     }
+    /// Keep a static queue available to the status animation's footer redraws.
+    pub(super) fn queue(&self) -> impl IntoElement + use<> {
+        self.queue
+            .clone()
+            .cached_to_content(StyleRefinement::default().w_full())
+    }
     /// Redraws the cached regions: the panel's state changed in a way only it knows.
     pub(super) fn invalidate(&self, cx: &mut App) {
         self.transcript.update(cx, |_, cx| cx.notify());
-        self.history.update(cx, |_, cx| cx.notify());
-        self.footer.update(cx, |_, cx| cx.notify());
+        self.invalidate_history(cx);
+        self.notify(PartKind::Footer, cx);
     }
     pub(super) fn notify(&self, kind: PartKind, cx: &mut App) {
         let part = match kind {
             PartKind::Transcript => &self.transcript,
-            PartKind::History => &self.history,
-            PartKind::Footer => &self.footer,
+            PartKind::Footer => {
+                self.queue.update(cx, |_, cx| cx.notify());
+                &self.footer
+            }
+            PartKind::Queue => &self.queue,
         };
         part.update(cx, |_, cx| cx.notify());
     }
@@ -114,8 +144,14 @@ impl PanelParts {
     /// a stamp (a search matches transcripts) it always redraws.
     pub(super) fn history_changed(&self, stamp: Option<u64>, cx: &mut App) {
         if stamp.is_none() || self.history_seen != stamp {
-            self.notify(PartKind::History, cx);
+            self.invalidate_history(cx);
         }
+    }
+    pub(super) fn invalidate_history(&self, cx: &mut App) {
+        self.history.update(cx, |history, cx| {
+            history.viewport.invalidate();
+            cx.notify();
+        });
     }
     pub(super) fn drew_history(&mut self, stamp: Option<u64>) {
         self.history_seen = stamp;
@@ -128,6 +164,7 @@ pub(super) fn transcript_stamp(thread: &crate::thread::AgentThread) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let transcript = thread.transcript();
     (
+        thread.document().transcript_generation(),
         transcript.entries.len(),
         thread.session_generating(),
         thread.session_accepts_updates(),

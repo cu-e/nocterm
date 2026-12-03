@@ -68,12 +68,14 @@ fn drain(first: Pending, mut next: impl FnMut() -> Option<Event>) -> (Vec<Event>
             break;
         };
         match pending.event {
-            Event::Output(output) => {
+            Event::Output(mut output) => {
                 let available = output.len() - pending.offset;
                 let take = available.min(OUTPUT_BATCH_BYTES - bytes);
                 let slice = &output[pending.offset..pending.offset + take];
                 if let Some(Event::Output(joined)) = batch.last_mut() {
                     joined.extend_from_slice(slice);
+                } else if take == output.len() {
+                    batch.push(Event::Output(std::mem::take(&mut output)));
                 } else {
                     batch.push(Event::Output(slice.to_vec()));
                 }

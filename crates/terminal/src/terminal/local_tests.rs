@@ -487,3 +487,88 @@ fn command_completion_effect_observes_closed_state_and_retired_prompt_authority(
         );
     }
 }
+
+#[gpui_kit::test]
+#[ignore = "manual release profiling fixture"]
+fn measure_unrelated_terminal_settings_fanout(cx: &mut TestAppContext) {
+    let count: usize = std::env::var("NOCTERM_PROFILE_TERMINALS")
+        .unwrap_or_else(|_| "128".into())
+        .parse()
+        .unwrap();
+    let installed = command_dependencies(cx);
+    let terminals = cx.update(|cx| {
+        (0..count)
+            .map(|_| cx.new(|cx| Terminal::new_local(installed.clone(), cx)))
+            .collect::<Vec<_>>()
+    });
+    cx.run_until_parked();
+    let settings = installed.settings();
+    for sample in 0..7 {
+        let start = std::time::Instant::now();
+        for step in 0..128 {
+            cx.update(|cx| {
+                settings
+                    .update::<nocterm_session::LocalShellSettings>(cx, move |s| {
+                        s.program = Some(
+                            if step % 2 == 0 {
+                                "/bin/bash"
+                            } else {
+                                "/bin/sh"
+                            }
+                            .into(),
+                        );
+                    })
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap();
+            });
+        }
+        use std::io::Write as _;
+        writeln!(
+            std::io::stdout().lock(),
+            "sample={sample} terminals={count} elapsed_ns={}",
+            start.elapsed().as_nanos()
+        )
+        .unwrap();
+    }
+    cx.update(|cx| assert_eq!(settings.revision(cx), 7 * 128));
+    assert_eq!(terminals.len(), count);
+}
+
+#[gpui_kit::test]
+fn retained_terminal_applies_cursor_settings_after_unrelated_edits(cx: &mut TestAppContext) {
+    let installed = command_dependencies(cx);
+    let terminal = cx.update(|cx| cx.new(|cx| Terminal::new_local(installed.clone(), cx)));
+    cx.run_until_parked();
+    let before = cx.update(|cx| terminal.read(cx).emulator().paint_generation());
+    cx.update(|cx| {
+        installed
+            .settings()
+            .update::<nocterm_session::LocalShellSettings>(cx, |s| {
+                s.program = Some("/bin/sh".into());
+            })
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+    });
+    cx.update(|cx| {
+        assert_eq!(terminal.read(cx).emulator().paint_generation(), before);
+        installed
+            .settings()
+            .update::<TerminalSettings>(cx, |s| {
+                s.cursor_shape = CursorShape::Underline;
+            })
+            .now_or_never()
+            .unwrap()
+            .unwrap();
+    });
+    cx.update(|cx| {
+        let emulator = terminal.read(cx).emulator();
+        let mut frame = nocterm_vt::Frame::default();
+        emulator.snapshot(&mut frame);
+        assert_eq!(
+            frame.cursor.unwrap().shape,
+            nocterm_vt::CursorShape::Underline
+        );
+    });
+}

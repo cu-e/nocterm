@@ -5,10 +5,11 @@
 //! the editor decides what they mean for the connection and its error line.
 use futures::future::BoxFuture;
 use gpui_kit::{
-    AppContext as _, Context, Entity, EventEmitter, Task, Window, component::input::InputState,
+    AppContext as _, Context, Entity, EventEmitter, ScrollStrategy, Task, UniformListScrollHandle,
+    Window, component::input::InputState,
 };
 use nocterm_connections_model::draft::VaultKeyChoice;
-use nocterm_session::{Auth, Secret};
+use nocterm_session::{Auth, CredentialId, Secret};
 use nocterm_ssh_keys::{
     KeyImportError, KeySource, PublicKeyText, StoredKey, VaultSshKeys, VaultSshKeysError,
 };
@@ -35,6 +36,7 @@ pub(super) enum VaultKeyEvent {
 pub(super) struct VaultKeyField {
     keys: Arc<dyn VaultSshKeys>,
     listed: Vec<StoredKey>,
+    scroll: UniformListScrollHandle,
     listing: Listing,
     chosen: Option<VaultKeyChoice>,
     /// The name a new or imported key is stored under.
@@ -75,6 +77,7 @@ impl VaultKeyField {
         Self {
             keys,
             listed: Vec::new(),
+            scroll: UniformListScrollHandle::new(),
             listing: Listing::Loading,
             chosen,
             label,
@@ -98,6 +101,9 @@ impl VaultKeyField {
     }
     pub(super) fn listed(&self) -> &[StoredKey] {
         &self.listed
+    }
+    pub(super) fn scroll(&self) -> UniformListScrollHandle {
+        self.scroll.clone()
     }
     pub(super) fn is_chosen(&self, key: &StoredKey) -> bool {
         self.chosen
@@ -129,8 +135,13 @@ impl VaultKeyField {
                 .map(|public| public.fingerprint().to_owned()),
         }
     }
-    pub(super) fn choose_listed(&mut self, index: usize, cx: &mut Context<Self>) {
-        if let Some(key) = self.listed.get(index).cloned() {
+    pub(super) fn choose_listed(&mut self, credential: CredentialId, cx: &mut Context<Self>) {
+        if let Some(key) = self
+            .listed
+            .iter()
+            .find(|key| key.credential == credential)
+            .cloned()
+        {
             self.choose(&key, cx);
         }
     }
@@ -221,6 +232,9 @@ impl VaultKeyField {
                 }
                 match result {
                     Ok(key) => {
+                        field
+                            .scroll
+                            .scroll_to_item(field.listed.len(), ScrollStrategy::Top);
                         field.listed.push(key.clone());
                         field.listing = Listing::Ready;
                         field.passphrase_needed = false;

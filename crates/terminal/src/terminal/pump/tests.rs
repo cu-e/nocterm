@@ -27,6 +27,58 @@ fn joins_adjacent_output_and_keeps_other_events_in_order() {
 }
 
 #[test]
+fn keeps_complete_output_buffers_on_each_side_of_a_control_event() {
+    let first = vec![b'a'; 8192];
+    let second = vec![b'b'; 8192];
+    let allocations = (first.as_ptr(), second.as_ptr());
+    let (batch, remainder, queue) = queued(vec![
+        Event::Output(first),
+        Event::Connected,
+        Event::Output(second),
+    ]);
+    let [
+        Event::Output(first),
+        Event::Connected,
+        Event::Output(second),
+    ] = batch.as_slice()
+    else {
+        panic!("unexpected batch");
+    };
+    assert!(remainder.is_none() && queue.is_empty());
+    assert_eq!((first.len(), second.len()), (8192, 8192));
+    assert_eq!((first.as_ptr(), second.as_ptr()), allocations);
+}
+
+#[test]
+#[ignore = "manual release-mode performance measurement"]
+fn measure_batching_complete_terminal_output_packets() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+
+    const PACKETS: u32 = 1_000;
+    let mut samples = [0; 31];
+    for sample in &mut samples {
+        let packets: Vec<_> = (0..PACKETS)
+            .map(|_| Pending::new(Event::Output(vec![b'x'; 8192])))
+            .collect();
+        let start = Instant::now();
+        for packet in packets {
+            let (batch, remainder) = black_box(drain(black_box(packet), || None));
+            assert!(remainder.is_none());
+            assert!(matches!(batch.as_slice(), [Event::Output(bytes)] if bytes.len() == 8192));
+        }
+        *sample = start.elapsed().as_nanos() / u128::from(PACKETS);
+    }
+    samples.sort_unstable();
+    writeln!(
+        std::io::stdout().lock(),
+        "8 KiB per batch: p50={} ns, p95={} ns",
+        samples[15],
+        samples[29]
+    )
+    .unwrap();
+}
+
+#[test]
 fn byte_budget_counts_first_and_nonadjacent_outputs() {
     let (batch, remainder, queue) = queued(vec![
         Event::Output(vec![b'a'; OUTPUT_BATCH_BYTES / 2]),

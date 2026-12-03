@@ -13,7 +13,7 @@ fn edit_during_autoscroll(
     drain(&driver);
     down(handle, at(g, 2.2, 5.5), MouseButton::Left, false, 1, cx);
     motion(handle, at(g, 2.2, -1.0), Some(MouseButton::Left), false, cx);
-    tick(cx);
+    tick(handle, cx);
     assert!(offset(&view, cx) > 0);
     assert!(selection(&view, cx).is_some());
     cx.update_window(handle, |_, window, cx| edit(window, cx))
@@ -26,7 +26,7 @@ fn edit_during_autoscroll(
         "accepted input must return to the live screen"
     );
     assert_eq!(selection(&view, cx), None);
-    tick(cx);
+    tick(handle, cx);
     assert_eq!(
         offset(&view, cx),
         0,
@@ -73,7 +73,7 @@ fn clear_selection_cancels_edge_autoscroll_without_changing_viewport(cx: &mut Te
     let g = geometry(handle, &view, cx);
     down(handle, at(g, 2.2, 5.5), MouseButton::Left, false, 1, cx);
     motion(handle, at(g, 2.2, -1.0), Some(MouseButton::Left), false, cx);
-    tick(cx);
+    tick(handle, cx);
     let before = offset(&view, cx);
     assert!(before > 0);
     assert!(selection(&view, cx).is_some());
@@ -86,7 +86,7 @@ fn clear_selection_cancels_edge_autoscroll_without_changing_viewport(cx: &mut Te
     cx.run_until_parked();
     assert_eq!(selection(&view, cx), None);
     assert_eq!(offset(&view, cx), before);
-    tick(cx);
+    tick(handle, cx);
     assert_eq!(
         offset(&view, cx),
         before,

@@ -120,6 +120,7 @@ pub fn settings_page(installed: &Installed) -> SettingsPageSpec {
         })
     })
     .with_icon(nocterm_ui::IconName::Lock)
+    .with_viewport()
 }
 #[cfg(test)]
 mod tests;

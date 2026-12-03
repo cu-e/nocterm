@@ -23,7 +23,7 @@ use nocterm_session::{CloseReason, ConnectStage, HostKeyDecision, Prompt, Secret
 use nocterm_ui::{ActiveDesign as _, IconName, TerminalStyle};
 use nocterm_vt::{
     CellPoint, Frame, KeyPress, Modifiers, MouseEvent, MouseEventKind, Palette, Rgb, Scroll,
-    SearchDirection, SelectionKind, encode_focus, encode_key, encode_mouse, encode_paste,
+    SearchDirection, SelectionKind, encode_focus, encode_key, encode_mouse,
 };
 use nocterm_workspace::{Item, ItemEvent, SessionContext, SessionSpec, TabState};
 
@@ -60,6 +60,7 @@ pub struct TerminalView {
     pointer: pointer::PointerState,
     secret: Option<SecretField>,
     find: Option<FindField>,
+    output_had_selection: bool,
     notice_messages: [Option<String>; 3],
     _subscriptions: Vec<Subscription>,
     capabilities: nocterm_workspace::TerminalCapabilities,
@@ -132,6 +133,7 @@ impl TerminalView {
     ) -> Self {
         let focus_handle = cx.focus_handle();
         let settings = terminal.read(cx).installed().settings().clone();
+        let observed_settings = settings.clone();
         let weak = cx.entity().downgrade();
         let origin = if terminal.read(cx).installed().is_container() {
             crate::access::AccessOrigin::WorkspaceResource
@@ -150,18 +152,13 @@ impl TerminalView {
 
         let subscriptions = vec![
             cx.subscribe_in(&terminal, window, Self::on_terminal_event),
-            cx.observe_keystrokes(Self::on_keyboard_binding),
-            settings.observe(cx, move |cx| {
+            settings.observe_section::<nocterm_ui::TerminalSettings>(cx, move |cx| {
+                let semantic_highlighting = observed_settings
+                    .setting::<nocterm_ui::TerminalSettings>(cx)
+                    .semantic_highlighting;
                 if let Some(view) = weak.upgrade() {
                     view.update(cx, |this, cx| {
-                        if !this
-                            .terminal
-                            .read(cx)
-                            .installed()
-                            .settings()
-                            .setting::<nocterm_ui::TerminalSettings>(cx)
-                            .semantic_highlighting
-                        {
+                        if !semantic_highlighting {
                             this.cache.clear_highlights();
                         }
                         cx.notify();
@@ -189,6 +186,7 @@ impl TerminalView {
             pointer: Default::default(),
             secret: None,
             find: None,
+            output_had_selection: false,
             notice_messages: Default::default(),
             _subscriptions: subscriptions,
             capabilities,
@@ -276,11 +274,24 @@ impl TerminalView {
                 cx.emit(ItemEvent::Changed);
                 cx.notify();
             }
-            TerminalEvent::Output => {
-                self.cache.invalidate();
+            TerminalEvent::Output | TerminalEvent::RecordingChanged => {
+                let paint_only = if *event == TerminalEvent::Output {
+                    self.cache.invalidate();
+                    self.output_only_changes_paint(cx)
+                } else {
+                    false
+                };
                 self.sync_operational_notices(window, cx);
-                cx.notify();
+                // The tab strip reads this entity even when its grid is absent.
+                if gpui_kit::is_view_rendered(window, cx.entity_id()) {
+                    if paint_only {
+                        cx.notify_paint();
+                    } else {
+                        cx.notify();
+                    }
+                }
             }
+            TerminalEvent::InputChanged => self.sync_operational_notices(window, cx),
             // A visual or audible bell is a setting still to come.
             TerminalEvent::Bell => {}
             TerminalEvent::ClipboardWrite(text) => {
@@ -299,6 +310,21 @@ impl TerminalView {
                 }
             }
         }
+    }
+
+    fn output_only_changes_paint(&mut self, cx: &App) -> bool {
+        let terminal = self.terminal.read(cx);
+        let selected = terminal.emulator().selection_start().is_some();
+        let was_selected = std::mem::replace(&mut self.output_had_selection, selected);
+        // Keep selection commands and the Find, prompt, and session UI in sync
+        // with the input tree even when a frame cannot be presented.
+        !selected
+            && !was_selected
+            && self.find.is_none()
+            && self.bar.is_none()
+            && terminal.is_connected()
+            && terminal.prompt().is_none()
+            && terminal.find().query().is_empty()
     }
 
     fn sync_operational_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -439,10 +465,11 @@ impl TerminalView {
         &mut self,
         event: &MouseMoveEvent,
         hovered: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) {
         let host = self.pointer_host();
-        self.pointer.mouse_move(event, &host, hovered, cx);
+        self.pointer.mouse_move(event, &host, hovered, window, cx);
     }
     pub(crate) fn mouse_up(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
         let host = self.pointer_host();
@@ -452,28 +479,20 @@ impl TerminalView {
         let host = self.pointer_host();
         self.pointer.scroll_wheel(event, &host, cx);
     }
-    fn autoscroll_tick(&mut self, cx: &mut Context<Self>) -> bool {
+    fn autoscroll_tick(&mut self, elapsed: Duration, cx: &mut Context<Self>) -> bool {
         self.sync_pointer(cx);
         if !self.input.focused() || !self.pointer.dragging() {
             return false;
         }
         let host = self.pointer_host();
-        let scrolled = self.pointer.extend_selection(&host, cx);
-        if !scrolled {
-            self.pointer.stop_autoscroll();
-        }
-        scrolled
+        self.pointer.autoscroll(&host, elapsed, cx)
     }
     // ── Keyboard ─────────────────────────────────────────────────────────────
 
     fn type_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        let accepted = self.terminal.update(cx, |terminal, cx| {
-            let accepted = terminal.send_text(text, cx);
-            if accepted {
-                terminal.prepare_input(cx);
-            }
-            accepted
-        });
+        let accepted = self
+            .terminal
+            .update(cx, |terminal, cx| terminal.edit_text(text, cx));
         self.wake_cursor(cx);
         accepted
     }
@@ -522,7 +541,7 @@ impl TerminalView {
 
     fn open_find(
         &mut self,
-        text: Option<String>,
+        query: Option<String>,
         from_selection: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -560,17 +579,13 @@ impl TerminalView {
             });
         }
         let input = self.find.as_ref().unwrap().input.clone();
-        if let Some(text) = text {
-            let text: String = text
-                .chars()
-                .take(nocterm_vt::MAX_SEARCH_QUERY + 1)
-                .collect();
-            input.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
+        if let Some(query) = query {
+            input.update(cx, |input, cx| input.set_value(query.clone(), window, cx));
             let anchor = from_selection
                 .then(|| self.terminal.read(cx).emulator().selection_start())
                 .flatten();
             self.terminal.update(cx, |t, cx| {
-                t.begin_find(text, SearchDirection::Next, anchor, cx)
+                t.begin_find(query, SearchDirection::Next, anchor, cx)
             });
         }
         window.focus(&input.read(cx).focus_handle(cx), cx);

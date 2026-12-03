@@ -268,3 +268,125 @@ fn renaming_saved_metadata_updates_the_open_tab_without_replacing_its_scope(
         );
     });
 }
+
+fn full_library(cx: &mut TestAppContext) -> Fixture {
+    let definitions = (u8::MIN..=u8::MAX)
+        .map(|value| {
+            let mut draft = definition(value).to_draft();
+            draft.name = format!("Workspace {value:03}");
+            ProjectDefinition::try_from(draft).unwrap()
+        })
+        .collect();
+    Fixture::loaded(definitions, cx)
+}
+
+fn wheel_catalog(handle: AnyWindowHandle, repeats: usize, cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, point, px};
+
+    for _ in 0..repeats {
+        cx.update_window(handle, |_, window, cx| {
+            window.scroll(
+                "projects-list",
+                ScrollDelta::Pixels(point(px(0.), px(-64.))),
+                cx,
+            );
+        })
+        .unwrap();
+    }
+}
+
+#[gpui_kit::test]
+fn either_wheel_axis_moves_the_workspace_catalog_by_the_same_distance(cx: &mut TestAppContext) {
+    use gpui_kit::{ScrollDelta, point};
+
+    let fixture = full_library(cx);
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        let row = format!("project-row-{}", definition(3).id());
+        let top = window.find(row.clone()).bounds().top();
+        window.scroll("projects-list", ScrollDelta::Lines(point(0., -3.)), cx);
+        assert!(window.find(row.clone()).bounds().top() < top);
+        window.scroll("projects-list", ScrollDelta::Lines(point(3., 0.)), cx);
+        assert_eq!(window.find(row).bounds().top(), top);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn searching_from_a_scrolled_catalog_reveals_the_matching_workspace(cx: &mut TestAppContext) {
+    let fixture = full_library(cx);
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find(format!("project-row-{}", definition(0).id()))
+                .is_some()
+        );
+    })
+    .unwrap();
+    wheel_catalog(fixture.window, 30, cx);
+    cx.update_window(fixture.window, |_, window, cx| {
+        assert!(
+            window
+                .try_find(format!("project-row-{}", definition(0).id()))
+                .is_none()
+        );
+        window.click("project-search", cx);
+        window.input("project-255", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.render_frame(cx);
+        let last = definition(255).id();
+        assert_eq!(
+            window.find(format!("project-row-name-{last}")).label(),
+            Some("Workspace 255")
+        );
+        window.hover(format!("project-row-{last}"), cx);
+        window.click(format!("project-edit-{last}"), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("project-name").is_some());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+#[ignore = "full catalog rendering performance fixture; run in isolation"]
+fn measure_workspace_catalog_scroll_and_search(cx: &mut TestAppContext) {
+    use std::{io::Write as _, time::Instant};
+
+    for _ in 0..3 {
+        let fixture = full_library(cx);
+        cx.update_window(fixture.window, |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        let start = Instant::now();
+        wheel_catalog(fixture.window, 30, cx);
+        let scroll = start.elapsed();
+        cx.update_window(fixture.window, |_, window, cx| {
+            window.click("project-search", cx)
+        })
+        .unwrap();
+        let start = Instant::now();
+        for letter in "project-255".chars() {
+            cx.simulate_input(fixture.window, letter.encode_utf8(&mut [0; 4]));
+            cx.update_window(fixture.window, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        let search = start.elapsed();
+        cx.update_window(fixture.window, |_, window, _| {
+            assert_eq!(
+                window
+                    .find(format!("project-row-name-{}", definition(255).id()))
+                    .label(),
+                Some("Workspace 255")
+            );
+        })
+        .unwrap();
+        writeln!(
+            std::io::stdout().lock(),
+            "256 workspaces, 30 wheel events: {scroll:.2?}, 11 search edits: {search:.2?}"
+        )
+        .unwrap();
+    }
+}

@@ -10,11 +10,12 @@ use nocterm_ai::{
 };
 use std::collections::BTreeSet;
 impl AiPage {
-    pub(super) fn new(probe: std::sync::Arc<dyn SandboxProbe>) -> Self {
+    pub(super) fn new(probe: std::sync::Arc<dyn SandboxProbe>, cx: &mut gpui_kit::App) -> Self {
         Self {
             probe,
             expanded: BTreeSet::new(),
             agents: Vec::new(),
+            list: super::listing::AgentList::new(cx),
             new_id: None,
             new_command: None,
             add_error: None,
@@ -24,19 +25,20 @@ impl AiPage {
     }
 }
 
-fn agent_ids(catalog: &AgentCatalog, settings: &AiSettings) -> Vec<String> {
-    let mut ids: Vec<String> = catalog
+fn agent_ids<'a>(
+    catalog: &'a AgentCatalog,
+    settings: &'a AiSettings,
+) -> impl Iterator<Item = &'a str> {
+    catalog
         .iter()
-        .map(|profile| profile.id().to_owned())
-        .collect();
-    ids.extend(
-        settings
-            .agents
-            .keys()
-            .filter(|id| !catalog.is_builtin(id))
-            .cloned(),
-    );
-    ids
+        .map(|profile| -> &'a str { profile.id() })
+        .chain(
+            settings
+                .agents
+                .keys()
+                .map(String::as_str)
+                .filter(move |id| !catalog.is_builtin(id)),
+        )
 }
 
 pub(super) fn add_fields(
@@ -68,28 +70,56 @@ pub(super) fn add_fields(
     sync(view, window, cx);
 }
 
-/// Adds fields for agents that appeared and drops those of removed ones.
+/// Updates the ordered list and retires fields of removed agents. Only opened
+/// details own input fields, including a newly added agent opened on admission.
 pub(super) fn sync(
     view: &mut AgentSettingsPage,
     window: &mut Window,
     cx: &mut Context<AgentSettingsPage>,
 ) {
-    let ids = agent_ids(
-        view.agents().catalog(),
-        view.settings().setting::<AiSettings>(cx),
-    );
-    for id in view.ai.agents.clone() {
-        if !ids.contains(&id) {
-            view.remove_fields(&format!("agent.{id}."));
-            view.ai.expanded.remove(&id);
+    let ids: Vec<_> = {
+        let catalog = view.agents().catalog();
+        let settings = view.settings().setting::<AiSettings>(cx);
+        if agent_ids(catalog, settings).eq(view.ai.agents.iter().map(String::as_str)) {
+            return;
         }
+        agent_ids(catalog, settings).map(str::to_owned).collect()
+    };
+    let present: BTreeSet<_> = ids.iter().map(String::as_str).collect();
+    let removed: Vec<_> = view
+        .ai
+        .agents
+        .iter()
+        .filter(|id| !present.contains(id.as_str()))
+        .cloned()
+        .collect();
+    for id in removed {
+        view.remove_fields(&format!("agent.{id}."));
+        view.ai.expanded.remove(&id);
     }
     for id in &ids {
-        if !view.ai.agents.contains(id) {
-            agent_fields(view, id.clone(), window, cx);
+        if view.ai.expanded.contains(id) {
+            ensure_agent_fields(view, id, window, cx);
         }
     }
+    view.ai.list.replace(&view.ai.agents, &ids, &present, cx);
     view.ai.agents = ids;
+}
+
+/// First expansion creates the original receipt owners. Collapse retains
+/// them so a pending save or invalid literal survives reopening.
+pub(super) fn ensure_agent_fields(
+    view: &mut AgentSettingsPage,
+    id: &str,
+    window: &mut Window,
+    cx: &mut Context<AgentSettingsPage>,
+) {
+    if !view
+        .fields
+        .contains_key(format!("agent.{id}.name").as_str())
+    {
+        agent_fields(view, id.to_owned(), window, cx);
+    }
 }
 
 fn agent_fields(
@@ -153,7 +183,10 @@ fn agent_fields(
         let catalog = view.agents().catalog().clone();
         view.add_field(
             format!("agent.{id}.{name}"),
-            move |s: &AiSettings| get(&s.agents.get(&read_id).cloned().unwrap_or_default()),
+            move |s: &AiSettings| match s.agents.get(&read_id) {
+                Some(agent) => get(agent),
+                None => get(&AgentServerSettings::default()),
+            },
             move |s, text| edit_agent(&catalog, s, &write_id, |agent| set(agent, text)),
             window,
             cx,

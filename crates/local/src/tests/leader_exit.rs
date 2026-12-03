@@ -1,6 +1,6 @@
 //! A child-exit wake is independent from slave EOF and preserves the leader's tail.
 use super::*;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[test]
 fn an_exited_leader_closes_after_its_tail_even_when_a_child_holds_the_slave() {

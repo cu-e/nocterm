@@ -16,20 +16,35 @@ pub(in crate::workspace) enum PanelFocus {
     ActiveItem,
 }
 
-/// The effect of one group transition: which group became visible or hidden, and
-/// where focus goes. The workspace applies it after the owner has committed.
+/// The effect of one group transition: visibility, the presented member, and focus.
+/// The workspace applies it after the owner has committed.
 pub(in crate::workspace) struct PanelTransition {
     visibility: Option<GroupKey>,
+    selection_changed: bool,
     focus: PanelFocus,
 }
 
 impl PanelTransition {
     pub(super) fn new(visibility: Option<GroupKey>, focus: PanelFocus) -> Self {
-        Self { visibility, focus }
+        Self {
+            visibility,
+            selection_changed: false,
+            focus,
+        }
+    }
+    pub(super) fn new_selection(focus: PanelFocus) -> Self {
+        Self {
+            selection_changed: true,
+            ..Self::new(None, focus)
+        }
     }
     /// The group that was shown or hidden, if one was.
     pub(in crate::workspace) fn visibility_changed(&self) -> Option<GroupKey> {
         self.visibility
+    }
+    /// A change in which panel is shown while applying a selection or layout.
+    pub(in crate::workspace) fn selection_changed(&self) -> bool {
+        self.selection_changed
     }
     pub(in crate::workspace) fn into_focus(self) -> PanelFocus {
         self.focus

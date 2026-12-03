@@ -10,7 +10,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex, PoisonError},
 };
-use toml_edit::DocumentMut;
+use toml_edit::{DocumentMut, Item};
 
 /// One document owner and the revision it last read or successfully published.
 /// Clones share that revision; independently constructed owners detect stale edits.
@@ -101,7 +101,7 @@ impl RevisionedFile {
             .map_err(|error| PersistError::io(&target, error))?;
         *observed = Some(Revision {
             target,
-            content: tables(&document),
+            content: published_tables(current.content, &document, &owns),
         });
         Ok(())
     }
@@ -174,12 +174,31 @@ fn digest(text: &str) -> [u8; 32] {
     Sha256::digest(text.as_bytes()).into()
 }
 fn tables(document: &DocumentMut) -> Content {
-    Content::Tables(
+    Content::Tables(document.iter().map(table_digest).collect())
+}
+
+fn table_digest((key, item): (&str, &Item)) -> (String, [u8; 32]) {
+    (key.to_owned(), digest(&item.to_string()))
+}
+
+fn published_tables(
+    current: Content,
+    document: &DocumentMut,
+    owns: &impl Fn(&str) -> bool,
+) -> Content {
+    let Content::Tables(mut prior) = current else {
+        return tables(document);
+    };
+    // The merge leaves current unowned items untouched. Retain their digests so
+    // a future save can also check a key that has since acquired an owner.
+    prior.retain(|key, _| !owns(key));
+    prior.extend(
         document
             .iter()
-            .map(|(key, item)| (key.to_owned(), digest(&item.to_string())))
-            .collect(),
-    )
+            .filter(|(key, _)| owns(key))
+            .map(table_digest),
+    );
+    Content::Tables(prior)
 }
 fn conflicts(prior: &Revision, current: &Revision, owns: &impl Fn(&str) -> bool) -> bool {
     if prior.target != current.target {

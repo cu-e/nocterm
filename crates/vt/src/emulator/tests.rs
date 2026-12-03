@@ -15,6 +15,21 @@ mod screen {
     }
 
     #[test]
+    fn identical_selection_coordinates_are_unchanged_until_the_viewport_scrolls() {
+        let mut terminal = emulator(16, 2);
+        terminal.advance(b"first\r\nsecond\r\nthird\r\nfourth");
+        let start = CellPoint { row: 1, col: 0 };
+        let end = CellPoint { row: 0, col: 2 };
+        terminal.start_selection(SelectionKind::Cells, start, Side::Left);
+        assert!(terminal.update_selection(end, Side::Right));
+        let selected = terminal.selection_text().unwrap();
+        assert!(!terminal.update_selection(end, Side::Right));
+        assert!(terminal.scroll(Scroll::Lines(1)));
+        assert!(terminal.update_selection(end, Side::Right));
+        assert_ne!(terminal.selection_text().unwrap(), selected);
+    }
+
+    #[test]
     fn unchanged_options_preserve_generation_and_changes_update_the_cursor() {
         let mut terminal = emulator(20, 2);
         terminal.advance(b"error");
@@ -264,6 +279,7 @@ mod screen {
             Side::Left,
         );
         emulator.update_selection(CellPoint { row: 0, col: 3 }, Side::Right);
+        assert!(emulator.has_selection_text());
         assert_eq!(emulator.selection_text().as_deref(), Some("lph"));
         let selected: Vec<bool> = frame(&emulator).row(0)[..5]
             .iter()
@@ -276,6 +292,7 @@ mod screen {
             CellPoint { row: 0, col: 7 },
             Side::Left,
         );
+        assert!(emulator.has_selection_text());
         assert_eq!(emulator.selection_text().as_deref(), Some("beta"));
 
         emulator.start_selection(
@@ -283,10 +300,27 @@ mod screen {
             CellPoint { row: 1, col: 2 },
             Side::Left,
         );
+        assert!(emulator.has_selection_text());
         assert_eq!(emulator.selection_text().as_deref(), Some("gamma\n"));
 
         emulator.clear_selection();
+        assert!(!emulator.has_selection_text());
         assert_eq!(emulator.selection_text(), None);
+    }
+
+    #[test]
+    fn selection_availability_distinguishes_empty_text_from_a_selected_line_break() {
+        let mut terminal = emulator(4, 3);
+        let blank = CellPoint { row: 0, col: 0 };
+        terminal.start_selection(SelectionKind::Cells, blank, Side::Left);
+        terminal.update_selection(blank, Side::Right);
+        assert!(terminal.selection_start().is_some());
+        assert!(!terminal.has_selection_text());
+        assert_eq!(terminal.selection_text(), None);
+
+        terminal.start_selection(SelectionKind::Lines, blank, Side::Left);
+        assert!(terminal.has_selection_text());
+        assert_eq!(terminal.selection_text().as_deref(), Some("\n"));
     }
 
     #[test]
@@ -299,6 +333,129 @@ mod screen {
 
         emulator.resize(TermSize::new(20, 3, 8, 16));
         assert_eq!(frame(&emulator).row_text(0), "0123456789abc");
+    }
+
+    #[test]
+    fn column_reflow_preserves_wide_combining_and_blank_lines_in_scrollback() {
+        let mut terminal = emulator(9, 3);
+        terminal.advance("abcde界e\u{301}fg\r\n\r\n123界4567\r\nlast".as_bytes());
+        let query = crate::TextQuery {
+            max_lines: 8,
+            max_bytes: 1_024,
+            since_line: None,
+        };
+        let before = terminal.text(query);
+        assert_eq!(before.text, "abcde界e\u{301}fg\n\n123界4567\nlast");
+        for cols in [6, 7, 5, 12, 9] {
+            terminal.resize(TermSize::new(cols, 3, 8, 16));
+            assert_eq!(terminal.text(query), before, "width {cols}");
+        }
+    }
+
+    #[test]
+    fn a_full_history_keeps_the_newest_rows_through_resize_and_clear() {
+        use std::fmt::Write as _;
+
+        let options = EmulatorOptions {
+            scrollback_lines: 100,
+            ..Default::default()
+        };
+        let mut terminal = Emulator::new(TermSize::new(260, 48, 8, 16), options);
+        let mut output = String::new();
+        for row in 0..180 {
+            writeln!(output, "row {row:03} 界e\u{301}\r").unwrap();
+        }
+        terminal.advance(output.as_bytes());
+        let query = crate::TextQuery {
+            max_lines: 200,
+            max_bytes: 8 * 1024,
+            since_line: None,
+        };
+        let before = terminal.text(query);
+        assert_eq!(before.text.lines().count(), 147);
+        assert!(before.text.starts_with("row 033"));
+        assert!(before.text.ends_with("row 179 界e\u{301}"));
+        assert!(terminal.scroll(Scroll::Top));
+        assert_eq!(frame(&terminal).row_text(0), "row 033 界e");
+
+        terminal.resize(TermSize::new(32, 48, 8, 16));
+        assert_eq!(terminal.text(query), before);
+        terminal.advance(b"\x1b[3J");
+        let after = terminal.text(query);
+        assert_eq!(after.text.lines().count(), 47);
+        assert!(after.text.starts_with("row 133"));
+        assert!(after.text.ends_with("row 179 界e\u{301}"));
+    }
+
+    #[test]
+    #[ignore = "first scrollback allocation performance fixture; run in release"]
+    fn measure_first_scrollback_growth() {
+        use std::io::Write as _;
+
+        let fill = "initial row\r\n".repeat(47);
+        for columns in [120, 260] {
+            for scrollback_lines in [0, 100, 10_000] {
+                let mut elapsed = Vec::with_capacity(31);
+                for _ in 0..31 {
+                    let mut terminal = Emulator::new(
+                        TermSize::new(columns, 48, 8, 16),
+                        EmulatorOptions {
+                            scrollback_lines,
+                            ..Default::default()
+                        },
+                    );
+                    terminal.advance(fill.as_bytes());
+                    let start = std::time::Instant::now();
+                    std::hint::black_box(terminal.advance(b"new row\r\n"));
+                    elapsed.push(start.elapsed().as_nanos());
+                    assert_eq!(frame(&terminal).row_text(46), "new row");
+                    assert_eq!(terminal.scroll(Scroll::Top), scrollback_lines > 0);
+                }
+                elapsed.sort_unstable();
+                writeln!(
+                    std::io::stdout().lock(),
+                    "{columns} columns, {scrollback_lines} lines: median {} ns, p95 {} ns",
+                    elapsed[elapsed.len() / 2],
+                    elapsed[elapsed.len() * 95 / 100],
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "terminal reflow performance fixture; run alone in both builds"]
+    fn measure_column_reflow_with_scrollback() {
+        use std::io::Write as _;
+
+        let mut terminal = emulator(247, 32);
+        for index in 0..10_000 {
+            let line = format!(
+                "row {index:05} {}界e\u{301}\r\n",
+                "wrapped content ".repeat(22)
+            );
+            terminal.advance(line.as_bytes());
+        }
+        let query = crate::TextQuery {
+            max_lines: 32,
+            max_bytes: 32 * 1024,
+            since_line: None,
+        };
+        let before = terminal.text(query);
+        assert!(before.text.contains("row 09999"));
+        for _ in 0..3 {
+            for cols in (248..=263).chain((247..263).rev()) {
+                let start = std::time::Instant::now();
+                terminal.resize(TermSize::new(cols, 32, 8, 16));
+                writeln!(
+                    std::io::stdout().lock(),
+                    "{cols} {:.3}",
+                    start.elapsed().as_secs_f64() * 1_000.0
+                )
+                .unwrap();
+            }
+            assert_eq!(terminal.text(query), before);
+        }
     }
 
     #[test]
@@ -417,6 +574,59 @@ mod line_metadata_tests {
         assert_eq!(frame(&terminal).lines[0].unwrap().number, 2);
         assert_eq!(frame(&terminal).lines[0].unwrap().timestamp_ms, 3000);
     }
+    #[test]
+    fn a_sparse_row_keeps_its_lineage_when_widened_and_extended() {
+        let mut terminal = emulator(260, 5);
+        terminal.advance_at(b"\x1b[121Gfirst", 1000);
+        let lineage = frame(&terminal).lines[0].unwrap();
+        terminal.resize(TermSize::new(480, 5, 0, 0));
+        terminal.advance_at(b"-tail\r\n\r\nnew", 2000);
+
+        let frame = frame(&terminal);
+        assert!(frame.row_text(0).ends_with("first-tail"));
+        assert_eq!(frame.lines[0], Some(lineage));
+        assert_eq!(lineage.timestamp_ms, 1000);
+        assert_eq!(frame.lines[1].unwrap().number, lineage.number + 1);
+        assert_eq!(frame.lines[2].unwrap().number, lineage.number + 2);
+        assert_eq!(frame.lines[2].unwrap().timestamp_ms, 2000);
+    }
+
+    #[test]
+    #[ignore = "manual release-mode terminal output performance measurement"]
+    fn measure_line_metadata_during_continuous_output() {
+        use std::{hint::black_box, io::Write as _, time::Instant};
+
+        let row = "shipping 192.0.2.42 progress [ready]";
+        let packet = format!("{row}\r\n").repeat(50);
+        for width in [120, 260, 480] {
+            let mut samples = [0; 31];
+            for sample in &mut samples {
+                let mut terminal = Emulator::new(
+                    TermSize::new(width, 48, 8, 16),
+                    EmulatorOptions {
+                        scrollback_lines: 512,
+                        ..Default::default()
+                    },
+                );
+                let start = Instant::now();
+                for _ in 0..120 {
+                    black_box(terminal.advance_at(black_box(packet.as_bytes()), 1000));
+                }
+                *sample = start.elapsed().as_micros();
+                assert_eq!(terminal.output_line_number(), 6000);
+                assert_eq!(frame(&terminal).row_text(46), row);
+            }
+            samples.sort_unstable();
+            writeln!(
+                std::io::stdout().lock(),
+                "{width} columns, 6000 lines: p50={} us, p95={} us",
+                samples[15],
+                samples[29]
+            )
+            .unwrap();
+        }
+    }
+
     #[test]
     fn trimming_history_never_renumbers_remaining_lines() {
         let options = EmulatorOptions {

@@ -124,3 +124,23 @@ fn an_undo_pressed_right_after_a_move_leaves_the_move_alone(cx: &mut TestAppCont
     fixture.keys("ctrl-z", cx);
     assert_eq!(fixture.left_to_right(&RIGHT, cx), ORIGINAL);
 }
+
+#[gpui_kit::test]
+fn changing_terminal_settings_does_not_discard_layout_undo(cx: &mut TestAppContext) {
+    use nocterm_ui::TerminalSettings;
+
+    let fixture = open(cx);
+    fixture.click("layout-preview:shell.transfers", cx);
+    fixture.keys("alt-left", cx);
+    assert_ne!(fixture.left_to_right(&RIGHT, cx), ORIGINAL);
+    let receipt = cx.update(|cx| {
+        fixture.settings.register::<TerminalSettings>(cx);
+        fixture.settings.update::<TerminalSettings>(cx, |settings| {
+            settings.scrollback_lines = 10_001;
+        })
+    });
+    cx.foreground_executor().block_test(receipt).unwrap();
+    fixture.click("layout-undo", cx);
+    assert_eq!(fixture.left_to_right(&RIGHT, cx), ORIGINAL);
+    assert!(fixture.stored(cx).presets.is_empty());
+}

@@ -24,8 +24,8 @@
 //! built-in layout in use saves a custom copy that stays in use; history is dropped when
 //! anything else changes the layouts.
 //! Undo is bounded to 100 steps and 8 MiB of cloned snapshots per editor. The layout shown is
-//! resolved once for each settings revision, set of plugins and layout picked, and its bar is
-//! fitted once for each width, so a drag, which draws the window on every move, redraws cheaply.
+//! resolved once for each layout and enablement snapshot, set of plugins and layout picked. The preview
+//! measures those contents once, then selects its presentation for the current width.
 
 mod about;
 mod commands;

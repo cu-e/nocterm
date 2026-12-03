@@ -6,6 +6,7 @@
 //! Invariants: identity is supplied by the caller; stale expected records cannot
 //! overwrite or delete a newer saved record; validation performs no I/O.
 mod repository;
+mod search;
 pub use repository::{SnippetIds, SnippetRepository, SnippetStorageError, StorageOperation};
 #[cfg(feature = "test-support")]
 pub mod test_support;
@@ -225,21 +226,7 @@ impl Library {
         group: Option<&str>,
         query: &str,
     ) -> (Vec<usize>, Vec<usize>) {
-        let query = query.trim().to_lowercase();
-        let (current, other): (Vec<_>, Vec<_>) = self
-            .snippets
-            .iter()
-            .enumerate()
-            .filter(|(_, snippet)| {
-                query.is_empty()
-                    || snippet.name.to_lowercase().contains(&query)
-                    || snippet.description.to_lowercase().contains(&query)
-                    || snippet.content.to_lowercase().contains(&query)
-            })
-            .partition(|(_, snippet)| snippet.matches(profile, group));
-        let indices =
-            |records: Vec<(usize, &Snippet)>| records.into_iter().map(|(index, _)| index).collect();
-        (indices(current), indices(other))
+        search::partition(self, profile, group, query)
     }
 }
 #[cfg(test)]

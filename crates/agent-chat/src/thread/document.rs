@@ -24,6 +24,7 @@ pub struct ChatDocument {
     identity: Identity,
     metadata: Metadata,
     transcript: Transcript,
+    transcript_generation: u64,
     persistence: PersistenceState,
     budget: BudgetState,
     changed_rows: HashSet<usize>,
@@ -53,6 +54,7 @@ impl ChatDocument {
             ),
             metadata: Metadata::new(updated),
             transcript: Transcript::default(),
+            transcript_generation: 0,
             persistence: PersistenceState::default(),
             budget: BudgetState::default(),
             changed_rows: HashSet::new(),
@@ -95,6 +97,14 @@ impl ChatDocument {
     pub fn transcript(&self) -> &ThreadState {
         self.transcript.state()
     }
+    /// Within one generation, existing agent and thought text and user parts only grow by appending.
+    pub fn transcript_generation(&self) -> u64 {
+        self.transcript_generation
+    }
+    fn install_transcript(&mut self, transcript: Transcript) {
+        self.transcript = transcript;
+        self.transcript_generation = self.transcript_generation.wrapping_add(1);
+    }
     pub fn entries(&self) -> &[Entry] {
         &self.transcript().entries
     }
@@ -133,11 +143,11 @@ impl ChatDocument {
             pending,
         );
         self.budget = BudgetState::restored(chat.prepared_budget());
-        self.transcript = Transcript::restored(
+        self.install_transcript(Transcript::restored(
             std::mem::take(&mut chat.entries),
             std::mem::take(&mut chat.times),
             chat.header.title.take(),
-        );
+        ));
         self.persistence.imported_clean();
         self.persistence.begin_hydration();
         self.draft_debounce = None;
@@ -214,12 +224,12 @@ impl ChatDocument {
         &mut self,
         update: SessionUpdate,
         now: u64,
-    ) -> Result<ThreadChange, HistoryCodecError> {
-        let (change, semantic) = self.transcript.apply(update, now)?;
+    ) -> Result<(ThreadChange, Option<usize>), HistoryCodecError> {
+        let (change, semantic, row) = self.transcript.apply(update, now)?;
         if semantic {
             self.changed(now, false);
         }
-        Ok(change)
+        Ok((change, row))
     }
     /// Adds a prompt another device sent as user rows, marked for redraw.
     pub(super) fn append_prompt(
@@ -244,7 +254,7 @@ impl ChatDocument {
     ) -> Result<(), HistoryCodecError> {
         let next = self.transcript.replaced(updates, now)?;
         let rows = self.entries().len().max(next.state().entries.len());
-        self.transcript = next;
+        self.install_transcript(next);
         for row in 0..rows {
             self.mark_row(row);
         }
@@ -484,7 +494,7 @@ impl ChatDocument {
         if !self.clean() || self.draft_changed() {
             return false;
         }
-        self.transcript = Transcript::default();
+        self.install_transcript(Transcript::default());
         self.budget = BudgetState::default();
         self.changed_rows.clear();
         true
@@ -493,7 +503,7 @@ impl ChatDocument {
         if !self.clean() && !self.persistence.writer_owns_current() {
             return false;
         }
-        self.transcript = Transcript::default();
+        self.install_transcript(Transcript::default());
         self.budget = BudgetState::default();
         self.changed_rows.clear();
         true
@@ -509,7 +519,7 @@ impl ChatDocument {
     pub(super) fn hydrate_restart(&mut self, data: DocumentRestart) {
         self.identity = data.identity;
         self.metadata = data.metadata;
-        self.transcript = data.transcript;
+        self.install_transcript(data.transcript);
         self.persistence = data.persistence;
         self.budget = BudgetState::default();
         self.draft_debounce = None;

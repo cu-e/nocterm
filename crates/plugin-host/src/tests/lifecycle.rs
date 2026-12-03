@@ -1,5 +1,5 @@
 use gpui::TestAppContext;
-use nocterm_plugin_api::{ContentHash, HostError};
+use nocterm_plugin_api::{ContentHash, Event, HostError};
 
 use super::rig::{Rig, activated, effects, post_effect};
 use crate::{
@@ -503,7 +503,19 @@ async fn a_failed_records_publication_is_returned_and_does_not_destroy_original_
         .unwrap();
     rig.records.refuse_writes();
     rig.host
-        .update(cx, |host, cx| host.replace(package(2), &[], true, cx))
+        .update(cx, |host, cx| {
+            host.replace(package(2), &[], true, cx)?;
+            // A guest callback may arrive while this records receipt is still pending.
+            host.deliver(
+                &rig.call("board"),
+                None,
+                Event::VisibilityChanged { visible: true },
+                &rig.providers,
+                cx,
+            )
+            .expect("the replacement can receive events");
+            Ok::<_, ManageError>(())
+        })
         .unwrap();
     let failed = rig.host.update(cx, |host, _| host.take_publication()).await;
     assert!(matches!(failed, Err(crate::RecordsError::Write(_))));

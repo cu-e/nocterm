@@ -105,3 +105,43 @@ fn expanded_large_folders_build_visible_rows_and_open_the_filtered_last_server(
     .unwrap();
     assert_eq!(opened.borrow().len(), 1);
 }
+
+#[gpui_kit::test]
+fn filter_enter_opens_only_the_unique_matching_connection(cx: &mut TestAppContext) {
+    let (handle, workspace, opened, installed) = crate::test_support::workspace(cx);
+    cx.update_window(handle, |_, window, cx| {
+        installed.connections().update(cx, |connections, cx| {
+            for index in 0..2 {
+                let mut row = profile(index);
+                row.target.host = format!("host-{index}");
+                connections
+                    .save_profile(row, cx)
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap();
+            }
+        });
+        let panel = cx
+            .new(|cx| ConnectionsPanel::new(installed.clone(), workspace.downgrade(), window, cx));
+        workspace.update(cx, |workspace, cx| {
+            add_servers(workspace, panel, window, cx)
+        });
+        window.render_frame(cx);
+        window.click("connections-filter", cx);
+        window.input(" SERVER ", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(opened.borrow().is_empty());
+    cx.update_window(handle, |_, window, cx| {
+        window.press("ctrl-a", cx);
+        window.input(" HOST-1 ", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let opened = opened.borrow();
+    assert_eq!(opened.len(), 1);
+    assert_eq!(opened[0].target.host, "host-1");
+}

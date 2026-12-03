@@ -247,6 +247,8 @@ struct ScriptState {
     snapshots: Vec<Snapshot>,
     seen: Vec<Event>,
     instances: usize,
+    #[cfg(test)]
+    response_clock: Option<gpui::BackgroundExecutor>,
 }
 
 impl Default for Script {
@@ -268,6 +270,8 @@ impl Script {
                 snapshots: Vec::new(),
                 seen: Vec::new(),
                 instances: 0,
+                #[cfg(test)]
+                response_clock: None,
             })),
         }
     }
@@ -286,6 +290,11 @@ impl Script {
     /// What the next `on_event` answers; later calls answer with no effects.
     pub fn answer_event(&self, answer: Result<Effects, RuntimeError>) {
         self.state().events.push_back(answer);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn spend_time_on_each_response(&self, executor: gpui::BackgroundExecutor) {
+        self.state().response_clock = Some(executor);
     }
 
     /// Every snapshot the guest was given, oldest first.
@@ -337,6 +346,12 @@ impl PluginInstance for ScriptedInstance {
     ) -> Result<Effects, RuntimeError> {
         let mut state = self.0.state();
         state.snapshots.push(snapshot.clone());
+        #[cfg(test)]
+        if matches!(event, Event::Response { .. })
+            && let Some(clock) = &state.response_clock
+        {
+            clock.advance_clock(std::time::Duration::from_millis(9));
+        }
         state.seen.push(event);
         state.events.pop_front().unwrap_or(Ok(Effects::default()))
     }

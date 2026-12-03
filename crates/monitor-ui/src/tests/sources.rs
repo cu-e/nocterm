@@ -450,3 +450,162 @@ fn cpu_only_container_details_render_the_available_cpu_without_memory(cx: &mut T
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+#[ignore = "manual release profiling of selected source queries and monitor event bursts"]
+fn measure_selected_monitor_source(cx: &mut TestAppContext) {
+    use futures::FutureExt as _;
+    use std::io::Write as _;
+    let count = std::env::var("NOCTERM_PROFILE_SESSION_COUNT")
+        .map_or(Ok(128), |count| count.parse::<usize>())
+        .unwrap();
+    let (window, workspace, monitor, installed) = fixture_with_installation(cx, None);
+    let host = FakeHost::new("Linux");
+    let items = cx
+        .update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                (0..count)
+                    .map(|_| {
+                        let item = SessionProbe::new(spec(), true, cx);
+                        item.update(cx, |item, cx| item.set_executor(host.clone(), cx));
+                        workspace.add_item(item.clone(), window, cx);
+                        item
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(host.programs().iter().any(|program| program == "uname"));
+    for mode in ["query", "events", "settings"] {
+        for sample in 0..7 {
+            let start = std::time::Instant::now();
+            match mode {
+                "query" => cx.update(|cx| {
+                    for _ in 0..128 {
+                        let source = std::hint::black_box(workspace.read(cx).monitor_source(cx));
+                        assert!(source.session().unwrap().connected);
+                    }
+                }),
+                "events" => cx.update(|cx| {
+                    workspace.update(cx, |_, cx| {
+                        for _ in 0..64 {
+                            cx.emit(nocterm_workspace::WorkspaceEvent::ItemsChanged);
+                        }
+                    });
+                }),
+                _ => {
+                    for step in 0..128 {
+                        cx.update(|cx| {
+                            installed
+                                .settings()
+                                .update::<nocterm_session::LocalShellSettings>(cx, move |s| {
+                                    s.program =
+                                        Some(if step % 2 == 0 { "bash" } else { "sh" }.into());
+                                })
+                                .now_or_never()
+                                .unwrap()
+                                .unwrap();
+                        });
+                    }
+                }
+            }
+            writeln!(
+                std::io::stdout().lock(),
+                "mode={mode} sample={sample} sessions={count} elapsed_ns={}",
+                start.elapsed().as_nanos()
+            )
+            .unwrap();
+        }
+    }
+    assert_eq!(items.len(), count);
+    assert_eq!(status(cx, &monitor), Status::Starting);
+    assert_eq!(
+        host.programs()
+            .iter()
+            .filter(|program| *program == "uname")
+            .count(),
+        1
+    );
+}
+
+#[gpui_kit::test]
+fn selected_source_reads_only_the_focused_terminal_and_keeps_central_fallback(
+    cx: &mut TestAppContext,
+) {
+    let (window, workspace, _) = fixture(cx, None);
+    let (remote, local) = cx
+        .update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let remote = SessionProbe::new(spec(), true, cx);
+                workspace.add_item(remote.clone(), window, cx);
+                let local = SessionProbe::new(spec(), true, cx);
+                local.update(cx, |local, cx| local.set_local(true, cx));
+                workspace.add_local_terminal(local.clone(), window, cx);
+                assert!(workspace.activate_item_by_id(local.entity_id(), window, cx));
+                (remote, local)
+            })
+        })
+        .unwrap();
+    cx.update(|cx| {
+        let before = [remote.read(cx).title_reads(), local.read(cx).title_reads()];
+        let source = workspace.read(cx).monitor_source(cx);
+        assert!(source.local());
+        assert!(source.session().is_none());
+        assert_eq!(
+            [remote.read(cx).title_reads(), local.read(cx).title_reads()],
+            before
+        );
+    });
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.activate_item_by_id(remote.entity_id(), window, cx))
+        });
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let before = [remote.read(cx).title_reads(), local.read(cx).title_reads()];
+        let source = workspace.read(cx).monitor_source(cx);
+        assert!(!source.local());
+        assert_eq!(source.session().unwrap().target, spec().target);
+        assert_eq!(
+            [remote.read(cx).title_reads(), local.read(cx).title_reads()],
+            before
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn burst_selection_starts_only_the_final_host_and_later_selection_still_updates(
+    cx: &mut TestAppContext,
+) {
+    let (window, workspace, monitor) = fixture(cx, None);
+    let first_host = FakeHost::new("Linux");
+    let final_host = FakeHost::new("Linux");
+    let first = cx
+        .update_window(window, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let first = SessionProbe::new(spec(), true, cx);
+                first.update(cx, |item, cx| item.set_executor(first_host.clone(), cx));
+                workspace.add_item(first.clone(), window, cx);
+                let final_item = SessionProbe::new(spec(), true, cx);
+                final_item.update(cx, |item, cx| item.set_executor(final_host.clone(), cx));
+                workspace.add_item(final_item, window, cx);
+                first
+            })
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(first_host.programs().is_empty());
+    assert!(final_host.reading(0));
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            assert!(workspace.activate_item_by_id(first.entity_id(), window, cx))
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(first_host.reading(0));
+    assert!(!final_host.reading(0));
+    assert_eq!(status(cx, &monitor), Status::Starting);
+}

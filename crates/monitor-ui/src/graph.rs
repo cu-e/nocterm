@@ -100,6 +100,9 @@ pub(crate) fn sparkline(
             canvas(
                 |_, _, _| {},
                 move |bounds, (), window, _| {
+                    if !bounds.intersects(&window.content_mask().bounds) {
+                        return;
+                    }
                     for line in &lines {
                         paint(line, bounds, now, span.max(1.0), top, window);
                     }
@@ -110,7 +113,7 @@ pub(crate) fn sparkline(
 }
 
 fn paint(line: &Line, bounds: Bounds<Pixels>, now: f64, span: f64, top: f32, window: &mut Window) {
-    let visible: Vec<_> = line
+    let mut visible = line
         .points
         .iter()
         .filter(|(time, _)| now - time <= span)
@@ -119,29 +122,28 @@ fn paint(line: &Line, bounds: Bounds<Pixels>, now: f64, span: f64, top: f32, win
             let height = (value / top).clamp(0.0, 1.0);
             let y = bounds.bottom() - (bounds.size.height - px(2.)) * height - px(1.);
             point(x, y)
-        })
-        .collect();
-    let (Some(first), Some(last)) = (visible.first(), visible.last()) else {
+        });
+    let Some(first) = visible.next() else {
         return;
     };
-    if visible.len() > 1 {
+    let mut stroke = PathBuilder::stroke(px(1.5));
+    stroke.move_to(first);
+    if let Some(second) = visible.next() {
         let mut area = PathBuilder::fill();
         area.move_to(point(first.x, bounds.bottom()));
-        for at in &visible {
-            area.line_to(*at);
+        area.line_to(first);
+        let mut last = first;
+        for at in std::iter::once(second).chain(visible) {
+            area.line_to(at);
+            stroke.line_to(at);
+            last = at;
         }
         area.line_to(point(last.x, bounds.bottom()));
         area.close();
         if let Ok(path) = area.build() {
             window.paint_path(path, line.color.opacity(0.18));
         }
-    }
-    let mut stroke = PathBuilder::stroke(px(1.5));
-    stroke.move_to(*first);
-    for at in &visible[1..] {
-        stroke.line_to(*at);
-    }
-    if visible.len() == 1 {
+    } else {
         stroke.line_to(point(first.x - px(1.), first.y));
     }
     if let Ok(path) = stroke.build() {

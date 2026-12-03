@@ -20,6 +20,11 @@ and check the code against the authorized task.
 
 ## Ownership and cost
 
+For every runtime-code change, apply the mandatory post-change
+[performance review](../performance/SKILL.md) before approving the change.
+Record its verdict and resolve blocking performance findings in this review;
+routine bounded low-cost changes do not need separate benchmarks.
+
 For changed state or boundaries, trace one actual use case through its owners:
 
 - Who owns the authoritative state, its invariant and all transitions? Does the

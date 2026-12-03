@@ -16,7 +16,7 @@
 //! AgentStateRepository, ChatRepository and bounded PreparedChatLoad,
 //! workspace::WorkdirResolver, sandbox::SandboxProbe and
 //! images::{ImageInspector, ImageThumbnailer}.
-//! Image preflight and encoded admission are pure; native decoding is injected.
+//! Image preflight, encoded admission and preview result bounds are pure; native decoding is injected.
 //! ImageCodecCause reuses core shared causes without exposing a native codec type.
 //! Workspace preparation and sandbox spawn diagnostics retain typed shared native I/O;
 //! adapter constructors preserve classification without changing policy or mount authority.

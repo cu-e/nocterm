@@ -14,40 +14,103 @@ use nocterm_ai::model::content::Content;
 use nocterm_ai::thread::Entry;
 use nocterm_ui::IconName;
 
-use super::AgentPanel;
+use super::{AgentPanel, message_list::ActiveListBinding};
 
 /// The group a message row joins, so its actions show on hover.
 pub(super) const MESSAGE_GROUP: &str = "agent-message-row";
 
-/// The text a message copies as.
-pub(super) fn message_text(entry: &Entry) -> Option<String> {
-    match entry {
-        Entry::User(parts) => Some(
-            parts
-                .iter()
-                .filter_map(|part| match part {
-                    Content::Text(text) => Some(text.text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-        ),
-        Entry::Agent(text) => Some(text.clone()),
-        _ => None,
+pub(super) enum CopyExtent {
+    UserParts(usize),
+    AgentBytes(usize),
+}
+
+/// A row's copyable prefix, scoped to the transcript that drew its action.
+pub(super) struct MessageCopy {
+    binding: Option<ActiveListBinding>,
+    generation: u64,
+    index: usize,
+    extent: CopyExtent,
+}
+impl MessageCopy {
+    pub(super) fn new(
+        binding: Option<ActiveListBinding>,
+        generation: u64,
+        index: usize,
+        extent: CopyExtent,
+    ) -> Self {
+        Self {
+            binding,
+            generation,
+            index,
+            extent,
+        }
+    }
+
+    fn copy(&self, panel: &AgentPanel, cx: &mut Context<AgentPanel>) {
+        let Some(thread) = self
+            .binding
+            .as_ref()
+            .and_then(|binding| panel.messages.thread_for(binding))
+        else {
+            return;
+        };
+        let thread = thread.read(cx);
+        if thread.document().transcript_generation() != self.generation {
+            return;
+        }
+        let Some(entry) = thread.transcript().entries.get(self.index) else {
+            return;
+        };
+        // Agent text and user parts can append within a generation. Keep
+        // the extent the button had when drawn, including unrevealed text.
+        let text = match (&self.extent, entry) {
+            (CopyExtent::UserParts(count), Entry::User(parts)) => {
+                let Some(parts) = parts.get(..*count) else {
+                    return;
+                };
+                parts
+                    .iter()
+                    .filter_map(|part| match part {
+                        Content::Text(text) => Some(text.text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            (CopyExtent::AgentBytes(bytes), Entry::Agent(text)) => {
+                let Some(prefix) = text.get(..*bytes) else {
+                    return;
+                };
+                prefix.to_owned()
+            }
+            _ => return,
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
     }
 }
 
 /// `seconds` since the epoch as local time: the clock time today, the date
 /// as well on other days.
 pub(super) fn sent_at(seconds: u64) -> String {
-    use chrono::{Local, TimeZone as _};
-    let Some(time) = Local.timestamp_opt(seconds as i64, 0).single() else {
+    sent_at_in_zone(
+        seconds,
+        jiff::Timestamp::now(),
+        &jiff::tz::TimeZone::system(),
+    )
+}
+
+fn sent_at_in_zone(seconds: u64, now: jiff::Timestamp, zone: &jiff::tz::TimeZone) -> String {
+    let Some(time) = i64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+    else {
         return String::new();
     };
-    if time.date_naive() == Local::now().date_naive() {
-        time.format("%H:%M").to_string()
+    let time = zone.to_datetime(time);
+    if time.date() == zone.to_datetime(now).date() {
+        time.strftime("%H:%M").to_string()
     } else {
-        time.format("%-d %b %Y, %H:%M").to_string()
+        time.strftime("%-d %b %Y, %H:%M").to_string()
     }
 }
 
@@ -66,23 +129,20 @@ pub(super) fn escape_markdown(text: &str) -> String {
 
 pub(super) struct MessageRowActions {
     thread: Option<EntityId>,
-    index: usize,
-    text: String,
+    copy: MessageCopy,
     time: Option<u64>,
     user: bool,
 }
 impl MessageRowActions {
     pub(super) fn new(
         thread: Option<EntityId>,
-        index: usize,
-        text: String,
+        copy: MessageCopy,
         time: Option<u64>,
         user: bool,
     ) -> Self {
         Self {
             thread,
-            index,
-            text,
+            copy,
             time,
             user,
         }
@@ -90,11 +150,11 @@ impl MessageRowActions {
     pub(super) fn render(self, cx: &Context<AgentPanel>) -> AnyElement {
         let Self {
             thread,
-            index,
-            text,
+            copy,
             time,
             user,
         } = self;
+        let index = copy.index;
         let muted = cx.theme().muted_foreground;
         h_flex()
             .id(("message-actions", index))
@@ -109,9 +169,7 @@ impl MessageRowActions {
                     .xsmall()
                     .icon(IconName::Copy)
                     .tooltip("Copy")
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text.clone()))
-                    }),
+                    .on_click(cx.listener(move |panel, _, _, cx| copy.copy(panel, cx))),
             )
             .when_some(thread, |row, thread| {
                 row.child(
@@ -140,7 +198,42 @@ impl MessageRowActions {
 
 #[cfg(test)]
 mod tests {
-    use super::escape_markdown;
+    use super::{escape_markdown, sent_at_in_zone};
+
+    #[test]
+    fn message_dates_follow_the_local_day_and_historical_offset() {
+        let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let now = "2024-03-10T12:00:00Z".parse().unwrap();
+        let before: jiff::Timestamp = "2024-03-10T06:59:00Z".parse().unwrap();
+        let after: jiff::Timestamp = "2024-03-10T07:01:00Z".parse().unwrap();
+        let yesterday: jiff::Timestamp = "2024-03-10T04:59:00Z".parse().unwrap();
+        assert_eq!(
+            sent_at_in_zone(before.as_second() as u64, now, &zone),
+            "01:59"
+        );
+        assert_eq!(
+            sent_at_in_zone(after.as_second() as u64, now, &zone),
+            "03:01"
+        );
+        assert_eq!(
+            sent_at_in_zone(yesterday.as_second() as u64, now, &zone),
+            "9 Mar 2024, 23:59"
+        );
+        assert_eq!(sent_at_in_zone(u64::MAX, now, &zone), "");
+    }
+
+    #[test]
+    fn message_dates_handle_repeated_local_time_after_dst() {
+        let zone = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let now = "2024-11-03T12:00:00Z".parse().unwrap();
+        for stamp in ["2024-11-03T05:30:00Z", "2024-11-03T06:30:00Z"] {
+            let stamp: jiff::Timestamp = stamp.parse().unwrap();
+            assert_eq!(
+                sent_at_in_zone(stamp.as_second() as u64, now, &zone),
+                "01:30"
+            );
+        }
+    }
 
     #[test]
     fn escaped_text_keeps_punctuation_and_lines() {

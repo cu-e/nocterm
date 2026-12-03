@@ -3,6 +3,7 @@
 
 use gpui_kit::{
     AnyElement, App, SharedString,
+    base::TestSupportExt as _,
     component::{ActiveTheme as _, Icon, Sizable as _, h_flex, progress::Progress as Bar, v_flex},
     div,
     prelude::*,
@@ -10,21 +11,24 @@ use gpui_kit::{
 use nocterm_session::{HostAddress, fs::path};
 use nocterm_transfers::{Progress, TransferDirection};
 use nocterm_ui::IconName;
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use crate::{ShowTransfers, statistics::bytes};
 
 /// The transfer queue as last seen.
 #[derive(Default)]
 pub(crate) struct Activity {
-    jobs: Vec<Progress>,
+    jobs: Arc<[Progress]>,
 }
 
 impl Activity {
     /// Takes a new snapshot; whether anything changed, and the jobs that
     /// finished since the last one.
-    pub(crate) fn update(&mut self, snapshot: Vec<Progress>) -> (bool, Vec<Progress>) {
-        if snapshot == self.jobs {
+    pub(crate) fn update<'a>(
+        &mut self,
+        snapshot: &'a Arc<[Progress]>,
+    ) -> (bool, Vec<&'a Progress>) {
+        if snapshot == &self.jobs {
             return (false, Vec::new());
         }
         let finished = snapshot
@@ -38,9 +42,8 @@ impl Activity {
                     .iter()
                     .any(|old| old.id == job.id && old.state.finished())
             })
-            .cloned()
             .collect();
-        self.jobs = snapshot;
+        self.jobs = snapshot.clone();
         (true, finished)
     }
 }
@@ -138,6 +141,7 @@ pub(crate) fn strip<'a>(
     Some(
         v_flex()
             .id(id)
+            .test_support()
             .gap_1()
             .py_1()
             .cursor_pointer()
@@ -168,7 +172,7 @@ mod tests {
             total_bytes: 1,
             sent_bytes: 1,
             discovery_complete: true,
-            errors: Vec::new(),
+            errors: Default::default(),
         }
     }
 
@@ -176,10 +180,12 @@ mod tests {
     fn a_job_is_reported_finished_once() {
         let mut activity = Activity::default();
         let mut running = job(TransferDirection::Upload, "/srv", TransferState::Running);
-        assert_eq!(activity.update(vec![running.clone()]).1.len(), 0);
+        assert!(activity.update(&Arc::from([running.clone()])).1.is_empty());
         running.state = TransferState::Completed;
-        assert_eq!(activity.update(vec![running.clone()]).1.len(), 1);
-        assert_eq!(activity.update(vec![running]), (false, Vec::new()));
+        let finished = Arc::from([running]);
+        assert_eq!(activity.update(&finished).1, [&finished[0]]);
+        let identical = Arc::from([finished[0].clone()]);
+        assert_eq!(activity.update(&identical), (false, Vec::new()));
     }
 
     #[test]

@@ -72,14 +72,14 @@ fn content_value(item: &ToolContent) -> Value {
 }
 
 pub(in crate::panel) fn source(call: &ToolRecord, redact: bool) -> Option<Output> {
-    let display = ToolDisplay::from_call(call);
+    let display = ToolDisplay::view(call);
     if let Some(display) = &display
         && let Some(outcome) = &display.outcome
     {
         let mut output = match outcome {
             ToolOutcome::Pending => return None,
-            ToolOutcome::Ok(value) => decode::bridge(&display.tool, value),
-            ToolOutcome::Err(error) => Output::plain("Error", error.clone()),
+            ToolOutcome::Ok(value) => decode::bridge(&display.tool, value.as_ref()),
+            ToolOutcome::Err(error) => Output::plain("Error", error.to_string()),
         };
         if redact {
             output.redact();
@@ -88,8 +88,19 @@ pub(in crate::panel) fn source(call: &ToolRecord, redact: bool) -> Option<Output
     }
     let tool = display
         .as_ref()
-        .map(|display| display.tool.as_str())
-        .or_else(|| tool_display::requested_arguments(call).map(|(tool, _)| tool));
+        .map(|display| display.tool.as_ref())
+        .or_else(|| tool_display::fallback_tool(call));
+    let mut output = provider_output(call, tool);
+    if output.sections.is_empty() {
+        return None;
+    }
+    if redact {
+        output.redact();
+    }
+    Some(output)
+}
+
+fn provider_output(call: &ToolRecord, tool: Option<&str>) -> Output {
     let mut output = Output {
         sections: Vec::new(),
         parameters: Vec::new(),
@@ -107,14 +118,23 @@ pub(in crate::panel) fn source(call: &ToolRecord, redact: bool) -> Option<Output
         }
         content_values.push(value);
     }
+    let raw = call.raw_output.as_ref().filter(|raw| !raw.is_null());
+    let mut single_duplicate = false;
     if let [value] = content_values.as_slice() {
-        let decoded = tool.and_then(|tool| decode::known(tool, value, 0));
+        let decoded = if let Some(tool) = tool {
+            let (decoded, duplicate) = decode::known_with_duplicate(tool, value, raw);
+            single_duplicate = duplicate;
+            decoded
+        } else {
+            single_duplicate = raw.is_some_and(|raw| raw == value);
+            None
+        };
         output.append(decoded.unwrap_or_else(|| Output::plain("Tool output", text(value))));
     } else if !content_values.is_empty() {
         if let Some(tool) = tool {
             for value in &content_values {
                 output.append(
-                    decode::known(tool, value, 0)
+                    decode::known(tool, value)
                         .unwrap_or_else(|| Output::plain("Tool output", text(value))),
                 );
             }
@@ -129,26 +149,20 @@ pub(in crate::panel) fn source(call: &ToolRecord, redact: bool) -> Option<Output
             ));
         }
     }
-    if let Some(raw) = call.raw_output.as_ref().filter(|raw| !raw.is_null()) {
+    if let Some(raw) = raw {
         // Providers often repeat the same result as both content and rawOutput.
         // Suppress only exact text/JSON equivalence, never an unknown extra block.
         let duplicate = match content_values.as_slice() {
             [] => false,
-            [value] => decode::equivalent(tool, value, raw),
+            [_] => single_duplicate,
             values => decode::equivalent(tool, &Value::Array(values.to_vec()), raw),
         };
         if !duplicate {
-            let decoded = tool.and_then(|tool| decode::known(tool, raw, 0));
+            let decoded = tool.and_then(|tool| decode::known(tool, raw));
             output.append(decoded.unwrap_or_else(|| Output::plain("Tool output", text(raw))));
         }
     }
-    if output.sections.is_empty() {
-        return None;
-    }
-    if redact {
-        output.redact();
-    }
-    Some(output)
+    output
 }
 
 pub(super) fn render(index: usize, output: Output, cx: &App) -> impl IntoElement {
@@ -194,7 +208,6 @@ pub(super) fn render(index: usize, output: Output, cx: &App) -> impl IntoElement
             section,
             copy_label,
             Some(limit),
-            cx,
         ));
     }
     container

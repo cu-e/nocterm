@@ -1,10 +1,10 @@
 //! The sidebar list of saved connections.
 
 use nocterm_connections_model::profiles::{Profile, ProfileId};
-use std::{collections::HashSet, sync::Arc};
+use std::collections::HashSet;
 
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, Hsla, Image, ImageFormat,
+    AnyElement, App, ClickEvent, Context, Entity, FocusHandle, Focusable, Hsla, ImageSource,
     MouseButton, SharedString, Subscription, WeakEntity, Window,
     base::TestSupportExt as _,
     component::{
@@ -21,11 +21,7 @@ use gpui_kit::{
 use nocterm_ui::IconName;
 use nocterm_workspace::{Panel, Workspace};
 
-use crate::{
-    Connections, Installed, open_editor,
-    os::{self, Os},
-    session_intents::open_profile,
-};
+use crate::{Connections, Installed, open_editor, session_intents::open_profile};
 use account_state::AccountState;
 
 pub(crate) mod account_state;
@@ -36,24 +32,17 @@ mod sections;
 use group_actions::{GroupAction, run_group_action};
 use sections::ConnectionList;
 
-/// A server's icon: `os` in `color` (its brand colour when none), or the
-/// generic server icon in `color` (`fallback` when none).
-pub(crate) fn server_icon(os: Option<&Os>, color: Option<&str>, fallback: Hsla) -> AnyElement {
-    match os {
-        Some(os) => img(Arc::new(Image::from_bytes(
-            ImageFormat::Svg,
-            os::svg(os, color.unwrap_or(os.color)),
-        )))
-        .size_4()
-        .flex_shrink_0()
-        .into_any_element(),
+/// A prepared system icon, or the generic server icon in the selected colour.
+pub(crate) fn server_icon(
+    icon: Option<ImageSource>,
+    color: Option<u32>,
+    fallback: Hsla,
+) -> AnyElement {
+    match icon {
+        Some(icon) => img(icon).size_4().flex_shrink_0().into_any_element(),
         None => Icon::new(IconName::Server)
             .small()
-            .text_color(
-                color
-                    .and_then(os::rgb)
-                    .map_or(fallback, |rgb| gpui_kit::rgb(rgb).into()),
-            )
+            .text_color(color.map_or(fallback, |rgb| gpui_kit::rgb(rgb).into()))
             .into_any_element(),
     }
 }
@@ -136,7 +125,7 @@ impl ConnectionsPanel {
             cx.observe(installed.facts(), |_, _, cx| cx.notify()),
             cx.subscribe_in(&filter, window, |this, _, event, window, cx| match event {
                 InputEvent::Change => {
-                    this.listing.invalidate();
+                    this.listing.invalidate_filter();
                     cx.notify();
                 }
                 // Enter opens the only match.
@@ -212,16 +201,14 @@ impl ConnectionsPanel {
 
     fn open_single_match(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let filter = self.filter_text(cx);
-        let matches: Vec<ProfileId> = self
+        let matched = self
             .installed
             .connections()
             .read(cx)
             .profiles(cx)
-            .iter()
-            .filter(|profile| profile.matches(&filter))
-            .map(|profile| profile.id)
-            .collect();
-        if let [id] = matches[..] {
+            .single_match(&filter)
+            .map(|profile| profile.id);
+        if let Some(id) = matched {
             self.open(id, window, cx);
         }
     }

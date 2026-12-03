@@ -3,29 +3,26 @@
 use std::{
     io::{Read, Write},
     process::{ChildStderr, ChildStdin, ChildStdout},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     thread,
     time::Duration,
 };
 
 use futures::{FutureExt, channel::oneshot, executor::block_on, select};
 use nocterm_session::{
-    ErrorTail, ExecError, ExecFuture, ExecOutput, ExecRequest, ExecSink, HostExec, Session,
-    ShellLaunch, TerminalRequest,
+    ConnectionSource, ErrorTail, ExecError, ExecFuture, ExecOutput, ExecRequest, ExecSink,
+    HostExec, Session, ShellLaunch, TerminalRequest,
 };
 
 mod admission;
 mod process;
+mod stop;
 use admission::{Admission, Permit};
+use stop::Stop;
 #[cfg(all(test, unix))]
 mod tests;
 
 const READ_BUFFER: usize = 16 * 1024;
-#[cfg(not(unix))]
-const EXIT_POLL: Duration = Duration::from_millis(100);
 const ERROR_GRACE: Duration = Duration::from_millis(200);
 
 /// One explicitly shared native-command admission owner.
@@ -104,7 +101,7 @@ fn start(
     let (Some(stdout), Some(stderr)) = (process.stdout(), process.stderr()) else {
         return Err(ExecError::Failed("no output pipe".into()));
     };
-    let stopped = Arc::new(AtomicBool::new(false));
+    let stopped = Arc::new(Stop::new());
     if let (Some(input), Some(stdin)) = (request.stdin, process.stdin()) {
         write_input(
             stdin,
@@ -113,35 +110,20 @@ fn start(
             stopped.clone(),
             permit.clone(),
         )
-        .inspect_err(|_| stopped.store(true, Ordering::Release))?;
+        .inspect_err(|_| stopped.signal())?;
     }
     let (sink, output) = ExecOutput::channel_with_source(source.clone());
     let sink = Arc::new(sink);
     let drained = read_output(stdout, sink.clone(), stopped.clone(), permit.clone())
-        .inspect_err(|_| stopped.store(true, Ordering::Release))?;
-    let errors = read_errors(stderr, stopped.clone(), permit.clone())
-        .inspect_err(|_| stopped.store(true, Ordering::Release))?;
+        .inspect_err(|_| stopped.signal())?;
+    let errors =
+        read_errors(stderr, stopped.clone(), permit.clone()).inspect_err(|_| stopped.signal())?;
     let failed = stopped.clone();
     spawn("nocterm-exec-wait", move || {
-        // Observe the leader independently from pipe EOF: descendants may
-        // retain both output pipes after the leader has exited.
         let _permit = permit;
-        let mut pause = Duration::from_millis(1);
-        let natural = loop {
-            if sink.is_closed() || source.check().is_err() {
-                break false;
-            }
-            match process.exited() {
-                Ok(true) => break true,
-                Ok(false) => {
-                    thread::sleep(pause);
-                    pause = (pause * 2).min(Duration::from_millis(100));
-                }
-                Err(_) => break false,
-            }
-        };
+        let natural = wait_for_leader(&mut process, &source, &sink);
         let status = process.stop().filter(|_| natural);
-        stopped.store(true, Ordering::Release);
+        stopped.signal();
         block_on(async {
             select! {
                 _ = drained.fuse() => (),
@@ -151,15 +133,60 @@ fn start(
         let tail = errors.recv_timeout(ERROR_GRACE).unwrap_or_default();
         sink.finish(tail.exit(status));
     })
-    .inspect_err(|_| failed.store(true, Ordering::Release))?;
+    .inspect_err(|_| failed.signal())?;
     Ok(output)
+}
+
+fn wait_for_leader(
+    process: &mut process::Process,
+    source: &ConnectionSource,
+    sink: &ExecSink,
+) -> bool {
+    // Descendants can keep both pipes open after the leader exits.
+    #[cfg(target_os = "linux")]
+    if !source.is_restricted()
+        && let Some(exited) = block_on(wait_for_pidfd(process, sink))
+    {
+        return exited;
+    }
+
+    // Restricted sources have synchronous guards without a revocation signal.
+    let mut pause = Duration::from_millis(1);
+    while !sink.is_closed() && source.check().is_ok() {
+        match process.exited() {
+            Ok(true) => return true,
+            Ok(false) => {
+                thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(100));
+            }
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+async fn wait_for_pidfd(process: &mut process::Process, sink: &ExecSink) -> Option<bool> {
+    use std::io;
+
+    let descriptor = async_io::Async::new_nonblocking(process.pidfd().ok()?).ok()?;
+    futures::select_biased! {
+        () = sink.closed().fuse() => Some(false),
+        observed = descriptor.read_with(|_| {
+            if process.exited()? {
+                Ok(())
+            } else {
+                Err(io::ErrorKind::WouldBlock.into())
+            }
+        }).fuse() => observed.ok().map(|()| !sink.is_closed()),
+    }
 }
 
 fn write_input(
     mut stdin: ChildStdin,
     input: Vec<u8>,
     source: nocterm_session::ConnectionSource,
-    stopped: Arc<AtomicBool>,
+    stopped: Arc<Stop>,
     permit: Arc<Permit>,
 ) -> Result<(), ExecError> {
     #[cfg(unix)]
@@ -167,12 +194,12 @@ fn write_input(
     spawn("nocterm-exec-in", move || {
         let _permit = permit;
         let mut remaining = input.as_slice();
-        while !remaining.is_empty() && source.check().is_ok() && !stopped.load(Ordering::Acquire) {
+        while !remaining.is_empty() && source.check().is_ok() && !stopped.is_signalled() {
             match stdin.write(&remaining[..remaining.len().min(1024)]) {
                 Ok(0) => break,
                 Ok(n) => remaining = &remaining[n..],
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    wait_writable(&stdin)
+                    stopped.wait_writable(&stdin)
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => break,
@@ -184,7 +211,7 @@ fn write_input(
 fn read_output(
     mut stdout: ChildStdout,
     sink: Arc<ExecSink>,
-    stopped: Arc<AtomicBool>,
+    stopped: Arc<Stop>,
     permit: Arc<Permit>,
 ) -> Result<oneshot::Receiver<()>, ExecError> {
     #[cfg(unix)]
@@ -203,10 +230,10 @@ fn read_output(
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if stopped.load(Ordering::Acquire) || sink.is_closed() {
+                    if stopped.is_signalled() || sink.is_closed() {
                         break;
                     }
-                    wait_readable(&stdout);
+                    stopped.wait_readable(&stdout);
                 }
                 Err(_) => break,
             }
@@ -218,7 +245,7 @@ fn read_output(
 
 fn read_errors(
     mut stderr: ChildStderr,
-    stopped: Arc<AtomicBool>,
+    stopped: Arc<Stop>,
     permit: Arc<Permit>,
 ) -> Result<std::sync::mpsc::Receiver<ErrorTail>, ExecError> {
     #[cfg(unix)]
@@ -234,10 +261,10 @@ fn read_errors(
                 Ok(read) => tail.push(&buffer[..read]),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    if stopped.load(Ordering::Acquire) {
+                    if stopped.is_signalled() {
                         break;
                     }
-                    wait_readable(&stderr);
+                    stopped.wait_readable(&stderr);
                 }
                 Err(_) => break,
             }
@@ -253,26 +280,4 @@ fn spawn(name: &str, body: impl FnOnce() + Send + 'static) -> Result<(), ExecErr
         .spawn(body)
         .map(drop)
         .map_err(|error| ExecError::Failed(error.to_string()))
-}
-
-#[cfg(unix)]
-fn wait_readable(pipe: &impl std::os::fd::AsFd) {
-    wait_pipe(pipe, nix::poll::PollFlags::POLLIN);
-}
-#[cfg(unix)]
-fn wait_writable(pipe: &impl std::os::fd::AsFd) {
-    wait_pipe(pipe, nix::poll::PollFlags::POLLOUT);
-}
-#[cfg(unix)]
-fn wait_pipe(pipe: &impl std::os::fd::AsFd, events: nix::poll::PollFlags) {
-    let mut fds = [nix::poll::PollFd::new(pipe.as_fd(), events)];
-    let _ = nix::poll::poll(&mut fds, 100u16);
-}
-#[cfg(not(unix))]
-fn wait_readable<T>(_: &T) {
-    thread::sleep(EXIT_POLL);
-}
-#[cfg(not(unix))]
-fn wait_writable<T>(_: &T) {
-    thread::sleep(EXIT_POLL);
 }

@@ -79,14 +79,25 @@ for a missing remote source
 
 `nocterm-ssh` implements
 that contract using russh and lazily opened SFTP channels on a dedicated Tokio
-runtime. Authentication with a vault key reads the record through the credential store,
+runtime. A directory listing starts with two SFTP page requests and keeps up to
+eight requests in flight once the two initial replies contain pages. It consumes
+replies in request order, stops at the first EOF and closes the handle after
+completion, failure or cancellation. Browse listings resolve symlink targets in
+a bounded window. Recursive walks retain link flags and skip target lookup
+([ADR 0175](../adr/0175-remote-walks-skip-link-target-metadata.md)).
+Authentication with a vault key
+reads the record through the credential store,
 checks its public half against the profile and signs without SHA-1 for RSA
 ([ADR 0102](../adr/0102-ssh-keys-are-kept-in-the-vault.md)).
 `nocterm-local` adapts portable-pty to
 the same session events and launch contract. Integration supplies bounded OSC 7
-cwd and prompt markers without parsing rendered prompt text. It also implements the
+cwd and prompt markers without parsing rendered prompt text. On Linux, reads and
+backpressured writes wait for PTY readiness, session close or leader exit. Waits for
+restricted writes also recheck source authority periodically. It also implements the
 foundation `WallClock` as `SystemClock`, which reads the system time and the local time zone
-in effect at that instant ([ADR 0088](../adr/0088-wall-clock-contract-and-the-clock-plugin.md)).
+in effect at that instant using Jiff ([ADR 0088](../adr/0088-wall-clock-contract-and-the-clock-plugin.md)).
+The shared adapter refreshes Jiff’s system-zone cache once per observed wall-clock second
+when read, including after clock steps; it starts no background timer.
 
 ## User plugin packages
 
@@ -107,10 +118,14 @@ ever created. See [ADR0141](../adr/0141-versioned-plugin-publication.md).
 
 `nocterm-plugin-wasm` implements the `PluginRuntime` port on wasmi for code packages. It reads no
 file: the bytes come from the package port. It validates and compiles a module when a plugin is
-instantiated, caches at most 16 compiled modules, runs each call under a fuel budget and a memory
-limit, allows at most 16 live instances, bounds every read of guest memory, and maps a trap, a
+instantiated and caches at most 16 compiled modules. Each module owns its engine, so an evicted
+module releases its compiled code when its last live instance is gone. The runtime runs each call
+under a fuel budget and a memory limit, allows at most 16 live instances, bounds every read of guest
+memory, and maps a trap, a
 missed deadline or a memory fault to a `RuntimeError` that the host counts. Guests import
 nothing; their log lines go to an injected `GuestLog`. The crate has no thread and no global.
+An HTTP response whose body and snapshot exceed the ABI call limit arrives with status 0 and
+the original request key. A successful binary response is sent whole.
 
 `nocterm-plugin-net` implements the `PluginNet` port for the `net.request` capability. The host
 builds each call from the plugin's settings: the origin the user typed and, from a secret setting,
@@ -138,6 +153,14 @@ async stream the handshake needs, so a relay that stops reading stalls the write
 instead of growing a buffer. Closing either side ends both directions. The relay
 carries bytes only: the host key checked and the sign-in are the destination's.
 
+Each SSH link reads and validates the whole host-key store afresh. Its protocol
+handler shares the parsed records matching that link for verification and
+rekeying. The initial trust decision owns the source file bytes and identity
+needed to revalidate a pending confirmation and releases them when that decision
+completes. On x86 with
+hardware AES and carry-less multiply, the adapter gives the already-supported
+AES-256-GCM cipher first preference. It preserves the provider's fallback order.
+
 The adapter also establishes jump-host routes ([ADR 0060](../adr/0060-ssh-jump-host-routes.md)).
 `ConnectRequest.jumps` lists resolved hops; each is reached through a `direct-tcpip`
 forward opened on the previous connection, and the configured proxy carries only the
@@ -153,7 +176,12 @@ the shell's lifetime. Unix exit observation leaves the leader unreaped until
 its process group is stopped, preventing reuse of the group ID; deliberately
 detached process groups are outside that ownership. Windows commands start
 suspended and are attached to a Job Object before execution. Dropping the
-output or startup future cancels the owned command.
+output or startup future cancels the owned command. On Linux, a shared close
+notification wakes the command's stdin, stdout and stderr workers on shutdown.
+When that notification cannot be allocated, workers use the bounded pipe wait.
+The leader wait uses a pidfd and the existing output-close notification for
+unrestricted Linux commands. Restricted sources and systems without pidfd
+readiness keep bounded process-status checks.
 
 ## External local programs
 
@@ -174,7 +202,9 @@ binding and cancellation rules. The composition root injects
 `nocterm-device-unlock` into `nocterm-vault-store`; native adapters remain outside
 the pure vault and its UI.
 An optional `nocterm-vault-broker` Linux system service enforces fingerprint
-verification for user-bound memory-only keys. See [device unlock](../DEVICE_UNLOCK.md)
+verification for user-bound memory-only keys. It sends attempt progress only to the
+authenticated caller ([ADR 0173](../adr/0173-fingerprint-progress-is-addressed-to-the-release-caller.md)).
+See [device unlock](../DEVICE_UNLOCK.md)
 for the platform boundaries and explicit installation.
 
 ## Vault storage
@@ -186,13 +216,19 @@ uses `nocterm_core::fs::AtomicPublication`; the lock remains held through rename
 and pure state is accepted only after success. Device registration is checked
 against the current envelope and cancellation epoch before publication or key
 installation. Only the app composes this adapter with native authentication.
+The worker sleeps until a command or the current auto-lock deadline. Changing
+the timeout recomputes that deadline from the latest vault activity.
 
 ## Native filesystem capabilities
 
 `nocterm-localfs` implements session's synchronous `LocalFs` and `LocalMutations`
 ports. Application composition supplies them to Explorer; feature code dispatches
 blocking calls on the background executor. Native names remain `OsString`/`PathBuf`
-through operations; lossy strings are presentation only.
+through operations; lossy strings are presentation only. File rows and directory
+completion request separate projections of the same bounded traversal. On Linux,
+the projected read uses observed directory record types with descriptor-relative
+lookup for unknown entries and directory-link completion
+([ADR 0167](../adr/0167-local-listings-project-observed-entry-types.md)).
 
 Read-only browsing may follow directory links and accepts linked parent navigation.
 Strict traversal, source streams and mutations reject linked ancestors. Unix uses
@@ -202,7 +238,7 @@ enumerates through independent native handles. During atomic publication, a lock
 guard file keeps the leaf nonempty and prevents reparse conversion. It is removed
 after candidate cleanup or committed publication. Windows identities preserve full
 128-bit file IDs, with a distinct native fallback identity for shorter file IDs.
-See [ADR 0162](../adr/0162-windows-held-directory-capabilities.md).
+See [ADR 0165](../adr/0165-windows-ancestry-publication-guards.md).
 Directory pins and cursors reopen the captured object through native relative
 `NtCreateFile`; they avoid Win32 `ReOpenFile`, which can reject directory handles
 on Windows despite backup semantics. A shared acquisition module keeps native
@@ -229,8 +265,10 @@ committed warning, never permission to repeat the publication. See
 `nocterm-transfer-runtime` implements `TransferService` over injected `LocalFs` and
 `RemoteFs` ports. It schedules bounded discovery and four workers, uses 32-KiB
 chunks with at most eight acknowledged upload chunks per batch, and owns entropy,
-cancellable reservations and cleanup. Local operations run through bounded blocking
-slots; the adapter imports no concrete filesystem adapter or GPUI.
+cancellable reservations and cleanup. Local operations share a bounded blocking
+dispatcher with one more slot than the file worker limit. This lets discovery
+make progress while all file workers wait for native I/O. The adapter imports
+no concrete filesystem adapter or GPUI.
 
 Downloads and relays walk remote sources through one bounded DFS. Its destination
 retains either a held `LocalDirectory` or the admitted remote filesystem and parent
@@ -300,6 +338,17 @@ See [ADR0022](../adr/0022-agent-storage-owners.md).
 
 ## Agent usage boundary
 
+Native ACP reads at most 16 MiB per inbound JSON-RPC line. The outbound line
+budget adds the Base64 expansion of a full accepted image collection, with
+rounding for each attachment. Large image prompts use a per-connection handoff
+between command preparation and the outgoing line writer. The SDK assigns the
+request ID and correlates the response as usual. The line writer consumes the
+internal ticket, checks the full escaped JSON size, and writes the envelope and
+image segments from the original shared bytes. The handoff can hold one queued
+prompt and releases it on writer teardown. Other prompts use the ordinary SDK
+serialization path. The adapter owns the envelope and response mapping.
+See [ADR 0178](../adr/0178-acp-budgets-inbound-and-outbound-lines-separately.md).
+
 The authenticated MCP relay belongs to `nocterm-acp`. Accepted sockets use blocking
 reads. Its five-second authentication deadline is cleared on the retained buffered
 reader itself; pipelined MCP bytes survive authentication and established sessions
@@ -317,13 +366,6 @@ provider account endpoints. The agent owns its authentication, requests and stat
 ([ADR 0105](../adr/0105-provider-usage-through-acp-only.md)).
 
 ## Agent workspace and sandbox
-
-On Windows the launcher uses case-insensitive environment names, preserves the
-system search path and starts agents and `taskkill` without a console window.
-Bare commands missing from `PATH` are also searched in the usual Node.js install
-locations; a matching directory is prepended for child scripts. Resolved Windows
-paths use the ordinary drive form accepted by `cmd.exe`
-([ADR0163](../adr/0163-windows-agents-start-hidden-with-the-systems-search-path.md)).
 
 `nocterm-acp::NativeWorkdirResolver` creates the explicit private default workspace
 through the shared foundation helper and canonicalizes user-selected roots. One
@@ -368,9 +410,19 @@ worker until actual return, isolating optional country acquisition from other fa
 `nocterm-image-codec::NativeImageCodec` implements AI's image inspector and
 thumbnailer without filesystem access, GPUI or its own workers. PNG, JPEG, GIF and
 WebP decoding applies shared pure preflight before bounded decoder allocation:
-4096 pixels per axis and 64 MiB. It validates full decode against header facts.
-Previews preserve aspect and alpha, fit requested bounds up to 640 pixels, and
-encode PNG through a sink capped at 4 MiB. Native errors retain typed causes.
+4096 pixels per axis and 64 MiB. It validates decoded data against header facts.
+Non-interlaced RGB8 and RGBA8 PNGs can validate the first frame and shrink it
+for a standalone preview using a reusable output row. Shrinking keeps only
+the current output band sums, the previous row sums and the bounded preview.
+Both row paths check the full-frame size limit before reading the pixels.
+When the first frame covers the canvas and its unexpanded raster exceeds the
+4 MiB preview byte budget, attachment inspection validates these PNGs by row
+and lets the preview task shrink the source on demand after admission.
+Previews preserve aspect and alpha and fit requested bounds up to 640 pixels.
+The display projection moves the scaled pixels as owned RGBA8, and callers of
+the encoded operation get a PNG through a sink capped at 4 MiB. Native errors
+retain typed causes. Single-image preparation can hand the same bounded decode
+to either preview operation through the inspector's transient source.
 
 Remote OS acquisition belongs to `nocterm-connections-io::NativeOsDetector`.
 Its 16-KiB release reads use bounded chunks and explicit best-effort close on every
@@ -427,7 +479,10 @@ Already admitted remote A operations retain their existing cancellation limits.
 
 Personal-vault refresh snapshots publish monotonically within a collection: an older
 cursor cannot replace a newer cached deletion. Identical refreshes leave the cache file
-untouched, and reading one credential copies only its encrypted object and envelope.
+untouched. Credential reads borrow ciphertext from the captured immutable snapshot.
+A list opens the collection key once and decodes only the metadata it returns.
+At most two vault lists take operation permits at once, and their record batches
+yield cooperatively so other tasks on the Hub runtime can run.
 Account-cache encoding and acquisition share a 32 MiB file limit; a refused oversized
 publication preserves the previous readable file.
 
@@ -473,9 +528,13 @@ attachments, sends the message and resolves at the end of the first run that sta
 it, cancel stops the run, approvals answer the chat's pending approval, and the model option
 sets the chat's model. Runs started from another device become neutral turn notices. A
 `Watch` per open chat is the only stream; nothing polls. `HubChatRepository` decorates the
-local `ChatRepository`: in a hub environment it lists, renames, pins and deletes the hub's chats
-and keeps only which local documents started which hub chats in a private file; a hub chat's
-transcript is never written locally.
+local `ChatRepository`: in a hub environment it lists, renames, pins and deletes the hub's chats.
+Each account has a private cache of chat metadata and local document IDs. The adapter runs one
+`ListChats` at a time for that account, with at most one follow-up. It checks the captured login
+before publishing results. Publications signal the matching hub's history to read the cached rows
+without scheduling another `ListChats`. The address-only cache from older releases supplies local document
+IDs only after the hub lists their chat IDs for the current account. Hub transcripts stay on
+the hub.
 
 ## Agent command execution
 

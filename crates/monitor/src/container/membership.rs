@@ -4,19 +4,17 @@ pub(super) fn resolve(members: &[&str], mounts: &[&str], controller: &str) -> Op
     if members.len() > 256 || mounts.len() > 4096 {
         return None;
     }
-    let memberships: Vec<_> = members
-        .iter()
-        .filter_map(|line| {
-            let mut fields = line.splitn(3, ':');
-            let hierarchy = fields.next()?;
-            let controllers = fields.next()?;
-            let path = fields.next()?;
-            ((controller == "v2" && hierarchy == "0" && controllers.is_empty())
-                || controllers.split(',').any(|item| item == controller))
-            .then_some(path)
-        })
-        .collect();
-    if memberships.len() != 1 {
+    let mut memberships = members.iter().filter_map(|line| {
+        let mut fields = line.splitn(3, ':');
+        let hierarchy = fields.next()?;
+        let controllers = fields.next()?;
+        let path = fields.next()?;
+        ((controller == "v2" && hierarchy == "0" && controllers.is_empty())
+            || controllers.split(',').any(|item| item == controller))
+        .then_some(path)
+    });
+    let member = memberships.next()?;
+    if memberships.next().is_some() {
         return None;
     }
     let mut found = None;
@@ -25,15 +23,18 @@ pub(super) fn resolve(members: &[&str], mounts: &[&str], controller: &str) -> Op
             return None;
         }
         let (before, after) = line.split_once(" - ")?;
-        let fields: Vec<_> = before.split_whitespace().collect();
-        let filesystem: Vec<_> = after.split_whitespace().collect();
-        if fields.len() < 6 || filesystem.len() < 3 {
-            return None;
-        }
+        let mut fields = before.split_whitespace().skip(3);
+        let root = fields.next()?;
+        let mount = fields.next()?;
+        let _mount_options = fields.next()?;
+        let mut filesystem = after.split_whitespace();
+        let kind = filesystem.next()?;
+        let _source = filesystem.next()?;
+        let options = filesystem.next()?;
         let matches = if controller == "v2" {
-            filesystem[0] == "cgroup2"
+            kind == "cgroup2"
         } else {
-            filesystem[0] == "cgroup" && filesystem[2].split(',').any(|item| item == controller)
+            kind == "cgroup" && options.split(',').any(|item| item == controller)
         };
         if !matches {
             continue;
@@ -41,9 +42,8 @@ pub(super) fn resolve(members: &[&str], mounts: &[&str], controller: &str) -> Op
         if found.is_some() {
             return None;
         }
-        let root = decode(fields[3])?;
-        let mount = decode(fields[4])?;
-        let member = memberships[0];
+        let root = decode(root)?;
+        let mount = decode(mount)?;
         if !valid(member) || !valid(&root) || !valid(&mount) {
             return None;
         }
@@ -53,8 +53,9 @@ pub(super) fn resolve(members: &[&str], mounts: &[&str], controller: &str) -> Op
             "/"
         } else {
             member
-                .strip_prefix(&format!("{root}/"))
-                .map_or(member, |rest| rest)
+                .strip_prefix(root.as_str())
+                .and_then(|rest| rest.strip_prefix('/'))
+                .unwrap_or(member)
         };
         let joined = if relative == "/" {
             mount
@@ -122,6 +123,17 @@ mod tests {
             Some("/memory/b")
         );
     }
+    #[test]
+    fn malformed_unrelated_mounts_invalidate_the_proof() {
+        let target = mount("/", "/cg", "cgroup2", "rw");
+        for invalid in [
+            "1 2 0:1 / /tmp - tmpfs tmpfs rw",
+            "1 2 0:1 / /tmp ro - tmpfs tmpfs",
+        ] {
+            assert!(resolve(&["0::/a"], &[&target, invalid], "v2").is_none());
+        }
+    }
+
     #[test]
     fn ambiguous_missing_and_outside_namespace_memberships_are_refused() {
         let one = mount("/", "/cg", "cgroup2", "rw");

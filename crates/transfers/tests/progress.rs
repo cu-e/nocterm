@@ -80,6 +80,26 @@ fn diagnostic_details_are_bounded_and_failures_survive_truncation() {
     assert_eq!(snapshot.state, TransferState::Failed);
 }
 #[test]
+fn published_progress_keeps_its_diagnostics_as_the_transfer_changes() {
+    let mut tracker = tracker();
+    let first = TransferIssue::new(None, TransferOperation::Read, TransferCause::InvalidName);
+    let second = TransferIssue::new(None, TransferOperation::Write, TransferCause::Cancelled);
+    let empty = tracker.snapshot();
+    tracker.apply(TransferEvent::FileFailed(first.clone()));
+    let initial = tracker.snapshot();
+    tracker.apply(TransferEvent::FileFailed(second.clone()));
+    tracker.apply(TransferEvent::DiscoveryComplete);
+    tracker.apply(TransferEvent::WorkersDrained);
+    let final_progress = tracker.snapshot();
+
+    assert!(empty.errors.is_empty());
+    assert_eq!(initial.failed_files, 1);
+    assert_eq!(&*initial.errors, std::slice::from_ref(&first));
+    assert_eq!(final_progress.state, TransferState::Failed);
+    assert_eq!(final_progress.failed_files, 2);
+    assert_eq!(&*final_progress.errors, &[first, second]);
+}
+#[test]
 fn notices_do_not_turn_a_committed_file_into_failure() {
     let mut tracker = tracker();
     tracker.apply(TransferEvent::Notice(TransferIssue::new(

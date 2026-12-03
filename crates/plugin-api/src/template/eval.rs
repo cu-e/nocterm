@@ -1,12 +1,12 @@
 //! Evaluation of a checked template against a snapshot.
 
-use alloc::{format, string::String, string::ToString};
+use alloc::{collections::BTreeMap, format, string::String, string::ToString};
 
-use nocterm_plugin_model::SettingValue;
+use nocterm_plugin_model::{SettingValue, SettingValues};
 
 use super::{Filter, Placeholder, Segment, Source, Template};
 use crate::{
-    Snapshot, Tone,
+    HostError, Observed, Snapshot, SnapshotRef, Tone,
     capability::{Value, notifications::OwnNotice},
 };
 
@@ -21,6 +21,32 @@ pub struct Context<'a> {
     pub item: Option<&'a OwnNotice>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct EvalContext<'a> {
+    pub(super) observations: &'a BTreeMap<String, Result<Observed, HostError>>,
+    pub(super) settings: &'a SettingValues,
+    pub(super) item: Option<&'a OwnNotice>,
+}
+
+impl<'a> From<SnapshotRef<'a>> for EvalContext<'a> {
+    fn from(snapshot: SnapshotRef<'a>) -> Self {
+        Self {
+            observations: snapshot.observations,
+            settings: snapshot.settings,
+            item: None,
+        }
+    }
+}
+
+impl<'a> Context<'a> {
+    fn borrowed(&self) -> EvalContext<'a> {
+        EvalContext {
+            item: self.item,
+            ..EvalContext::from(SnapshotRef::from(self.snapshot))
+        }
+    }
+}
+
 /// What an expression gave.
 enum Evaluated {
     Value(Value),
@@ -33,6 +59,10 @@ impl Template {
     ///
     /// The result is not sanitized or cut: the caller applies `sanitize_display`.
     pub fn render(&self, cx: &Context<'_>) -> String {
+        self.render_borrowed(&cx.borrowed())
+    }
+
+    pub(super) fn render_borrowed(&self, cx: &EvalContext<'_>) -> String {
         let mut text = String::new();
         for segment in &self.segments {
             match segment {
@@ -51,6 +81,10 @@ impl Template {
 impl Placeholder {
     /// The number a number expression gives, if it is available.
     pub fn number(&self, cx: &Context<'_>) -> Option<f64> {
+        self.number_borrowed(&cx.borrowed())
+    }
+
+    pub(super) fn number_borrowed(&self, cx: &EvalContext<'_>) -> Option<f64> {
         match self.evaluate(cx)? {
             Evaluated::Value(Value::Number(number)) if number.is_finite() => Some(number),
             _ => None,
@@ -59,6 +93,10 @@ impl Placeholder {
 
     /// The switch value a boolean expression gives, if it is available.
     pub fn switch(&self, cx: &Context<'_>) -> Option<bool> {
+        self.switch_borrowed(&cx.borrowed())
+    }
+
+    pub(super) fn switch_borrowed(&self, cx: &EvalContext<'_>) -> Option<bool> {
         match self.evaluate(cx)? {
             Evaluated::Value(Value::Bool(on)) => Some(on),
             _ => None,
@@ -67,13 +105,17 @@ impl Placeholder {
 
     /// The tone a threshold expression gives, if it is available.
     pub fn tone(&self, cx: &Context<'_>) -> Option<Tone> {
+        self.tone_borrowed(&cx.borrowed())
+    }
+
+    pub(super) fn tone_borrowed(&self, cx: &EvalContext<'_>) -> Option<Tone> {
         match self.evaluate(cx)? {
             Evaluated::Tone(tone) => Some(tone),
             _ => None,
         }
     }
 
-    fn evaluate(&self, cx: &Context<'_>) -> Option<Evaluated> {
+    fn evaluate(&self, cx: &EvalContext<'_>) -> Option<Evaluated> {
         let mut current = Evaluated::Value(self.source.read(cx)?);
         for filter in &self.filters {
             current = filter.apply(current)?;
@@ -83,16 +125,16 @@ impl Placeholder {
 }
 
 impl Source {
-    fn read(&self, cx: &Context<'_>) -> Option<Value> {
+    fn read(&self, cx: &EvalContext<'_>) -> Option<Value> {
         match self {
             Self::Capability { capability, field } => {
-                let observed = cx.snapshot.observation(capability.id)?.as_ref().ok()?;
+                let observed = cx.observations.get(capability.id)?.as_ref().ok()?;
                 match field {
                     Some(field) => observed.field(field),
                     None => observed.whole(),
                 }
             }
-            Self::Setting(key) => match cx.snapshot.settings.get(key)? {
+            Self::Setting(key) => match cx.settings.get(key)? {
                 SettingValue::Bool(on) => Some(Value::Bool(*on)),
                 SettingValue::Choice(text) | SettingValue::Text(text) => {
                     Some(Value::Text(text.clone()))

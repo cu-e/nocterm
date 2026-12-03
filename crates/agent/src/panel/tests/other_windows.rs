@@ -98,6 +98,15 @@ fn a_chat_working_in_another_window_opens_in_that_window(cx: &mut TestAppContext
         );
     });
     complete_active(&f, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(40));
+    cx.run_until_parked();
+    in_window(second, cx, |window, _| {
+        assert_eq!(
+            window.find(("history-elsewhere", row)).label(),
+            Some("Open in another window: opens here")
+        );
+    });
 }
 
 #[gpui_kit::test]
@@ -134,4 +143,56 @@ fn a_saved_chat_the_first_window_has_not_opened_moves_with_its_transcript(cx: &m
                 .all(|thread| thread.entity_id() != archived.entity_id())
         );
     });
+}
+
+#[gpui_kit::test]
+fn listing_a_working_chat_preserves_its_window_for_stream_updates(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    new_chat(&f, cx);
+    let working = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    cx.update(|cx| working.update(cx, |thread, cx| thread.send("Rotate the logs".into(), cx)));
+    cx.run_until_parked();
+
+    let (other, _) = open_window_panel(&f, cx);
+    show_history_in(other, cx);
+    let id = working.entity_id();
+    let rendered_owner = |cx: &mut TestAppContext| {
+        cx.update(|cx| cx.with_window(id, |window, _| window.window_handle()))
+    };
+    in_window(f.handle, cx, |window, _| {
+        assert!(window.try_find("agent-composer").is_some());
+    });
+    assert_eq!(rendered_owner(cx), Some(f.handle));
+    in_window(other, cx, |window, _| {
+        assert_eq!(
+            window.find(("history-elsewhere", id.as_u64())).label(),
+            Some("Working in another window: opens there")
+        );
+    });
+    assert_eq!(rendered_owner(cx), Some(f.handle));
+
+    in_window(other, cx, |window, cx| {
+        replace_textbox("agent-history-search", "rotation complete", window, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("agent-history-no-match").is_some());
+    });
+    let session = cx.update(|cx| working.read(cx).session().clone().unwrap());
+    f.events
+        .try_send(AgentEvent::Session(SessionNotice::new(
+            session,
+            SessionUpdate::AgentMessageChunk(Content::Text(nocterm_ai::model::content::Text::new(
+                "Rotation complete.",
+            ))),
+        )))
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(40));
+    cx.run_until_parked();
+    cx.update_window(other, |_, window, _| {
+        assert!(window.try_find(("history-thread", id.as_u64())).is_some());
+    })
+    .unwrap();
+    assert_eq!(rendered_owner(cx), Some(f.handle));
+    complete_active(&f, cx);
 }

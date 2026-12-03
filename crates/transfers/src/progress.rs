@@ -4,7 +4,7 @@ use nocterm_session::{
     FsError, HostAddress,
     local_fs::{DurabilityWarning, LocalFsError},
 };
-use std::{error::Error, fmt, path::PathBuf, sync::Arc};
+use std::{error::Error, fmt, ops::Deref, path::PathBuf, sync::Arc};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransferState {
     Queued,
@@ -43,8 +43,33 @@ pub struct Progress {
     pub total_bytes: u64,
     pub sent_bytes: u64,
     pub discovery_complete: bool,
-    pub errors: Vec<TransferIssue>,
+    pub errors: TransferIssues,
 }
+
+/// A read-only diagnostic list shared by progress snapshots until a new issue arrives.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TransferIssues(Option<Arc<Vec<TransferIssue>>>);
+
+impl Deref for TransferIssues {
+    type Target = [TransferIssue];
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().map_or(&[], Vec::as_slice)
+    }
+}
+
+impl From<Vec<TransferIssue>> for TransferIssues {
+    fn from(issues: Vec<TransferIssue>) -> Self {
+        Self((!issues.is_empty()).then(|| Arc::new(issues)))
+    }
+}
+
+impl TransferIssues {
+    fn push(&mut self, issue: TransferIssue) {
+        Arc::make_mut(self.0.get_or_insert_with(Default::default)).push(issue);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TransferPath {
     Local(PathBuf),
@@ -216,7 +241,7 @@ impl ProgressTracker {
                 total_bytes: 0,
                 sent_bytes: 0,
                 discovery_complete: false,
-                errors: Vec::new(),
+                errors: TransferIssues::default(),
             },
             workers_done: false,
             detail_limit: limits.details(),

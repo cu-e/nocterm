@@ -63,3 +63,90 @@ fn unfinished_commands_report_unknown_exit_and_do_not_mark_exact_output_truncate
         })
     );
 }
+
+#[test]
+fn borrowed_report_shapes_match_owned_wire_decoding() {
+    use serde_json::Value;
+
+    fn command(value: &Value) {
+        let old = serde_json::from_value::<CommandReport>(value.clone()).ok();
+        let projected = CommandReport::<&str>::decode(value).ok();
+        let owned = CommandReport::<String>::decode(value).ok();
+        assert_eq!(
+            old.as_ref().map(|value| json!(value)),
+            projected.map(|value| json!(value))
+        );
+        assert_eq!(
+            old.map(|value| json!(value)),
+            owned.map(|value| json!(value))
+        );
+    }
+
+    fn terminal(value: &Value) {
+        let old = serde_json::from_value::<TerminalReport>(value.clone()).ok();
+        let projected = TerminalReport::<&str>::decode(value).ok();
+        let owned = TerminalReport::<String>::decode(value).ok();
+        assert_eq!(
+            old.as_ref().map(|value| json!(value)),
+            projected.map(|value| json!(value))
+        );
+        assert_eq!(
+            old.map(|value| json!(value)),
+            owned.map(|value| json!(value))
+        );
+    }
+
+    fn observation(value: &Value) {
+        let old = serde_json::from_value::<ObservationReport>(value.clone()).ok();
+        let projected = ObservationReport::<&str>::decode(value).ok();
+        let owned = ObservationReport::<String>::decode(value).ok();
+        assert_eq!(
+            old.as_ref().map(|value| json!(value)),
+            projected.map(|value| json!(value))
+        );
+        assert_eq!(
+            old.map(|value| json!(value)),
+            owned.map(|value| json!(value))
+        );
+    }
+
+    let command_value = json!({
+        "command_id":"c1","state":"exited","stdout":"界\n","stderr":"",
+        "exit_status":4294967295u32,"total_bytes":7,"truncated":false,"error":null
+    });
+    let terminal_value = json!(TerminalReport::new("界\n".into(), 0, 1, false, false));
+    let observation_value = json!(
+        TerminalReport::new("界\n".into(), 0, 1, false, false).observed("output_idle".into())
+    );
+    for (valid, check) in [
+        (command_value, command as fn(&Value)),
+        (terminal_value, terminal),
+        (observation_value, observation),
+    ] {
+        check(&valid);
+        check(&json!(null));
+        check(&json!([]));
+        for key in valid.as_object().unwrap().keys() {
+            let mut missing = valid.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            check(&missing);
+            for replacement in [
+                json!(null),
+                json!(true),
+                json!(17),
+                json!(-1),
+                json!(1.5),
+                json!(""),
+                json!([]),
+                json!({}),
+            ] {
+                let mut malformed = valid.clone();
+                malformed[key] = replacement;
+                check(&malformed);
+            }
+        }
+        let mut future = valid.clone();
+        future["future"] = json!({"$serde_json::private::RawValue":"invalid"});
+        check(&future);
+    }
+}

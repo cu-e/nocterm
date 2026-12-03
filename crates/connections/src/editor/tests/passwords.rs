@@ -238,3 +238,120 @@ fn the_search_narrows_the_saved_passwords_by_name(cx: &mut TestAppContext) {
         assert!(window.try_find("editor-forget-password").is_some());
     });
 }
+
+fn populated_passwords(count: usize) -> Arc<ScriptedPasswords> {
+    let passwords = Arc::new(ScriptedPasswords::new(VaultPlace::Account));
+    passwords
+        .saved
+        .lock()
+        .unwrap()
+        .extend((0..count).map(|index| crate::SavedPassword {
+            id: CredentialId::from_bytes((index as u128 + 1).to_be_bytes()),
+            label: if index + 1 == count {
+                "BÜRO ΩΣ".into()
+            } else {
+                format!("Synthetic password {index:04}")
+            },
+            servers: 1,
+        }));
+    passwords
+}
+
+#[gpui_kit::test]
+fn the_search_finds_a_later_password_by_its_folded_name_and_saves_its_id(cx: &mut TestAppContext) {
+    let passwords = populated_passwords(96);
+    let (handle, installed) = open(cx, &passwords, None);
+    act(cx, handle, |window, cx| {
+        window.click("saved-passwords-search", cx);
+        window.input("  büro ως  ", cx);
+    });
+    act(cx, handle, |window, cx| {
+        assert!(window.try_find("saved-password-0").is_none());
+        window.click("saved-password-95", cx);
+    });
+    act(cx, handle, |window, cx| window.click("editor-save", cx));
+    assert_eq!(
+        saved_profiles(cx, &installed)[0].credential,
+        Some(CredentialId::from_bytes(96u128.to_be_bytes())),
+    );
+}
+
+#[gpui_kit::test]
+fn clearing_the_search_and_scrolling_reaches_the_last_saved_password(cx: &mut TestAppContext) {
+    let passwords = populated_passwords(96);
+    let (handle, installed) = open(cx, &passwords, None);
+    act(cx, handle, |window, cx| {
+        assert!(window.try_find("saved-password-0").is_some());
+        assert!(window.try_find("saved-password-95").is_none());
+        window.click("saved-passwords-search", cx);
+        window.input("does not exist", cx);
+    });
+    act(cx, handle, |window, _| {
+        assert!(window.try_find("saved-password-0").is_none());
+        assert!(window.try_find("editor-saved-password-list").is_none());
+    });
+    cx.simulate_keystrokes(handle, "ctrl-a backspace");
+    act(cx, handle, |window, cx| {
+        assert!(window.try_find("saved-password-0").is_some());
+        window.scroll(
+            "editor-saved-password-list",
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-100_000.))),
+            cx,
+        );
+    });
+    act(cx, handle, |window, cx| {
+        assert!(window.try_find("saved-password-0").is_none());
+        window.click("saved-password-95", cx);
+    });
+    act(cx, handle, |window, cx| window.click("editor-save", cx));
+    assert_eq!(
+        saved_profiles(cx, &installed)[0].credential,
+        Some(CredentialId::from_bytes(96u128.to_be_bytes())),
+    );
+}
+
+#[gpui_kit::test]
+#[ignore = "manual measurement of searching a populated saved-password list"]
+fn measure_saved_password_editor_query(cx: &mut TestAppContext) {
+    use std::{io::Write as _, time::Instant};
+
+    for count in [32, 512] {
+        let passwords = populated_passwords(count);
+        let start = Instant::now();
+        let (handle, installed) = open(cx, &passwords, None);
+        act(cx, handle, |window, cx| {
+            window.click("saved-passwords-search", cx)
+        });
+        let opened_at = start.elapsed();
+        let mut samples = Vec::with_capacity(9);
+        for character in "synthetic".chars() {
+            let start = Instant::now();
+            act(cx, handle, |window, cx| {
+                window.input(&character.to_string(), cx)
+            });
+            samples.push(start.elapsed());
+        }
+        act(cx, handle, |window, _| {
+            assert!(window.try_find("saved-password-0").is_some());
+        });
+        cx.simulate_keystrokes(handle, "ctrl-a");
+        act(cx, handle, |window, cx| window.input("büro ως", cx));
+        act(cx, handle, |window, cx| {
+            assert!(window.try_find("saved-password-0").is_none());
+            window.click(format!("saved-password-{}", count - 1), cx);
+        });
+        act(cx, handle, |window, cx| window.click("editor-save", cx));
+        assert_eq!(
+            saved_profiles(cx, &installed)[0].credential,
+            Some(CredentialId::from_bytes((count as u128).to_be_bytes())),
+        );
+        samples.sort_unstable();
+        writeln!(
+            std::io::stdout().lock(),
+            "passwords={count} open={opened_at:?} query p50={:?} max={:?}",
+            samples[4],
+            samples[8]
+        )
+        .unwrap();
+    }
+}

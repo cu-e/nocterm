@@ -91,7 +91,13 @@ fn remote_fixture(
                 workspace.update(cx, |workspace, cx| workspace.add_item(item, window, cx));
                 let session = workspace.read(cx).explorer_source(cx);
                 let panel = cx.new(|cx| {
-                    FilesPanel::new(installed.clone(), workspace.clone(), session, window, cx)
+                    FilesPanel::new_presented(
+                        installed.clone(),
+                        workspace.clone(),
+                        session,
+                        window,
+                        cx,
+                    )
                 });
                 workspace.update(cx, |workspace, cx| {
                     add_explorer(workspace, panel.clone(), window, cx)

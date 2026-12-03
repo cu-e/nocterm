@@ -11,7 +11,7 @@ use futures::{
     channel::mpsc::{self, Receiver, Sender},
     future::{BoxFuture, poll_fn},
 };
-use gpui::{AppContext, Context, Entity};
+use gpui::{AppContext, Context, Entity, EventEmitter};
 use nocterm_core::persist::WriteGate;
 use nocterm_session::recording::{
     AppendBlock, AppendOutcome, MAX_APPEND_BYTES, OutputLog, OutputLogFactory, PhysicalPrefix,
@@ -24,6 +24,7 @@ use std::{
 };
 
 const QUEUE_CAPACITY: usize = 128;
+const SHUTDOWN_DRAIN_CONCURRENCY: usize = 4;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppendStatus {
@@ -71,6 +72,11 @@ pub struct AppendPersisted {
     shared_status: Arc<Mutex<AppendStatus>>,
     completion: Option<Box<dyn FnOnce(&AppendStatus) + 'static>>,
 }
+
+/// The published file path or recording error changed.
+pub struct AppendMetadataChanged;
+
+impl EventEmitter<AppendMetadataChanged> for AppendPersisted {}
 
 pub(crate) enum AppendOpKind {
     Create,
@@ -322,15 +328,31 @@ impl AppendPersisted {
 
     fn update_status(&mut self, cx: &mut Context<Self>) {
         let phys = self.physical.lock().unwrap_or_else(|e| e.into_inner());
-        self.status.path = phys.path.clone();
-        self.status.bytes = phys.prefix.written_bytes();
-        self.status.finished = phys.sealed;
-        self.status.error = self
+        let error = self
             .admission
             .error
-            .clone()
-            .or_else(|| phys.first_disk_error.clone());
-        *self.shared_status.lock().unwrap_or_else(|e| e.into_inner()) = self.status.clone();
+            .as_ref()
+            .or(phys.first_disk_error.as_ref());
+        let path_changed = self.status.path != phys.path;
+        let error_changed = self.status.error.as_ref() != error;
+        let mut shared = self.shared_status.lock().unwrap_or_else(|e| e.into_inner());
+        if path_changed {
+            self.status.path.clone_from(&phys.path);
+            shared.path.clone_from(&phys.path);
+        }
+        if error_changed {
+            self.status.error = error.cloned();
+            shared.error.clone_from(&self.status.error);
+        }
+        self.status.bytes = phys.prefix.written_bytes();
+        self.status.finished = phys.sealed;
+        shared.bytes = self.status.bytes;
+        shared.finished = self.status.finished;
+        drop(shared);
+        drop(phys);
+        if path_changed || error_changed {
+            cx.emit(AppendMetadataChanged);
+        }
         cx.notify();
     }
 }
@@ -406,7 +428,9 @@ impl NormalOwner for AppendPersisted {
 
         self.update_status(cx);
 
-        if let (true, Some(completion)) = (self.status.finished, self.completion.take()) {
+        if self.status.finished
+            && let Some(completion) = self.completion.take()
+        {
             completion(&self.status);
         }
     }
@@ -604,6 +628,7 @@ impl CapturedPolicy for CapturedAppend {
 }
 
 pub struct RecordingRegistry {
+    // Keep unfinished recordings alive when their terminal drops its handle.
     entries: Arc<Mutex<Vec<Entity<AppendPersisted>>>>,
     factory: Arc<dyn OutputLogFactory>,
 }
@@ -621,12 +646,22 @@ impl RecordingRegistry {
     }
 
     pub fn open(&self, options: RecordingOptions, cx: &mut gpui::App) -> AppendHandle {
-        let entries = self.entries.clone();
+        let entries = Arc::downgrade(&self.entries);
         let entity = cx.new(|cx| {
-            let (persisted, _) = AppendPersisted::new(self.factory.clone(), options, None, cx);
+            let id = cx.entity_id();
+            let retire = Box::new(move |_: &AppendStatus| {
+                if let Some(entries) = entries.upgrade() {
+                    entries
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .retain(|entry| entry.entity_id() != id);
+                }
+            });
+            let (persisted, _) =
+                AppendPersisted::new(self.factory.clone(), options, Some(retire), cx);
             persisted
         });
-        entries
+        self.entries
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(entity.clone());
@@ -655,10 +690,18 @@ impl RecordingRegistry {
                 list.push(captured);
             }
             entries_guard.clear();
+            let executor = cx.background_executor().clone();
             Box::pin(async move {
-                for item in list {
-                    captured::run(item).await;
-                }
+                // Each file keeps its own write gate. A blocking sync must allow
+                // the other files to use the coordinator's remaining deadline.
+                futures::stream::iter(list)
+                    .for_each_concurrent(SHUTDOWN_DRAIN_CONCURRENCY, |item| {
+                        let task = executor.spawn(captured::run(item));
+                        async move {
+                            task.await;
+                        }
+                    })
+                    .await;
                 Ok(())
             })
         })

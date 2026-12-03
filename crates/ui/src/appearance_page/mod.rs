@@ -10,25 +10,71 @@ use gpui_kit::{
     },
     prelude::*,
 };
-use nocterm_themes::Appearance;
-use std::collections::BTreeMap;
+use nocterm_themes::{Appearance, ThemeCatalog};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Weak},
+};
 mod browser;
 pub(crate) mod commands;
 mod controls;
 mod installed;
 #[cfg(test)]
 mod tests;
+mod user_files;
 use browser::ThemeBrowser;
 
 type Picker = Entity<SelectState<SearchableVec<String>>>;
+const DEFAULT_THEME: &str = "Nocterm Default";
+
+struct ThemePicker {
+    widget: Picker,
+    available: bool,
+}
+
+impl ThemePicker {
+    fn new(
+        current: Option<&str>,
+        catalog: &ThemeCatalog,
+        appearance: Appearance,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let available = available_theme(current, catalog, appearance);
+        let items = choices(catalog, appearance);
+        let selected = available.unwrap_or(DEFAULT_THEME);
+        let index = items.iter().position(|name| name == selected).unwrap_or(0);
+        let widget = cx.new(|cx| {
+            SelectState::new(
+                SearchableVec::new(items),
+                Some(IndexPath::new(index)),
+                window,
+                cx,
+            )
+            .searchable(true)
+        });
+        Self {
+            widget,
+            available: available.is_some(),
+        }
+    }
+}
+
+struct ThemePickers {
+    catalog: Weak<ThemeCatalog>,
+    published: AppearanceSettings,
+    light: ThemePicker,
+    dark: ThemePicker,
+}
+
 struct AppearanceSettingsPage {
     themes: ThemeUi,
     settings: nocterm_store::SettingsHandle,
-    light: Picker,
-    dark: Picker,
+    pickers: ThemePickers,
     browser: Entity<ThemeBrowser>,
     errors: BTreeMap<String, SharedString>,
     folder_error: Option<SharedString>,
+    user_files: user_files::UserFiles,
     _subscriptions: Vec<Subscription>,
     fields: std::collections::BTreeMap<SharedString, crate::FieldPresentation>,
     focus: gpui_kit::FocusHandle,
@@ -42,29 +88,36 @@ impl AppearanceSettingsPage {
         cx: &mut Context<AppearanceSettingsPage>,
     ) -> Self {
         let settings = context.settings().clone();
-        let picker = |appearance, window: &mut Window, cx: &mut Context<AppearanceSettingsPage>| {
-            let items = choices(&themes, appearance, cx);
-            let selected = selection(&themes, &settings, appearance, cx);
-            let index = items.iter().position(|name| name == &selected).unwrap_or(0);
-            cx.new(|cx| {
-                SelectState::new(
-                    SearchableVec::new(items),
-                    Some(IndexPath::new(index)),
-                    window,
-                    cx,
-                )
-                .searchable(true)
-            })
+        let catalog = themes.themes().catalog(cx);
+        let published = settings.setting::<AppearanceSettings>(cx).clone();
+        let pickers = ThemePickers {
+            catalog: Arc::downgrade(&catalog),
+            light: ThemePicker::new(
+                published.light_theme.as_deref(),
+                &catalog,
+                Appearance::Light,
+                window,
+                cx,
+            ),
+            dark: ThemePicker::new(
+                published.dark_theme.as_deref(),
+                &catalog,
+                Appearance::Dark,
+                window,
+                cx,
+            ),
+            published,
         };
-        let light = picker(Appearance::Light, window, cx);
-        let dark = picker(Appearance::Dark, window, cx);
         let mut subscriptions = Vec::new();
-        for (picker, appearance) in [(&light, Appearance::Light), (&dark, Appearance::Dark)] {
+        for (picker, appearance) in [
+            (&pickers.light.widget, Appearance::Light),
+            (&pickers.dark.widget, Appearance::Dark),
+        ] {
             let subscription = cx.subscribe(
                 picker,
                 move |this, _, event: &SelectEvent<SearchableVec<String>>, cx| {
                     let SelectEvent::Confirm(name) = event;
-                    let name = name.clone().filter(|s| s != "Nocterm Default");
+                    let name = name.clone().filter(|s| s != DEFAULT_THEME);
                     this.save(
                         move |s: &mut crate::AppearanceSettings| match appearance {
                             Appearance::Light => s.light_theme = name,
@@ -86,19 +139,20 @@ impl AppearanceSettingsPage {
         subscriptions.push(settings.observe(cx, move |cx| {
             let _ = original_window.update(cx, |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
-                    this.sync(window, cx);
-                    cx.notify();
+                    if this.sync(window, cx) {
+                        cx.notify();
+                    }
                 });
             });
         }));
         let mut this = Self {
             themes,
             settings,
-            light,
-            dark,
+            pickers,
             browser,
             errors: BTreeMap::new(),
             folder_error: None,
+            user_files: user_files::UserFiles::default(),
             _subscriptions: subscriptions,
             fields: BTreeMap::new(),
             focus: cx.focus_handle(),
@@ -107,49 +161,70 @@ impl AppearanceSettingsPage {
         appearance_fields(&mut this, window, cx);
         this
     }
-    pub(crate) fn sync(&mut self, window: &mut Window, cx: &mut Context<AppearanceSettingsPage>) {
-        for (picker, appearance) in [
-            (&self.light, Appearance::Light),
-            (&self.dark, Appearance::Dark),
-        ] {
-            let items = choices(&self.themes, appearance, cx);
-            let selected = selection(&self.themes, &self.settings, appearance, cx);
-            picker.update(cx, |state, cx| {
-                state.set_items(SearchableVec::new(items), window, cx);
-                state.set_selected_value(&selected, window, cx);
-            });
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let catalog = self.themes.themes().catalog(cx);
+        let catalog_changed = !std::ptr::eq(self.pickers.catalog.as_ptr(), Arc::as_ptr(&catalog));
+        let current = self.settings.setting::<AppearanceSettings>(cx);
+        let appearance_changed = self.pickers.published != *current;
+        let light_changed = self.pickers.published.light_theme != current.light_theme;
+        let dark_changed = self.pickers.published.dark_theme != current.dark_theme;
+        if appearance_changed {
+            self.pickers.published.clone_from(current);
         }
+        for (picker, appearance, selection_changed) in [
+            (&mut self.pickers.light, Appearance::Light, light_changed),
+            (&mut self.pickers.dark, Appearance::Dark, dark_changed),
+        ] {
+            let name = requested_theme(&self.pickers.published, appearance);
+            if catalog_changed || selection_changed {
+                picker.available = available_theme(name, &catalog, appearance).is_some();
+            }
+            let selected = name.filter(|_| picker.available).unwrap_or(DEFAULT_THEME);
+            let committed = picker.widget.read(cx).selected_value().map(String::as_str);
+            // Setting the same value would also clear the active query.
+            if catalog_changed || committed != Some(selected) {
+                picker.widget.update(cx, |state, cx| {
+                    if catalog_changed {
+                        state.set_items(
+                            SearchableVec::new(choices(&catalog, appearance)),
+                            window,
+                            cx,
+                        );
+                    }
+                    state.set_selected_value(&selected.to_owned(), window, cx);
+                });
+            }
+        }
+        if catalog_changed {
+            self.pickers.catalog = Arc::downgrade(&catalog);
+        }
+        appearance_changed
     }
 }
-fn selection(
-    themes: &ThemeUi,
-    settings: &nocterm_store::SettingsHandle,
-    appearance: Appearance,
-    cx: &App,
-) -> String {
-    let name = match appearance {
-        Appearance::Light => {
-            &settings
-                .setting::<crate::AppearanceSettings>(cx)
-                .light_theme
-        }
-        Appearance::Dark => &settings.setting::<crate::AppearanceSettings>(cx).dark_theme,
-    };
-    name.as_ref()
-        .filter(|name| themes.themes().catalog(cx).find(name, appearance).is_some())
-        .cloned()
-        .unwrap_or("Nocterm Default".into())
+
+fn requested_theme(settings: &AppearanceSettings, appearance: Appearance) -> Option<&str> {
+    match appearance {
+        Appearance::Light => settings.light_theme.as_deref(),
+        Appearance::Dark => settings.dark_theme.as_deref(),
+    }
 }
-fn choices(themes: &ThemeUi, appearance: Appearance, cx: &App) -> Vec<String> {
-    std::iter::once("Nocterm Default".into())
+
+fn available_theme<'a>(
+    name: Option<&'a str>,
+    catalog: &ThemeCatalog,
+    appearance: Appearance,
+) -> Option<&'a str> {
+    name.filter(|name| catalog.find(name, appearance).is_some())
+}
+
+fn choices(catalog: &ThemeCatalog, appearance: Appearance) -> Vec<String> {
+    std::iter::once(DEFAULT_THEME.into())
         .chain(
-            themes
-                .themes()
-                .catalog(cx)
+            catalog
                 .entries()
                 .iter()
-                .filter(|e| e.appearance == appearance)
-                .map(|e| e.name.clone()),
+                .filter(|entry| entry.appearance == appearance)
+                .map(|entry| entry.name.clone()),
         )
         .collect()
 }
@@ -223,14 +298,16 @@ fn render(
             form::stacked_row(
                 "Light theme",
                 "Used in Light mode and when the system uses light appearance.",
-                Select::new(&view.light).small(),
+                Select::new(&view.pickers.light.widget).small(),
                 None,
                 cx,
             ),
             form::stacked_row(
                 "Dark theme",
                 "Used in Dark mode and when the system uses dark appearance.",
-                Select::new(&view.dark).small(),
+                Select::new(&view.pickers.dark.widget)
+                    .id("dark-theme-picker")
+                    .small(),
                 None,
                 cx,
             ),
@@ -338,6 +415,7 @@ impl crate::SettingsPage for AppearanceSettingsPage {
 }
 impl gpui_kit::Render for AppearanceSettingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui_kit::IntoElement {
+        self.user_files.prepare(&self.themes.themes().catalog(cx));
         let sections = render(self, cx);
         gpui_kit::component::v_flex()
             .w_full()

@@ -10,8 +10,7 @@ use gpui_kit::{
     },
     prelude::*,
 };
-use nocterm_themes::{Appearance, ThemeSource};
-use std::collections::BTreeSet;
+use nocterm_themes::Appearance;
 
 pub(super) fn remove(
     view: &mut AppearanceSettingsPage,
@@ -149,32 +148,7 @@ pub(super) fn render(
             rows.push(form::error_text(error.clone(), cx));
         }
     }
-    append_diagnostics(&catalog, &mut rows, cx);
-    form::section("Installed themes", rows, cx)
-}
-
-fn append_diagnostics(
-    catalog: &nocterm_themes::ThemeCatalog,
-    rows: &mut Vec<AnyElement>,
-    cx: &mut Context<AppearanceSettingsPage>,
-) {
-    let files: BTreeSet<_> = catalog
-        .entries()
-        .iter()
-        .filter_map(|e| match &e.source {
-            ThemeSource::User(p) => Some(p.clone()),
-            _ => None,
-        })
-        .collect();
-    for file in files {
-        rows.push(form::note(
-            format!(
-                "User file: {}",
-                file.file_name().unwrap_or_default().to_string_lossy()
-            ),
-            cx,
-        ));
-    }
+    rows.extend(view.user_files.element());
     if catalog.packs().is_empty() && catalog.entries().is_empty() {
         rows.push(form::note(
             "No themes installed. Browse Zed below or add a JSON file to the themes folder.",
@@ -187,4 +161,5 @@ fn append_diagnostics(
             cx,
         ));
     }
+    form::section("Installed themes", rows, cx)
 }

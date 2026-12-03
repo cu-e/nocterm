@@ -22,6 +22,81 @@ fn missing_file_loads_the_defaults() {
 }
 
 #[test]
+#[ignore = "settings performance fixture; run alone in both builds"]
+fn measure_settings_snapshot_clones() {
+    use std::{fmt::Write as _, hint::black_box, io::Write as _, time::Instant};
+
+    let (_directory, file) = file();
+    let value = "x".repeat(256);
+    for count in [16, 512, 4096] {
+        let mut text = String::from("[future]\n");
+        for index in 0..count {
+            writeln!(text, "key{index} = \"{value}\"").unwrap();
+        }
+        fs::write(file.path(), &text).unwrap();
+        let snapshot = load(&file);
+        assert_eq!(snapshot.errors()[0].key, "future");
+
+        let start = Instant::now();
+        for _ in 0..500 {
+            black_box(black_box(&snapshot).clone());
+        }
+        writeln!(
+            std::io::stdout().lock(),
+            "{} bytes, 500 clones: {:.3} ms",
+            text.len(),
+            start.elapsed().as_secs_f64() * 1_000.,
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "durable settings publication fixture; run alone in both builds"]
+fn measure_settings_publication_with_unowned_tables() {
+    use std::{fmt::Write as _, io::Write as _, time::Instant};
+
+    let value = "x".repeat(256);
+    for (kind, has_values) in [("values", true), ("comments", false)] {
+        for count in [16, 512, 4096] {
+            let (_directory, file) = file();
+            let mut unowned = String::from("[future]\n");
+            for index in 0..count {
+                if has_values {
+                    writeln!(unowned, "key{index} = \"{value}\"").unwrap();
+                } else {
+                    writeln!(unowned, "# {value}").unwrap();
+                }
+            }
+            unowned.push_str("enabled = true\n");
+            fs::write(file.path(), &unowned).unwrap();
+            let mut document = load(&file);
+            let mut samples = Vec::with_capacity(12);
+            for step in 1_u8..=12 {
+                document.update::<Terminal>(|terminal| {
+                    terminal.font_size = Some(14. + f32::from(step))
+                });
+                let start = Instant::now();
+                file.save(&document).unwrap();
+                samples.push(start.elapsed().as_micros());
+            }
+            assert!(
+                fs::read_to_string(file.path())
+                    .unwrap()
+                    .starts_with(&unowned)
+            );
+            assert_eq!(load(&file).get::<Terminal>().font_size, Some(26.));
+            writeln!(
+                std::io::stdout().lock(),
+                "{kind}, {} bytes, twelve durable saves in µs {samples:?}",
+                unowned.len(),
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
 fn only_changed_settings_are_written() {
     let (_directory, file) = file();
     let mut document = load(&file);
@@ -190,4 +265,58 @@ fn a_second_settings_owner_reports_conflict_instead_of_losing_a_parallel_edit() 
         Err(PersistError::Conflict { .. })
     ));
     assert!(load(&first).get::<Terminal>().copy_on_select);
+}
+
+#[test]
+#[ignore = "release profile of registered typed settings snapshots and unrelated edits"]
+fn measure_registered_settings_snapshots() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+    let count = std::env::var("NOCTERM_PROFILE_TYPED_ROWS")
+        .map_or(Ok(512), |value| value.parse::<usize>())
+        .unwrap();
+    assert!(count <= 4096);
+    let mut document = registered(SettingsDocument::default());
+    document.set(Agents {
+        agents: (0..count)
+            .map(|index| {
+                (
+                    format!("agent-{index:04}"),
+                    Agent {
+                        command: Some(format!("/opt/profile/{}-{index}", "x".repeat(128))),
+                        ..Default::default()
+                    },
+                )
+            })
+            .collect(),
+    });
+    let mut clones = Vec::new();
+    let mut edits = Vec::new();
+    for _ in 0..7 {
+        let start = Instant::now();
+        for _ in 0..128 {
+            black_box(black_box(&document).clone());
+        }
+        clones.push(start.elapsed());
+        let start = Instant::now();
+        for step in 0..128 {
+            let mut candidate = black_box(&document).clone();
+            assert!(candidate.update::<Monitor>(|monitor| monitor.interval_secs = 3 + step));
+            assert_ne!(candidate, document);
+            black_box(candidate);
+        }
+        edits.push(start.elapsed());
+    }
+    assert_eq!(document.get::<Agents>().agents.len(), count);
+    assert_eq!(document.get::<Monitor>(), &Monitor::default());
+    clones.sort_unstable();
+    edits.sort_unstable();
+    writeln!(
+        std::io::stdout().lock(),
+        "typed_rows={count} clone_p50={:?} clone_max={:?} edits_p50={:?} edits_max={:?}",
+        clones[3],
+        clones[6],
+        edits[3],
+        edits[6]
+    )
+    .unwrap();
 }

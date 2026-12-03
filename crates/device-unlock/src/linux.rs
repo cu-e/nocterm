@@ -8,7 +8,7 @@ use std::{sync::Mutex, time::Duration};
 use zbus::{
     Connection, Proxy,
     fdo::DBusProxy,
-    names::{BusName, WellKnownName},
+    names::{BusName, OwnedUniqueName, WellKnownName},
 };
 const BROKER: &str = "dev.nocterm.VaultBroker1";
 const PATH: &str = "/dev/nocterm/VaultBroker1";
@@ -65,7 +65,7 @@ impl Linux {
         op(guard.as_ref().expect("initialized client"))
     }
 }
-async fn trusted(connection: &Connection, name: &str) -> Result<(), E> {
+async fn trusted(connection: &Connection, name: &str) -> Result<OwnedUniqueName, E> {
     let dbus = DBusProxy::new(connection).await.map_err(platform)?;
     // fprintd exits while idle and packaged brokers start on demand. D-Bus
     // activation needs no authentication; the owner is checked below.
@@ -77,13 +77,13 @@ async fn trusted(connection: &Connection, name: &str) -> Result<(), E> {
         .await
         .map_err(platform)?;
     let uid = dbus
-        .get_connection_unix_user(BusName::from(owner))
+        .get_connection_unix_user(BusName::from(owner.clone()))
         .await
         .map_err(platform)?;
     if uid != 0 {
         return Err(E::Unavailable);
     }
-    Ok(())
+    Ok(owner)
 }
 fn broker_missing() -> String {
     let install = match std::env::var("APPIMAGE") {
@@ -164,6 +164,90 @@ async fn release_key(
     arguments: &(&str, &str),
     cancel: &DeviceCancellation,
 ) -> Result<VaultKey, E> {
+    match release_with_progress(proxy, arguments, cancel).await? {
+        Some(key) => Ok(key),
+        None => release_legacy(proxy, arguments, cancel).await,
+    }
+}
+
+/// Returns `None` when the broker does not implement the signal-based release.
+async fn release_with_progress(
+    proxy: &Proxy<'_>,
+    arguments: &(&str, &str),
+    cancel: &DeviceCancellation,
+) -> Result<Option<VaultKey>, E> {
+    use futures::StreamExt as _;
+
+    cancel.check()?;
+    let mut nonce = [0; 8];
+    getrandom::fill(&mut nonce).map_err(platform)?;
+    let request = u64::from_ne_bytes(nonce);
+    let mut progress = tokio::time::timeout(
+        Duration::from_secs(1),
+        proxy.receive_signal("ReleaseProgress"),
+    )
+    .await
+    .map_err(|_| E::Platform("Fingerprint progress subscription timed out".into()))?
+    .map_err(platform)?;
+    cancel.check()?;
+    let input = (arguments.0, arguments.1, request);
+    let release = proxy.call::<_, _, Vec<u8>>("ReleaseWithProgress", &input);
+    tokio::pin!(release);
+
+    let period = Duration::from_millis(50);
+    let mut cancellation = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    cancellation.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            biased;
+            _ = cancellation.tick() => {
+                if let Err(error) = cancel.check() {
+                    cancel_release(proxy, arguments).await;
+                    return Err(error);
+                }
+            }
+            message = progress.next() => {
+                if let Err(error) = report_progress(message, request, cancel) {
+                    cancel_release(proxy, arguments).await;
+                    return Err(error);
+                }
+            }
+            result = &mut release => {
+                match result {
+                    Ok(bytes) => return decode_key(zeroize::Zeroizing::new(bytes), cancel).map(Some),
+                    Err(zbus::Error::MethodError(name, _, _))
+                        if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod" => return Ok(None),
+                    Err(error) => return Err(broker_release_error(error)),
+                }
+            }
+        }
+    }
+}
+
+fn report_progress(
+    message: Option<zbus::Message>,
+    request: u64,
+    cancel: &DeviceCancellation,
+) -> Result<(), E> {
+    let message = message.ok_or(E::Unavailable)?;
+    let (id, remaining) = message
+        .body()
+        .deserialize::<(u64, u8)>()
+        .map_err(|_| E::Invalidated)?;
+    if id == request {
+        if remaining > 3 {
+            return Err(E::Invalidated);
+        }
+        cancel.report_attempts_remaining(remaining);
+    }
+    Ok(())
+}
+
+async fn release_legacy(
+    proxy: &Proxy<'_>,
+    arguments: &(&str, &str),
+    cancel: &DeviceCancellation,
+) -> Result<VaultKey, E> {
     let mut remaining = attempts_remaining(proxy, arguments).await?;
     if let Some(value) = remaining {
         cancel.report_attempts_remaining(value);
@@ -199,6 +283,13 @@ async fn release_key(
             }
         }
     };
+    decode_key(bytes, cancel)
+}
+
+fn decode_key(
+    bytes: zeroize::Zeroizing<Vec<u8>>,
+    cancel: &DeviceCancellation,
+) -> Result<VaultKey, E> {
     cancel.check()?;
     if bytes.len() != 32 {
         return Err(E::Invalidated);
@@ -295,8 +386,8 @@ impl DeviceUnlockProvider for Linux {
         cancel.check()?;
         self.run(|client| {
             client.bounded(Duration::from_secs(40), async {
-                trusted(&client.connection, BROKER).await?;
-                let proxy = Proxy::new(&client.connection, BROKER, PATH, BROKER)
+                let broker = trusted(&client.connection, BROKER).await?;
+                let proxy = Proxy::new(&client.connection, broker, PATH, BROKER)
                     .await
                     .map_err(platform)?;
                 let identity = binding.identifier();

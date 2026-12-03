@@ -103,7 +103,10 @@ pub fn register(
         PanelRegistration::new(&plugin::EXPLORER, move |workspace, window, cx| {
             let handle = cx.entity();
             let active = workspace.explorer_source(cx);
-            cx.new(|cx| FilesPanel::new(panel_installed.clone(), handle, active, window, cx))
+            cx.new(|cx| {
+                FilesPanel::follow_workspace(handle.downgrade(), cx);
+                FilesPanel::new(panel_installed.clone(), handle, active, window, cx)
+            })
         }),
         window,
         cx,

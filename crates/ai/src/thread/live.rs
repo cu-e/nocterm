@@ -2,10 +2,18 @@
 use super::{Entry, ThreadState};
 use crate::{
     history::{HistoryCodecError, MAX_RESIDENT_BYTES, retained_value_bytes},
-    model::{content::Content, controls::Change, session::SessionUpdate},
+    model::{
+        content::Content,
+        controls::Change,
+        session::SessionUpdate,
+        tools::{ToolChanges, ToolPatch, ToolRecord},
+    },
 };
+use std::vec;
 
 const MAX_LIVE_ENTRIES: usize = 20_000;
+mod tool_rows;
+pub use tool_rows::ToolRows;
 pub fn resident_bytes(state: &ThreadState) -> Result<usize, HistoryCodecError> {
     Ok(retained_value_bytes(&state.entries)?
         .saturating_add(plan_bytes(state.plan.as_ref()))
@@ -58,20 +66,135 @@ pub fn admit_update(
     current: usize,
     update: &SessionUpdate,
 ) -> Result<usize, HistoryCodecError> {
+    if let SessionUpdate::ToolCallUpdate(patch) = update {
+        return match state.entries.iter().find_map(|entry| match entry {
+            Entry::Tool(call) if call.id == patch.id => Some(call),
+            _ => None,
+        }) {
+            Some(record) => admit_tool_change(record, &patch.changes, current, state.entries.len()),
+            None => Ok(current),
+        };
+    }
     let Some((removed, added, row)) = update_change(state, update)? else {
         return Ok(current);
     };
     if state.entries.len().saturating_add(usize::from(row)) > MAX_LIVE_ENTRIES {
         return Err(HistoryCodecError::CollectionLimit);
     }
-    let next = current
-        .saturating_sub(removed)
-        .saturating_add(added)
-        .saturating_add(usize::from(row) * 8);
-    if next > MAX_RESIDENT_BYTES {
+    checked_bytes(
+        current
+            .saturating_sub(removed)
+            .saturating_add(added)
+            .saturating_add(usize::from(row) * 8),
+    )
+}
+
+fn checked_bytes(bytes: usize) -> Result<usize, HistoryCodecError> {
+    if bytes > MAX_RESIDENT_BYTES {
         return Err(HistoryCodecError::StructuralLimit);
     }
-    Ok(next)
+    Ok(bytes)
+}
+
+/// Build a replacement from a provider's complete history. Adjacent fragments
+/// of a text row share one reservation after they pass the normal live budget.
+pub fn replay_history(
+    title: Option<String>,
+    updates: Vec<SessionUpdate>,
+    now: u64,
+) -> Result<(ThreadState, usize), HistoryCodecError> {
+    let mut state = ThreadState {
+        title,
+        ..ThreadState::default()
+    };
+    let mut bytes = resident_bytes(&state)?;
+    let mut updates = updates.into_iter();
+    let mut tool_rows = ToolRows::default();
+    while let Some(update) = updates.next() {
+        if let SessionUpdate::ToolCallUpdate(patch) = update {
+            bytes = replay_tool_patch(&mut state, &mut tool_rows, bytes, *patch)?;
+            continue;
+        }
+        bytes = admit_update(&state, bytes, &update)?;
+        let rows_before = state.entries.len();
+        let kind = match &update {
+            SessionUpdate::AgentMessageChunk(Content::Text(_)) => Some(false),
+            SessionUpdate::AgentThoughtChunk(Content::Text(_)) => Some(true),
+            _ => None,
+        };
+        state.apply(update, now);
+        if let Some(Entry::Tool(call)) = state.entries.get(rows_before) {
+            tool_rows.appended(&call.id, rows_before);
+        }
+        if let Some(thought) = kind {
+            let new_row = state.entries.len() != rows_before;
+            bytes = append_text_run(&mut state, bytes, &mut updates, thought, new_row)?;
+        }
+    }
+    Ok((state, bytes))
+}
+
+fn replay_tool_patch(
+    state: &mut ThreadState,
+    tool_rows: &mut ToolRows,
+    bytes: usize,
+    patch: ToolPatch,
+) -> Result<usize, HistoryCodecError> {
+    let Some(row) = tool_rows.find(&state.entries, &patch.id) else {
+        return Ok(bytes);
+    };
+    let rows = state.entries.len();
+    let Entry::Tool(call) = &mut state.entries[row] else {
+        unreachable!("tool row lookup returns a matching tool");
+    };
+    let bytes = admit_tool_change(call, &patch.changes, bytes, rows)?;
+    call.apply(patch.changes);
+    Ok(bytes)
+}
+
+fn text_fragment(update: &SessionUpdate, thought: bool) -> Option<&str> {
+    match (update, thought) {
+        (SessionUpdate::AgentMessageChunk(Content::Text(text)), false)
+        | (SessionUpdate::AgentThoughtChunk(Content::Text(text)), true) => Some(&text.text),
+        _ => None,
+    }
+}
+
+fn appended_text_bytes(length: usize) -> usize {
+    length.saturating_mul(2)
+}
+
+fn append_text_run(
+    state: &mut ThreadState,
+    bytes: usize,
+    updates: &mut vec::IntoIter<SessionUpdate>,
+    thought: bool,
+    new_row: bool,
+) -> Result<usize, HistoryCodecError> {
+    let (count, length) = updates
+        .as_slice()
+        .iter()
+        .map_while(|update| text_fragment(update, thought))
+        .fold((0, 0usize), |(count, length), text| {
+            (count + 1, length.saturating_add(text.len()))
+        });
+    if count == 0 {
+        return Ok(bytes);
+    }
+    let bytes = checked_bytes(bytes.saturating_add(appended_text_bytes(length)))?;
+    let Some(Entry::Agent(row) | Entry::Thought(row)) = state.entries.last_mut() else {
+        unreachable!("applying a text fragment creates or extends a text row");
+    };
+    if new_row {
+        row.reserve_exact(length);
+    } else {
+        // Metadata can separate runs that still append to the same row.
+        row.reserve(length);
+    }
+    for update in updates.take(count) {
+        row.push_str(text_fragment(&update, thought).expect("counted text fragment"));
+    }
+    Ok(bytes)
 }
 
 fn update_change(
@@ -84,7 +207,7 @@ fn update_change(
             match (content, state.entries.last(), thought) {
                 (Content::Text(text), Some(Entry::Agent(_)), false)
                 | (Content::Text(text), Some(Entry::Thought(_)), true) => {
-                    (0, text.text.len().saturating_mul(2), false)
+                    (0, appended_text_bytes(text.text.len()), false)
                 }
                 _ => (0, retained_value_bytes(content)?.saturating_add(4096), true),
             }
@@ -97,28 +220,25 @@ fn update_change(
         SessionUpdate::ToolCall(call) => {
             (0, retained_value_bytes(call)?.saturating_add(4096), true)
         }
-        SessionUpdate::ToolCallUpdate(patch) => return tool_change(state, patch),
         _ => return control_change(state, update),
     };
     Ok(Some(change))
 }
-fn tool_change(
-    state: &ThreadState,
-    patch: &crate::model::tools::ToolPatch,
-) -> Result<Option<(usize, usize, bool)>, HistoryCodecError> {
-    let Some(original) = state.entries.iter().find_map(|entry| match entry {
-        Entry::Tool(call) if call.id == patch.id => Some(call),
-        _ => None,
-    }) else {
-        return Ok(None);
-    };
-    let mut candidate = original.clone();
-    candidate.apply(patch.changes.clone());
-    Ok(Some((
-        retained_value_bytes(original)?,
-        retained_value_bytes(&candidate)?,
-        false,
-    )))
+/// Admits replacement of a tool row already located by the transcript owner.
+/// The owner must still apply the same patch only after the budget succeeds.
+pub fn admit_tool_change(
+    original: &ToolRecord,
+    changes: &ToolChanges,
+    current: usize,
+    rows: usize,
+) -> Result<usize, HistoryCodecError> {
+    let candidate = original.projected(changes);
+    let removed = retained_value_bytes(original)?;
+    let added = retained_value_bytes(&candidate)?;
+    if rows > MAX_LIVE_ENTRIES {
+        return Err(HistoryCodecError::CollectionLimit);
+    }
+    checked_bytes(current.saturating_sub(removed).saturating_add(added))
 }
 fn control_change(
     state: &ThreadState,
@@ -151,6 +271,59 @@ fn control_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn replay_preserves_mixed_text_rows_titles_timestamps_and_the_admitted_size() {
+        use crate::model::session::SessionInfo;
+        let title = Some("Original".into());
+        let updates = vec![
+            SessionUpdate::AgentMessageChunk(Content::text("")),
+            SessionUpdate::AgentMessageChunk(Content::text("λ")),
+            SessionUpdate::SessionInfoUpdate(SessionInfo {
+                title: Change::Set("Provider title".into()),
+                activity: None,
+                meta: None,
+            }),
+            SessionUpdate::AgentMessageChunk(Content::text("中")),
+            SessionUpdate::AgentMessageChunk(Content::text("🐈")),
+            SessionUpdate::AgentThoughtChunk(Content::text("think")),
+            SessionUpdate::AgentThoughtChunk(Content::text("ing")),
+            SessionUpdate::UserMessageChunk(Content::text("next")),
+            SessionUpdate::AgentMessageChunk(Content::text("answer")),
+        ];
+        let mut incremental = ThreadState {
+            title: title.clone(),
+            ..ThreadState::default()
+        };
+        let mut admitted = resident_bytes(&incremental).unwrap();
+        for update in updates.iter().cloned() {
+            admitted = admit_update(&incremental, admitted, &update).unwrap();
+            incremental.apply(update, 17);
+        }
+        let (restored, bytes) = replay_history(title, updates, 17).unwrap();
+        assert_eq!(restored.title, incremental.title);
+        assert_eq!(restored.times, incremental.times);
+        assert_eq!(
+            serde_json::to_value(restored.entries).unwrap(),
+            serde_json::to_value(incremental.entries).unwrap()
+        );
+        assert_eq!(bytes, admitted);
+    }
+
+    #[test]
+    fn replay_refuses_a_text_run_that_would_exceed_the_live_budget() {
+        let first = SessionUpdate::AgentMessageChunk(Content::text(
+            "x".repeat(MAX_RESIDENT_BYTES / 2 - 16 * 1024),
+        ));
+        let empty = ThreadState::default();
+        let bytes = resident_bytes(&empty).unwrap();
+        assert!(admit_update(&empty, bytes, &first).is_ok());
+        let tail = SessionUpdate::AgentMessageChunk(Content::text("x".repeat(32 * 1024)));
+        assert!(matches!(
+            replay_history(None, vec![first, tail], 17),
+            Err(HistoryCodecError::StructuralLimit)
+        ));
+    }
+
     #[test]
     fn repeated_small_chunks_refuse_before_changing_the_accepted_transcript() {
         let mut state = ThreadState::default();
@@ -234,3 +407,9 @@ mod tests {
         assert!(resident_bytes(&state).unwrap() <= bytes);
     }
 }
+
+#[cfg(test)]
+mod tool_admission_tests;
+
+#[cfg(test)]
+mod replay_tool_tests;

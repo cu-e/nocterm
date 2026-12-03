@@ -13,7 +13,7 @@ layer = "domain"
 nocterm-core.workspace = true
 nocterm-session.workspace = true
 serde_json.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 toml.workspace = true
 uuid = { version = "1", default-features = false, features = ["std", "serde"] }
 thiserror.workspace = true

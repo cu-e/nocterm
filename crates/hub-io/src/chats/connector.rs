@@ -23,6 +23,7 @@ use nocterm_hub_proto::v2;
 use nocterm_hubs_model::HubError;
 use tokio::runtime::Handle;
 
+use super::history;
 use super::options::{Changed, ChatOptions};
 use super::state::ChatState;
 use super::watch::Follow;
@@ -31,10 +32,8 @@ use crate::devices::Captured;
 use crate::links::HubLinks;
 use crate::pool::Pool;
 
-/// The most history items a reopened chat reads at once.
-const HISTORY_PAGE: u32 = 200;
-/// The most items a reopened chat shows; older ones stay on the hub.
-const MAX_HISTORY: usize = nocterm_ai::history::MAX_SAVED_ENTRIES;
+/// Pending desktop events per connection before Watch waits for its consumer.
+const EVENT_CAPACITY: usize = 64;
 
 /// Connects chats of hub agents (launches with [`nocterm_ai::agents::HubAgentRef`]).
 pub struct HubAgentConnector {
@@ -160,7 +159,7 @@ impl AgentConnector for HubAgentConnector {
         });
         Box::pin(async move {
             let (record, servers) = listed.await?;
-            let (events_sender, events) = async_channel::unbounded();
+            let (events_sender, events) = async_channel::bounded(EVENT_CAPACITY);
             let commands = Arc::new(HubChatCommands(Arc::new(Inner {
                 handle,
                 captured,
@@ -211,9 +210,126 @@ async fn servers_of(client: &HubClient) -> Result<Vec<HubServer>, CallFailure> {
 /// A chat this connection shows. A new chat exists only here until its first message creates
 /// it on the hub with the same id; then its `Watch` is followed.
 struct OpenChat {
+    session: Arc<ChatSession>,
+    follow: Option<tokio::task::AbortHandle>,
+}
+
+struct ChatSession {
     state: Arc<Mutex<ChatState>>,
     options: Arc<Mutex<ChatOptions>>,
-    follow: Option<tokio::task::AbortHandle>,
+    /// Serializes creation and option writes; released before attachment or message I/O.
+    remote: tokio::sync::Mutex<RemoteChat>,
+}
+
+enum RemoteChat {
+    Draft,
+    Stored { initial_approval: Option<i32> },
+}
+
+impl ChatSession {
+    async fn ensure_stored(
+        &self,
+        inner: &Inner,
+        client: &HubClient,
+        id: &str,
+    ) -> Result<(), CallFailure> {
+        let mut remote = self.remote.lock().await;
+        if !inner.owns_session(id, self) {
+            return Err(CallFailure::Refused("The chat is not open.".into()));
+        }
+        if matches!(*remote, RemoteChat::Draft) {
+            let options = lock(&self.options).clone();
+            let (model, approval) = options.model();
+            let chat = client
+                .chats()
+                .create_chat(v2::CreateChatRequest {
+                    agent_id: inner.agent.id.clone(),
+                    chat_id: id.to_owned(),
+                    model,
+                    server_ids: options.servers(),
+                    ..Default::default()
+                })
+                .await?
+                .into_inner();
+            *remote = RemoteChat::Stored {
+                initial_approval: (chat.approval != approval).then_some(approval),
+            };
+        }
+        if let RemoteChat::Stored {
+            initial_approval: Some(approval),
+        } = *remote
+        {
+            let (model, _) = lock(&self.options).model();
+            client
+                .chats()
+                .set_chat_model(v2::SetChatModelRequest {
+                    id: id.to_owned(),
+                    model,
+                    approval,
+                })
+                .await?;
+            *remote = RemoteChat::Stored {
+                initial_approval: None,
+            };
+        }
+        Ok(())
+    }
+
+    async fn choose(
+        &self,
+        inner: &Inner,
+        chat: String,
+        request: SetConfigOption,
+    ) -> Result<Vec<ConfigOption>, AgentError> {
+        let mut remote = self.remote.lock().await;
+        if !inner.owns_session(&chat, self) {
+            return Err(AgentError::Io("The chat is not open.".into()));
+        }
+        let mut chosen = lock(&self.options).clone();
+        let changed = chosen
+            .choose(request.config.as_str(), &request.setting)
+            .map_err(|error| AgentError::Io(error.0.into()))?;
+        if matches!(*remote, RemoteChat::Draft) {
+            let shown = inner.config(&chosen);
+            *lock(&self.options) = chosen;
+            return Ok(shown);
+        }
+        let stored = call(&inner.handle, &inner.captured, move |client| async move {
+            let mut chats = client.chats();
+            let stored = match changed {
+                Changed::Model => {
+                    let (model, approval) = chosen.model();
+                    chats
+                        .set_chat_model(v2::SetChatModelRequest {
+                            id: chat,
+                            model,
+                            approval,
+                        })
+                        .await?
+                }
+                Changed::Servers => {
+                    chats
+                        .set_chat_servers(v2::SetChatServersRequest {
+                            id: chat,
+                            server_ids: chosen.servers(),
+                        })
+                        .await?
+                }
+            };
+            Ok(stored.into_inner())
+        })
+        .await?;
+        if changed == Changed::Model {
+            *remote = RemoteChat::Stored {
+                initial_approval: None,
+            };
+        }
+        let mut current = lock(&self.options);
+        let stored = current.stored(&stored);
+        let shown = inner.config(&stored);
+        *current = stored;
+        Ok(shown)
+    }
 }
 
 impl Drop for OpenChat {
@@ -221,6 +337,7 @@ impl Drop for OpenChat {
         if let Some(follow) = &self.follow {
             follow.abort();
         }
+        lock(&self.session.state).abandon();
     }
 }
 
@@ -256,126 +373,69 @@ impl Inner {
         }
     }
 
-    /// Shows `chat` from `state` on, returning its options; it is followed once
-    /// [`Self::follow`] is called.
-    fn track(&self, chat: &v2::Chat, state: ChatState) -> Vec<ConfigOption> {
+    /// Shows a draft or a restored session with its captured options.
+    fn track(
+        &self,
+        chat: &v2::Chat,
+        state: ChatState,
+        remote: RemoteChat,
+    ) -> (Arc<ChatSession>, Vec<ConfigOption>) {
         let options = ChatOptions::of(chat, &self.agent.models);
         let shown = self.config(&options);
+        let session = Arc::new(ChatSession {
+            state: Arc::new(Mutex::new(state)),
+            options: Arc::new(Mutex::new(options)),
+            remote: tokio::sync::Mutex::new(remote),
+        });
         self.chats().insert(
             chat.id.clone(),
             OpenChat {
-                state: Arc::new(Mutex::new(state)),
-                options: Arc::new(Mutex::new(options)),
+                session: session.clone(),
                 follow: None,
             },
         );
-        shown
+        (session, shown)
     }
 
-    /// Follows the hub's chat `id`, telling the person what its state left open. Following
-    /// twice is harmless.
-    fn follow(self: &Arc<Self>, id: &str) {
+    /// One stream for the exact open session, after its chat exists on the hub.
+    fn follow(self: &Arc<Self>, id: &str, session: &Arc<ChatSession>) -> bool {
         let mut chats = self.chats();
-        let Some(open) = chats.get_mut(id).filter(|open| open.follow.is_none()) else {
-            return;
+        let Some(open) = chats
+            .get_mut(id)
+            .filter(|open| Arc::ptr_eq(&open.session, session))
+        else {
+            return false;
         };
+        if open.follow.is_some() {
+            return true;
+        }
         let (opening, running) = {
-            let state = lock(&open.state);
+            let state = lock(&session.state);
             (state.open_approvals(), state.running())
         };
         let follow = Follow {
             inner: Arc::downgrade(self),
             chat: id.to_owned(),
-            state: open.state.clone(),
-            options: open.options.clone(),
+            state: session.state.clone(),
+            options: session.options.clone(),
         };
         open.follow = Some(
             self.handle
                 .spawn(follow.run(opening, running))
                 .abort_handle(),
         );
+        true
     }
 
-    /// The chat's state, its options, and whether it exists on the hub yet.
-    fn open_chat(
-        &self,
-        chat: &str,
-    ) -> Option<(Arc<Mutex<ChatState>>, Arc<Mutex<ChatOptions>>, bool)> {
-        self.chats().get(chat).map(|open| {
-            (
-                open.state.clone(),
-                open.options.clone(),
-                open.follow.is_some(),
-            )
-        })
+    fn session(&self, chat: &str) -> Option<Arc<ChatSession>> {
+        self.chats().get(chat).map(|open| open.session.clone())
     }
-}
 
-impl Inner {
-    /// Follows `id` once its first message created it on the hub.
-    fn follow_if_created(self: &Arc<Self>, id: &str, created: bool) {
-        if created {
-            self.follow(id);
-        }
+    fn owns_session(&self, id: &str, session: &ChatSession) -> bool {
+        self.chats()
+            .get(id)
+            .is_some_and(|open| std::ptr::eq(open.session.as_ref(), session))
     }
-}
-
-/// Creates the chat `id` of `agent` on the hub with the model, mode and servers it was shown
-/// with. Creating it again (a retried first message) returns it.
-async fn create(
-    client: &HubClient,
-    agent: String,
-    id: &str,
-    options: ChatOptions,
-) -> Result<(), CallFailure> {
-    let (model, approval) = options.model();
-    let chat = client
-        .chats()
-        .create_chat(v2::CreateChatRequest {
-            agent_id: agent,
-            chat_id: id.to_owned(),
-            model: model.clone(),
-            server_ids: options.servers(),
-            ..Default::default()
-        })
-        .await?
-        .into_inner();
-    if chat.approval != approval {
-        let request = v2::SetChatModelRequest {
-            id: id.to_owned(),
-            model,
-            approval,
-        };
-        client.chats().set_chat_model(request).await?;
-    }
-    Ok(())
-}
-
-/// Reads the chat's history, oldest first, up to [`MAX_HISTORY`] items.
-async fn history(client: &HubClient, chat: &str) -> Result<Vec<v2::ChatItem>, CallFailure> {
-    let mut pages = Vec::new();
-    let mut before = 0;
-    let mut count = 0;
-    loop {
-        let page = client
-            .chats()
-            .history(v2::HistoryRequest {
-                chat_id: chat.to_owned(),
-                before_seq: before,
-                limit: HISTORY_PAGE,
-            })
-            .await?
-            .into_inner();
-        count += page.items.len();
-        let first = page.items.first().map(|item| item.seq);
-        let more = page.more;
-        pages.push(page.items);
-        match first {
-            Some(first) if more && count < MAX_HISTORY => before = first,
-            _ => break,
-        }
-    }
-    Ok(pages.into_iter().rev().flatten().collect())
 }
 
 impl AgentCommands for HubChatCommands {
@@ -393,7 +453,7 @@ impl AgentCommands for HubChatCommands {
             approval: inner.agent.approval,
             ..Default::default()
         };
-        let options = inner.track(&chat, ChatState::default());
+        let (_, options) = inner.track(&chat, ChatState::default(), RemoteChat::Draft);
         Box::pin(async move { Ok(SessionOpened::new(chat.id).configuration(options)) })
     }
 
@@ -416,15 +476,21 @@ impl AgentCommands for HubChatCommands {
                 .get_chat(v2::IdRequest { id: id.clone() })
                 .await?
                 .into_inner();
-            let items = history(&client, &id).await?;
+            let items = history::restore(&client, &id).await?;
             Ok((chat, items))
         });
         Box::pin(async move {
             let (chat, items) = read.await?;
             let mut state = ChatState::default();
-            let updates = items.iter().flat_map(|item| state.replay(item)).collect();
-            let options = inner.track(&chat, state);
-            inner.follow(&chat.id);
+            let updates = items.flat_map(|item| state.replay(item)).collect();
+            let (session, options) = inner.track(
+                &chat,
+                state,
+                RemoteChat::Stored {
+                    initial_approval: None,
+                },
+            );
+            inner.follow(&chat.id, &session);
             Ok(SessionOpened::new(chat.id)
                 .configuration(options)
                 .history(updates))
@@ -437,17 +503,18 @@ impl AgentCommands for HubChatCommands {
     ) -> BoxFuture<'static, Result<PromptOutcome, AgentError>> {
         let inner = self.0.clone();
         let chat = request.session.to_string();
-        let Some((state, options, created)) = inner.open_chat(&chat) else {
+        let Some(session) = inner.session(&chat) else {
             return Box::pin(async { Err(AgentError::Io("The chat is not open.".into())) });
         };
         let client_message = uuid::Uuid::new_v4().to_string();
         let (done, answer) = futures::channel::oneshot::channel();
+        let state = session.state.clone();
         lock(&state).expect(client_message.clone(), done);
-        let creation = (!created).then(|| (inner.agent.id.clone(), lock(&options).clone()));
-        let id = chat.clone();
+        let owner = inner.clone();
         let sent = call(&inner.handle, &inner.captured, move |client| async move {
-            if let Some((agent, options)) = creation {
-                create(&client, agent, &chat, options).await?;
+            session.ensure_stored(&owner, &client, &chat).await?;
+            if !owner.follow(&chat, &session) {
+                return Err(CallFailure::Refused("The chat is not open.".into()));
             }
             let (text, attachment_ids) =
                 super::upload::prepare(&client, &chat, request.content).await?;
@@ -461,10 +528,7 @@ impl AgentCommands for HubChatCommands {
             Ok(())
         });
         Box::pin(async move {
-            let outcome = sent.await;
-            // Once created, the chat is followed even when the message did not go.
-            inner.follow_if_created(&id, created || outcome.is_ok());
-            if let Err(error) = outcome {
+            if let Err(error) = sent.await {
                 lock(&state).abandon();
                 return Err(error);
             }
@@ -505,53 +569,10 @@ impl AgentCommands for HubChatCommands {
     ) -> BoxFuture<'static, Result<Vec<ConfigOption>, AgentError>> {
         let inner = self.0.clone();
         let chat = request.session.to_string();
-        let Some((current, created)) = inner
-            .chats()
-            .get(&chat)
-            .map(|open| (open.options.clone(), open.follow.is_some()))
-        else {
+        let Some(session) = inner.session(&chat) else {
             return Box::pin(async { Err(AgentError::Io("The chat is not open.".into())) });
         };
-        let mut chosen = lock(&current).clone();
-        let changed = match chosen.choose(request.config.as_str(), &request.setting) {
-            Ok(changed) => changed,
-            Err(refused) => return Box::pin(async move { Err(AgentError::Io(refused.0.into())) }),
-        };
-        if !created {
-            // Not on the hub yet: its first message creates it with these.
-            let shown = inner.config(&chosen);
-            *lock(&current) = chosen;
-            return Box::pin(async move { Ok(shown) });
-        }
-        let saved = call(&inner.handle, &inner.captured, move |client| async move {
-            let mut chats = client.chats();
-            let stored = match changed {
-                Changed::Model => {
-                    let (model, approval) = chosen.model();
-                    let request = v2::SetChatModelRequest {
-                        id: chat,
-                        model,
-                        approval,
-                    };
-                    chats.set_chat_model(request).await?
-                }
-                Changed::Servers => {
-                    let request = v2::SetChatServersRequest {
-                        id: chat,
-                        server_ids: chosen.servers(),
-                    };
-                    chats.set_chat_servers(request).await?
-                }
-            };
-            Ok(stored.into_inner())
-        });
-        Box::pin(async move {
-            let chat = saved.await?;
-            let stored = lock(&current).stored(&chat);
-            let shown = inner.config(&stored);
-            *lock(&current) = stored;
-            Ok(shown)
-        })
+        Box::pin(async move { session.choose(&inner, chat, request).await })
     }
 
     fn authenticate(&self, _method: AuthMethodId) -> BoxFuture<'static, Result<(), AgentError>> {

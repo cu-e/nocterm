@@ -1,6 +1,9 @@
 //! Guests written as WAT text and the packages that carry them.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    fmt::Write as _,
+    sync::{Arc, Mutex},
+};
 
 use nocterm_plugin_abi::{Answer, Reply, encode_reply, pack};
 use nocterm_plugin_api::{
@@ -15,12 +18,14 @@ use crate::GuestLog;
 const REPLY_AT: u32 = 1024;
 /// The buffer `nocterm_alloc` hands out; 16 pages leave room for the largest call.
 const INPUT_AT: u32 = 65_536;
+pub(super) const DEFAULT_MEMORY_BYTES: u32 = 16 * 65_536;
 
 /// The parts of a test guest. Anything not set is a well-behaved guest that replies `reply`.
 pub(super) struct Spec {
     pub pages: u32,
     pub version: i32,
     pub reply: Vec<u8>,
+    reply_at: u32,
     pub imports: String,
     pub globals: String,
     pub alloc: String,
@@ -40,6 +45,7 @@ impl Spec {
             pages: 16,
             version: 1,
             reply,
+            reply_at: REPLY_AT,
             imports: String::new(),
             globals: String::new(),
             alloc: format!(
@@ -47,6 +53,39 @@ impl Spec {
             ),
             body: format!("(i64.const {packed})"),
         }
+    }
+
+    pub(super) fn ending_at(mut self, end: u32) -> Self {
+        let len = self.reply.len() as u32;
+        self.reply_at = end - len;
+        self.body = format!("(i64.const {})", pack(self.reply_at, len) as i64);
+        self
+    }
+
+    /// A guest that checks the complete host call before replying.
+    pub(super) fn expecting_input(mut self, expected: &[u8]) -> Self {
+        const EXPECTED_AT: u32 = DEFAULT_MEMORY_BYTES / 2;
+        let mut data = String::new();
+        for byte in expected {
+            write!(data, "\\{byte:02x}").unwrap();
+        }
+        self.globals = format!(r#"(data (i32.const {EXPECTED_AT}) "{data}")"#);
+        self.body = format!(
+            "(local $i i32)
+             (if (i32.ne (local.get 1) (i32.const {length})) (then unreachable))
+             (block $done (loop $check
+                 (br_if $done (i32.eq (local.get $i) (local.get 1)))
+                 (if (i32.ne
+                     (i32.load8_u (i32.add (local.get 0) (local.get $i)))
+                     (i32.load8_u offset={EXPECTED_AT} (local.get $i)))
+                     (then unreachable))
+                 (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                 (br $check)))
+             {body}",
+            length = expected.len(),
+            body = self.body,
+        );
+        self
     }
 
     /// A guest that returns the pair `(ptr, len)` without writing anything there.
@@ -67,13 +106,14 @@ impl Spec {
                 {imports}
                 {globals}
                 (memory (export "memory") {pages})
-                (data (i32.const {REPLY_AT}) "{data}")
+                (data (i32.const {reply_at}) "{data}")
                 (func (export "nocterm_abi_version") (result i32) (i32.const {version}))
                 {alloc}
                 (func (export "nocterm_call") (param i32 i32) (result i64) {body}))"#,
             imports = self.imports,
             globals = self.globals,
             pages = self.pages,
+            reply_at = self.reply_at,
             version = self.version,
             alloc = self.alloc,
             body = self.body,

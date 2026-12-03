@@ -14,10 +14,11 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use nocterm_containers::{Container, Group, Image, State};
+use nocterm_containers::{Container, Image, State};
 use nocterm_ui::IconName;
+use std::rc::Rc;
 
-use super::{ContainersPanel, Fold, Kind, Subject};
+use super::{ContainersPanel, Fold, Kind, Subject, listing::Row};
 use crate::ops::{self, Op};
 
 /// Shared by every row, so hovering a row reveals only its own buttons.
@@ -26,45 +27,22 @@ const ROW_GROUP: &str = "container-row";
 const PROJECT_GROUP: &str = "container-project";
 
 impl ContainersPanel {
-    pub(super) fn render_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let snapshot = self.model.read(cx).snapshot(cx).clone();
-        let mut tree = v_flex().gap_px().pb_1();
-
-        let containers = !self.folded.contains(&Fold::Containers);
-        tree = tree.child(self.render_section(
-            Fold::Containers,
-            "Containers",
-            snapshot.containers.len(),
-            cx,
-        ));
-        if containers {
-            if snapshot.containers.is_empty() {
-                tree = tree.child(Self::render_empty("No containers.", cx));
-            }
-            for group in snapshot.groups() {
-                tree = match group.project {
-                    Some(project) => tree.child(self.render_project(project, &group, cx)),
-                    None => tree.children(
-                        group
-                            .containers
-                            .iter()
-                            .map(|container| self.render_container(container, cx)),
-                    ),
-                };
-            }
+    pub(super) fn render_row(&self, row: &Row, cx: &mut Context<Self>) -> AnyElement {
+        match row {
+            Row::Section { fold, title, count } => self
+                .render_section(fold.clone(), title, *count, cx)
+                .into_any_element(),
+            Row::Project {
+                subject,
+                running,
+                ops,
+            } => self
+                .render_project(subject, *running, ops, cx)
+                .into_any_element(),
+            Row::Container(container) => self.render_container(container, cx),
+            Row::Image(image) => self.render_image(image, cx),
+            Row::Empty(message) => Self::render_empty(message, cx).into_any_element(),
         }
-
-        let images = !self.folded.contains(&Fold::Images);
-        tree = tree.child(self.render_section(Fold::Images, "Images", snapshot.images.len(), cx));
-        if images {
-            if snapshot.images.is_empty() {
-                tree = tree.child(Self::render_empty("No images.", cx));
-            }
-            let mut sorted: Vec<&Image> = snapshot.images.iter().collect();
-            sorted.sort_by_key(|image| (image.repository.is_none(), image.name()));
-            tree = tree.children(sorted.into_iter().map(|image| self.render_image(image, cx)));
-        }
-        tree
     }
 
     fn render_section(
@@ -97,20 +75,16 @@ impl ContainersPanel {
 
     fn render_project(
         &self,
-        project: &str,
-        group: &Group<'_>,
+        subject: &Rc<Subject>,
+        running: usize,
+        ops: &[Op],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let fold = Fold::Project(project.to_owned());
+        let fold = Fold::Project(subject.name.clone());
         let folded = self.folded.contains(&fold);
-        let subject = Subject {
-            kind: Kind::Project,
-            name: project.to_owned(),
-            ids: group.ids(),
-        };
-        let key = format!("project-{project}");
-        let header = h_flex()
+        let key = format!("project-{}", subject.name);
+        h_flex()
             .id(SharedString::from(key.clone()))
             .test_support()
             .group(PROJECT_GROUP)
@@ -127,7 +101,7 @@ impl ContainersPanel {
                     .text_color(theme.muted_foreground),
             )
             .child(Icon::new(IconName::Boxes).small().text_color(state_color(
-                group.running() > 0,
+                running > 0,
                 false,
                 cx,
             )))
@@ -137,38 +111,27 @@ impl ContainersPanel {
                     .min_w_0()
                     .text_sm()
                     .truncate()
-                    .child(project.to_owned()),
+                    .child(subject.name.clone()),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(format!("{}/{}", group.running(), group.containers.len())),
+                    .child(format!("{}/{}", running, subject.ids.len())),
             )
-            .child(self.render_buttons(&key, PROJECT_GROUP, &ops::for_project(group), &subject, cx))
+            .child(self.render_buttons(&key, PROJECT_GROUP, ops, subject, cx))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.toggle(fold.clone(), cx)))
-            .context_menu(self.menu(ops::for_project(group), subject, None, cx));
-
-        v_flex().gap_px().child(header).when(!folded, |column| {
-            column.child(
-                v_flex().pl_3().gap_px().children(
-                    group
-                        .containers
-                        .iter()
-                        .map(|container| self.render_container(container, cx)),
-                ),
-            )
-        })
+            .context_menu(self.menu(ops.to_vec(), subject.clone(), None, cx))
     }
 
     fn render_container(&self, container: &Container, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let ops = ops::for_container(container);
-        let subject = Subject {
+        let subject = Rc::new(Subject {
             kind: Kind::Container,
             name: container.name.clone(),
             ids: vec![container.id.clone()],
-        };
+        });
         let color = state_color(
             container.state == State::Running,
             matches!(container.state, State::Paused | State::Restarting),
@@ -208,7 +171,7 @@ impl ContainersPanel {
             .child(self.render_buttons(&key, ROW_GROUP, &ops, &subject, cx))
             // The row is about its output, as in a log viewer.
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                this.run(Op::Logs, logs.clone(), window, cx)
+                this.run(Op::Logs, (*logs).clone(), window, cx)
             }))
             .context_menu(self.menu(ops, subject, Some(container.id.clone()), cx))
             .into_any_element()
@@ -216,11 +179,11 @@ impl ContainersPanel {
 
     fn render_image(&self, image: &Image, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let subject = Subject {
+        let subject = Rc::new(Subject {
             kind: Kind::Image,
             name: image.name(),
             ids: vec![image.id.clone()],
-        };
+        });
         let key = format!("image-{}", image.id);
         let detail = [image.size.as_str(), image.created.as_str()]
             .into_iter()
@@ -276,7 +239,7 @@ impl ContainersPanel {
         key: &str,
         hover_group: &'static str,
         ops: &[Op],
-        subject: &Subject,
+        subject: &Rc<Subject>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         h_flex()
@@ -292,7 +255,7 @@ impl ContainersPanel {
                     .tooltip(op.label())
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         cx.stop_propagation();
-                        this.run(op, subject.clone(), window, cx);
+                        this.run(op, (*subject).clone(), window, cx);
                     }))
             }))
     }
@@ -302,7 +265,7 @@ impl ContainersPanel {
     fn menu(
         &self,
         ops: Vec<Op>,
-        subject: Subject,
+        subject: Rc<Subject>,
         id: Option<String>,
         cx: &mut Context<Self>,
     ) -> impl Fn(
@@ -317,7 +280,8 @@ impl ContainersPanel {
                 let panel = panel.clone();
                 let subject = subject.clone();
                 PopupMenuItem::new(op.label()).on_click(move |_, window, cx| {
-                    let _ = panel.update(cx, |this, cx| this.run(op, subject.clone(), window, cx));
+                    let _ =
+                        panel.update(cx, |this, cx| this.run(op, (*subject).clone(), window, cx));
                 })
             };
             let mut sections = vec![

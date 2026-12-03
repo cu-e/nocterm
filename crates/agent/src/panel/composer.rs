@@ -1,7 +1,7 @@
 use super::*;
 use super::{
     commands::CommandOrigin,
-    images::ImageAttachError,
+    images::{ImageAttachError, PreparedImages},
     menu::{ConfigurationSelection, FavoriteSelection, ModeSelection},
 };
 use crate::thread::Attachment;
@@ -226,13 +226,12 @@ impl AgentPanel {
         } else {
             Vec::new()
         };
-        let previews =
-            preview_operation::PreviewOperation::queued_previews(&mut self.messages, &prompts, cx);
+        let previews = preview_operation::PreviewOperation::queued_previews(&prompts, cx);
         queue::QueueRenderer::render_queue(&self.composer, prompts, previews, thread, labels, cx)
     }
     pub(super) fn prepare_images(
         &mut self,
-        work: impl std::future::Future<Output = Result<Vec<PromptImage>, ImageAttachError>>
+        work: impl std::future::Future<Output = Result<PreparedImages, ImageAttachError>>
         + Send
         + 'static,
         cx: &mut Context<Self>,
@@ -248,25 +247,32 @@ impl AgentPanel {
         {
             return;
         }
-        let Some(permit) = self.messages.admit_image_work() else {
+        let Some(reservation) = self.messages.image_deps().reserve_attachment() else {
             self.notices
                 .set_error(Some(ImageAttachError::Busy.to_string()));
             cx.notify();
             return;
         };
         let binding = self.composer.prepare_images(thread.entity_id());
-        cx.notify();
         let ticket = thread.read(cx).session_ticket();
         let owner = thread.downgrade();
-        image_preparation::ImagePreparation::new(binding, owner, ticket, Box::pin(work), permit)
-            .launch(cx);
+        let task = image_preparation::ImagePreparation::new(
+            binding,
+            owner,
+            ticket,
+            Box::pin(work),
+            reservation,
+        )
+        .launch(cx);
+        self.composer.install_image_preparation(task);
+        self.layout.parts().notify(parts::PartKind::Footer, cx);
     }
     pub(super) fn on_composer_images_prepared(
         &mut self,
         binding: composer_view::ComposerBinding,
         owner: gpui_kit::WeakEntity<crate::thread::AgentThread>,
         ticket: nocterm_ai::session::Ticket,
-        result: Result<Vec<PromptImage>, ImageAttachError>,
+        work: image_preparation::PreparedImageWork,
         cx: &mut Context<Self>,
     ) {
         let Some(thread) = owner.upgrade() else {
@@ -280,38 +286,42 @@ impl AgentPanel {
         {
             return;
         }
-        thread.update(cx, |thread, cx| {
+        let preview = thread.update(cx, |thread, cx| {
             if !thread.session_request_current(ticket) {
-                return;
+                return Ok(None);
             }
-            match result {
-                Ok(images) => {
-                    let mut collection = thread.composer().images().to_vec();
-                    collection.extend(images);
-                    if let Err(error) = thread.accept_composer_images(collection, cx) {
-                        self.notices.set_error(Some(error.to_string()));
-                    }
-                }
-                Err(error) => self.notices.set_error(Some(error.to_string())),
-            }
-            cx.notify();
+            let (result, permit) = work;
+            let (images, preview) = result.map_err(|error| error.to_string())?.into_parts();
+            let mut collection = thread.composer().images().to_vec();
+            collection.extend(images);
+            thread
+                .accept_composer_images(collection, cx)
+                .map_err(|error| error.to_string())?;
+            Ok(preview.map(|(source, preview)| (source, preview, permit)))
         });
-        cx.notify();
+        if let Ok(Some((source, preview, permit))) = preview {
+            preview_operation::PreviewOperation::from_decoded(
+                &mut self.messages,
+                &source,
+                preview,
+                permit,
+                cx,
+            );
+        } else if let Err(error) = preview {
+            self.notices.set_error(Some(error));
+            cx.notify();
+            return;
+        }
+        self.layout.parts().notify(parts::PartKind::Footer, cx);
     }
     pub(super) fn add_image_bytes(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         let Some(thread) = self.current() else {
             return;
         };
-        let budget = nocterm_ai::images::ImageCollectionBudget::remaining(
-            thread.read(cx).composer().images(),
-        );
+        let admitted = images::admit_paste(bytes, thread.read(cx).composer().images());
         let inspector = self.messages.inspector();
         self.prepare_images(
-            async move {
-                let mut budget = budget?;
-                budget.admit(bytes.len())?;
-                Ok(vec![PromptImage::validate(bytes, inspector.as_ref())?])
-            },
+            async move { PreparedImages::single(admitted?, inspector.as_ref()) },
             cx,
         );
     }
@@ -319,12 +329,13 @@ impl AgentPanel {
         let Some(thread) = self.current() else {
             return;
         };
-        let budget = nocterm_ai::images::ImageCollectionBudget::remaining(
-            thread.read(cx).composer().images(),
-        );
+        let admitted = images::admit_paths(paths, thread.read(cx).composer().images());
         let inspector = self.messages.inspector();
         self.prepare_images(
-            async move { images::read_images(paths, inspector.as_ref(), budget?) },
+            async move {
+                let (paths, budget) = admitted?;
+                images::read_images(paths, inspector.as_ref(), budget)
+            },
             cx,
         );
     }

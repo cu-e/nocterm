@@ -27,12 +27,13 @@ pub(super) struct RemotePane {
     source: Option<nocterm_workspace::ExplorerSource>,
     browser: Browser,
     requested: Option<String>,
-    selection: RowSelection,
+    selection: RowSelection<String>,
     path: Entity<path_input::PathInput>,
     _subscription: Subscription,
     counter: statistics::Counter,
     task: Option<Task<()>>,
     stale: bool,
+    visible: bool,
     presentation: RemotePresentation,
 }
 impl EventEmitter<PaneIntent> for RemotePane {}
@@ -60,6 +61,7 @@ impl RemotePane {
             counter: statistics::Counter::default(),
             task: None,
             stale: false,
+            visible: false,
             presentation: RemotePresentation {
                 host,
                 activity: Vec::new(),
@@ -77,7 +79,6 @@ impl RemotePane {
             names: self
                 .browser
                 .entries()
-                .iter()
                 .map(|entry| entry.name.clone())
                 .collect(),
             selected: self.selection.indices().collect(),
@@ -97,36 +98,33 @@ impl RemotePane {
     }
     pub(super) fn transfers(
         &mut self,
-        jobs: Vec<Progress>,
-        finished: &[Progress],
+        jobs: &[Progress],
+        finished: &[&Progress],
         download_enabled: bool,
         collisions: CollisionPolicy,
         cx: &mut Context<Self>,
     ) {
-        if let Some(session) = &self.source
-            && let Some(shown) = self.browser.path()
-            && finished.iter().any(|job| {
-                session
-                    .address()
-                    .is_some_and(|address| activity::changes_remote(job, &address, shown))
-            })
+        let address = self.source.as_ref().and_then(ExplorerSource::address);
+        if let (Some(address), Some(shown)) = (&address, self.browser.path())
+            && finished
+                .iter()
+                .any(|job| activity::changes_remote(job, address, shown))
         {
             self.stale = true;
         }
-        let activity = self
-            .source
-            .as_ref()
-            .map(|session| {
-                jobs.into_iter()
+        let activity = address
+            .map(|address| {
+                jobs.iter()
                     .filter(|job| {
-                        Some(&job.host) == session.address().as_ref()
+                        !job.state.finished()
+                            && job.host == address
                             && matches!(
                                 job.direction,
                                 nocterm_transfers::TransferDirection::Upload
                                     | nocterm_transfers::TransferDirection::Relay
                             )
-                            && !job.state.finished()
                     })
+                    .cloned()
                     .collect()
             })
             .unwrap_or_default();
@@ -139,14 +137,18 @@ impl RemotePane {
             self.presentation.collisions = collisions;
             cx.notify();
         }
-        if self.stale && !self.browser.loading() {
-            self.stale = false;
-            self.load(self.requested.clone(), cx);
-        }
+        self.refresh_if_stale(cx);
     }
-    pub(super) fn poll_statistics(&mut self, cx: &mut Context<Self>) {
-        if self.counter.poll() {
-            cx.notify();
+    pub(super) fn set_visible(&mut self, visible: bool, cx: &mut Context<Self>) {
+        if self.visible == visible {
+            return;
+        }
+        self.visible = visible;
+        self.refresh_if_stale(cx);
+    }
+    fn refresh_if_stale(&mut self, cx: &mut Context<Self>) {
+        if self.visible && self.stale && !self.browser.loading() {
+            self.load(self.requested.clone(), cx);
         }
     }
     fn refresh_after_mutation(&self, cx: &Context<Self>) -> dialogs::Refresh {
@@ -161,7 +163,13 @@ impl RemotePane {
                         .zip(this.filesystem().as_ref())
                         .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
                 {
-                    this.load(this.browser.path().map(str::to_owned), cx);
+                    let directory = this.browser.path().map(str::to_owned);
+                    if this.visible {
+                        this.load(directory, cx);
+                    } else if !this.browser.loading() {
+                        this.requested = directory;
+                        this.stale = true;
+                    }
                 }
             });
         })
@@ -171,7 +179,11 @@ impl RemotePane {
         source: Option<nocterm_workspace::ExplorerSource>,
         cx: &mut Context<Self>,
     ) -> Option<PathBuf> {
-        if matches!((&self.source, &source), (Some(before), Some(after)) if before.same_as(after)) {
+        if match (&self.source, &source) {
+            (None, None) => true,
+            (Some(before), Some(after)) => before.same_as(after),
+            _ => false,
+        } {
             return None;
         }
         let initial_directory = source
@@ -188,14 +200,13 @@ impl RemotePane {
         });
         self.path
             .update(cx, |input, cx| input.replace_reader(reader, cx));
-        self.requested = None;
+        self.stale = self.filesystem().is_some();
+        self.requested = initial_directory.filter(|_| self.stale);
         self.browser.clear();
         self.selection.clear();
         self.task = None;
         self.counter.set(Default::default());
-        if self.filesystem().is_some() {
-            self.load(initial_directory, cx);
-        }
+        self.refresh_if_stale(cx);
         cx.notify();
         self.source
             .as_ref()
@@ -224,6 +235,7 @@ impl RemotePane {
         let Some(fs) = self.filesystem() else {
             return;
         };
+        self.stale = false;
         self.path
             .update(cx, |input, cx| input.begin_navigation_with_mode(mode, cx));
         let generation = self.browser.begin();
@@ -243,6 +255,7 @@ impl RemotePane {
                 .update(cx, |this, cx| {
                     if this.browser.finish(generation, result) {
                         if this.browser.error().is_none() {
+                            this.selection.listing_changed();
                             if home_requested {
                                 this.browser.remember_current_path_as_home();
                             }
@@ -262,6 +275,9 @@ impl RemotePane {
                             let error = error.to_string();
                             this.path
                                 .update(cx, |input, cx| input.navigation_failed(error, cx));
+                        }
+                        if this.stale {
+                            cx.emit(PaneIntent::Changed);
                         }
                         cx.notify();
                         this.browser.error().map(ToString::to_string)
@@ -302,21 +318,28 @@ impl RemotePane {
         let indexing = indexing(&self.presentation.host.installed, cx);
         let skip = statistics::remote_skip(&directory, self.browser.home(), &indexing);
         if let Some(skip) = skip {
-            let kinds = self.browser.entries().iter().map(|entry| entry.kind);
+            let kinds = self.browser.entries().map(|entry| entry.kind);
             self.counter.set(statistics::shallow(kinds, skip));
             return;
         }
-        let (cancel, progress) = self.counter.restart();
+        self.counter.restart();
         let policy = statistics::Policy::remote(&indexing);
-        cx.background_executor()
-            .spawn(statistics::scan_remote(
-                fs, directory, policy, cancel, progress,
-            ))
-            .detach();
+        let entries = self.browser.scan_entries();
+        self.counter.run(
+            move |cancel, progress| {
+                statistics::scan_remote(fs, directory, entries, policy, cancel, progress)
+            },
+            |pane, statistics, cx| {
+                if pane.counter.apply(statistics) {
+                    cx.notify();
+                }
+            },
+            cx,
+        );
     }
 
     pub(super) fn remote_file_target(&self, index: usize) -> Option<FileTarget> {
-        let entry = self.browser.entries().get(index)?;
+        let entry = self.browser.entry(index)?;
         let session = self.source.as_ref()?;
         Some(FileTarget::Remote {
             path: path::join(self.browser.path()?, &entry.name),
@@ -328,9 +351,13 @@ impl RemotePane {
     pub(super) fn paths(&self, indices: impl Iterator<Item = usize>) -> Option<RemotePaths> {
         let parent = self.browser.path()?;
         let sources = indices
-            .filter_map(|index| self.browser.entries().get(index))
+            .filter_map(|index| self.browser.entry(index))
             .map(|entry| path::join(parent, &entry.name))
             .collect();
+        self.download_paths(sources)
+    }
+
+    fn download_paths(&self, sources: Arc<[String]>) -> Option<RemotePaths> {
         Some(RemotePaths {
             sources,
             host: self.source.as_ref()?.address()?,
@@ -352,8 +379,7 @@ impl RemotePane {
         if event.click_count == 2
             && let Some(entry) = self
                 .browser
-                .entries()
-                .get(ix)
+                .entry(ix)
                 .filter(|entry| entry.kind == EntryKind::Directory)
         {
             let destination = self
@@ -364,8 +390,7 @@ impl RemotePane {
         } else if event.click_count == 2
             && self
                 .browser
-                .entries()
-                .get(ix)
+                .entry(ix)
                 .is_some_and(|entry| entry.kind == EntryKind::File)
             && let Some(target) = self.remote_file_target(ix)
         {
@@ -387,30 +412,34 @@ impl RemotePane {
         }
     }
 
+    fn paths_for_row(&self, index: usize) -> Option<Arc<[String]>> {
+        let parent = self.browser.path()?;
+        Some(self.selection.paths_for_row(index, |index| {
+            self.browser
+                .entry(index)
+                .map(|entry| path::join(parent, &entry.name))
+        }))
+    }
+
     pub(super) fn render_remote_row(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
-        let entry = &self.browser.entries()[ix];
+        let entry = self.browser.entry(ix).expect("visible Explorer row");
         let directory = entry.kind == EntryKind::Directory;
-        let selected = self.selection.for_row(ix).collect::<Vec<_>>();
-        let download = self.paths(selected.iter().copied());
+        let paths = self.paths_for_row(ix);
+        let download = paths.clone().and_then(|paths| self.download_paths(paths));
         let visual = ExplorerRow {
             name: entry.name.clone(),
-            directory: entry.kind == EntryKind::Directory,
+            directory,
             symlink: entry.is_symlink,
             selected: self.selection.contains(ix),
             font_size: cx.design().typography.explorer_size.unwrap_or(12.0),
         };
         let source = nocterm_ui::DragSource::default();
-        let destination = self
+        let drop_path = self
             .browser
             .path()
             .map(|parent| path::join(parent, &entry.name));
-        let drop_path = destination;
         let enabled = self.filesystem().is_some() && !self.browser.loading();
         let target = self.remote_file_target(ix);
-        let selected_targets = selected
-            .into_iter()
-            .filter_map(|ix| self.remote_file_target(ix))
-            .collect::<Vec<_>>();
         let refresh = self.refresh_after_mutation(cx);
         let workspace = self.presentation.host.workspace.clone();
         let installed = self.presentation.host.installed.clone();
@@ -443,15 +472,17 @@ impl RemotePane {
             .when(directory && enabled, |row| {
                 self.upload_target(row, drop_path.clone(), true, cx)
             })
-            .context_menu(move |menu, _, cx| match &target {
-                Some(target) => {
-                    let menu = dialogs::menu(
-                        menu,
-                        target.clone(),
-                        selected_targets.clone(),
-                        refresh.clone(),
-                        enabled,
-                    );
+            .context_menu(move |menu, _, cx| match (&target, &paths) {
+                (Some(target @ FileTarget::Remote { host, fs, .. }), Some(paths)) => {
+                    let (host, fs) = (host.clone(), fs.clone());
+                    let selected =
+                        dialogs::targets_for_paths(paths.clone(), move |path| FileTarget::Remote {
+                            path,
+                            host: host.clone(),
+                            fs: fs.clone(),
+                        });
+                    let menu =
+                        dialogs::menu(menu, target.clone(), selected, refresh.clone(), enabled);
                     open::menu_items(
                         menu,
                         target,
@@ -461,7 +492,7 @@ impl RemotePane {
                         cx,
                     )
                 }
-                None => menu,
+                _ => menu,
             })
             .into_any_element()
     }
@@ -498,7 +529,7 @@ impl RemotePane {
                 }
                 if let FileDrag::Local(paths) = files {
                     cx.emit(PaneIntent::Upload {
-                        source: source.clone(),
+                        source: source.clone().map(Box::new),
                         sources: paths.clone(),
                         destination: drop_path.clone(),
                     });
@@ -510,8 +541,8 @@ impl RemotePane {
                 cx.stop_propagation();
             }
             cx.emit(PaneIntent::Upload {
-                source: upload_source.clone(),
-                sources: files.paths().to_vec(),
+                source: upload_source.clone().map(Box::new),
+                sources: files.paths().into(),
                 destination: drop_path.clone(),
             });
         }))
@@ -631,7 +662,9 @@ impl RemotePane {
                 )
             })
             .when(
-                enabled && self.browser.entries().is_empty() && self.browser.error().is_none(),
+                enabled
+                    && self.browser.entries().next().is_none()
+                    && self.browser.error().is_none(),
                 |p| {
                     p.child(
                         div()

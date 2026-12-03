@@ -68,6 +68,7 @@ impl AgentPanel {
             self.reset_chat_view(cx);
         }
         if !removed.is_empty() {
+            self.layout.parts().invalidate_history(cx);
             self.on_history_catalog_changed(cx);
         }
     }
@@ -195,8 +196,11 @@ impl AgentPanel {
         }
     }
     pub(super) fn set_pinned(&mut self, id: EntityId, pinned: bool, cx: &mut Context<Self>) {
-        if let Some(thread) = self.chats.find(id).cloned() {
+        if let Some(thread) = self.chats.find(id).cloned()
+            && thread.read(cx).document().pinned() != pinned
+        {
             thread.update(cx, |thread, cx| thread.set_pinned(pinned, cx));
+            self.layout.parts().invalidate_history(cx);
         }
     }
     pub(super) fn start_rename(
@@ -210,6 +214,7 @@ impl AgentPanel {
         };
         let title = thread.read(cx).title();
         self.history.begin_rename(id, title.to_string(), window, cx);
+        self.layout.parts().invalidate_history(cx);
         cx.notify();
     }
     pub(super) fn finish_rename(
@@ -508,6 +513,10 @@ impl AgentPanel {
     }
     /// Redraws the history once the changes of the next frames have arrived.
     fn schedule_history_redraw(&mut self, cx: &mut Context<Self>) {
+        // Without an open chat, history is the whole panel regardless of the split setting.
+        if !self.layout.history() && self.current().is_some() {
+            return;
+        }
         let Some(ticket) = self.notices.request_redraw() else {
             return;
         };
@@ -548,7 +557,7 @@ impl AgentPanel {
     pub(super) fn refresh_other_windows(&mut self, cx: &mut Context<Self>) {
         let chats = self.chats.held_elsewhere(cx);
         if self.history.others_mut().set(chats, cx) {
-            self.schedule_history_redraw(cx);
+            self.layout.parts().invalidate_history(cx);
         }
     }
     /// A chat another window holds changed: its row follows on the coalesced redraw.

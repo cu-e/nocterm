@@ -2,16 +2,16 @@
 
 use std::{rc::Rc, sync::Arc};
 
-use gpui::{Context, Task, WindowId};
+use gpui::{Context, EventEmitter, Task, WindowId};
 use nocterm_plugin_api::{
     ContentHash, Effects, Event, Grant, Manifest, Package, PackageError, PluginInstance,
-    PluginPackages, PluginRuntime, Runtime, RuntimeError, View,
+    PluginPackages, PluginRuntime, Runtime, RuntimeError, SnapshotRef, ValidatedView, View,
 };
 use nocterm_plugin_model::{PluginId, SettingValues, UserEntry};
 use nocterm_plugin_ports::PluginProviders;
 
 use crate::{
-    AuditEntry, BrokenPackage, Call, CallError, HostPorts, ManageError, PluginData,
+    AuditEntry, BrokenPackage, Call, CallError, GuestChanged, HostPorts, ManageError, PluginData,
     PluginDataChange, PluginDataDoc, PluginRecord, PluginRecords, PluginSummary, PreparedPlugin,
     RecordsError,
     broker::{Broker, Checked, Queued},
@@ -39,6 +39,8 @@ pub struct PluginHost {
     publication: Option<Task<Result<(), RecordsError>>>,
     publication_error: Option<RecordsError>,
 }
+
+impl EventEmitter<GuestChanged> for PluginHost {}
 
 impl PluginHost {
     pub fn new(ports: HostPorts) -> Self {
@@ -110,8 +112,8 @@ impl PluginHost {
         self.registry.summaries()
     }
 
-    /// Counts every change of what is installed, enabled, placeable or valued, so a reader can
-    /// tell that its copy is stale.
+    /// Counts management changes. Guest calls report their affected plugin through
+    /// [`GuestChanged`].
     pub fn revision(&self) -> u64 {
         self.registry.revision()
     }
@@ -480,6 +482,17 @@ impl PluginHost {
         providers: &PluginProviders,
         cx: &mut Context<Self>,
     ) -> Result<View, CallError> {
+        self.render_validated(call, providers, cx)
+            .map(ValidatedView::into_view)
+    }
+
+    /// Renders a contribution and carries its validation result to the renderer.
+    pub fn render_validated(
+        &mut self,
+        call: &Call,
+        providers: &PluginProviders,
+        cx: &mut Context<Self>,
+    ) -> Result<ValidatedView, CallError> {
         let now = cx.background_executor().now();
         self.check_running(call)?;
         self.cadence
@@ -487,10 +500,10 @@ impl PluginHost {
             .map_err(|retry_after_ms| CallError::Throttled { retry_after_ms })?;
         let outcomes = self.broker.outcomes(&call.plugin);
         let answer = self.guest(call, providers, outcomes, now, cx, |instance, snapshot| {
-            instance.render(&call.local, snapshot)
+            instance.render_borrowed(&call.local, snapshot)
         });
         match answer {
-            Ok(view) => view.into_validated().map_err(|error| {
+            Ok(view) => view.validated().map_err(|error| {
                 self.refused_reply(&call.plugin, cx);
                 CallError::from(error)
             }),
@@ -515,7 +528,7 @@ impl PluginHost {
             .mint(&call.plugin, call.window, &call.local, &event, input, now);
         let outcomes = self.broker.take_outcomes(&call.plugin);
         let answer = self.guest(call, providers, outcomes, now, cx, |instance, snapshot| {
-            instance.on_event(&call.local, event, snapshot)
+            instance.on_event_borrowed(&call.local, event, snapshot)
         });
         let effects = match answer {
             Ok(effects) => effects,
@@ -606,8 +619,7 @@ impl PluginHost {
             return Err(CallError::NotRunning(call.plugin.clone()));
         }
         let handled = self.handle(call, Input::Host, event, providers, cx);
-        self.registry.touch();
-        cx.notify();
+        cx.emit(GuestChanged(call.plugin.clone()));
         handled
     }
 
@@ -619,10 +631,7 @@ impl PluginHost {
         outcomes: Vec<nocterm_plugin_api::EffectOutcome>,
         now: std::time::Instant,
         cx: &mut Context<Self>,
-        run: impl FnOnce(
-            &dyn nocterm_plugin_api::PluginInstance,
-            &nocterm_plugin_api::Snapshot,
-        ) -> Result<T, RuntimeError>,
+        run: impl FnOnce(&dyn PluginInstance, SnapshotRef<'_>) -> Result<T, RuntimeError>,
     ) -> Result<T, RuntimeError> {
         let Some(ready) = self.registry.running(&call.plugin, None) else {
             return Err(RuntimeError::Trap);
@@ -638,8 +647,9 @@ impl PluginHost {
             providers,
         )
         .for_terminal(call.terminal.as_deref());
-        let snapshot = assemble(ready, &subject, &mut self.cadence, outcomes, now, cx);
-        run(ready.instance(self.runtime.as_ref())?, &snapshot)
+        let fields = assemble(ready, &subject, &mut self.cadence, outcomes, now, cx);
+        let (instance, data) = ready.instance_and_data(self.runtime.as_ref())?;
+        run(instance, fields.with_storage(&data.storage))
     }
 
     /// Counts a runtime failure when it is the plugin's fault.

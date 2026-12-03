@@ -6,7 +6,7 @@ use nocterm_plugin_abi::{
     unpack,
 };
 use nocterm_plugin_api::{Cause, ModuleError, ProtocolError, RuntimeError};
-use wasmi::{Engine, ExternType, Linker, Memory, Module, Store, StoreLimits, TypedFunc, ValType};
+use wasmi::{ExternType, Linker, Memory, Module, Store, StoreLimits, TypedFunc, ValType};
 
 use crate::{engine::store_limits, trap::runtime_error};
 
@@ -23,11 +23,12 @@ impl Guest {
     ///
     /// The module must import nothing and export `memory` and the three functions with the ABI
     /// types; its start function and `nocterm_abi_version` run under [`START_FUEL`].
-    pub(crate) fn start(engine: &Engine, module: &Module) -> Result<Self, RuntimeError> {
+    pub(crate) fn start(module: &Module) -> Result<Self, RuntimeError> {
         if module.imports().next().is_some() {
             return Err(ModuleError::Imports.into());
         }
         check_exports(module)?;
+        let engine = module.engine();
         let mut store = Store::new(engine, store_limits());
         store.limiter(|limits| limits);
         store.set_fuel(START_FUEL).map_err(runtime_error)?;
@@ -87,12 +88,19 @@ impl Guest {
             }
             .into());
         }
-        let mut bytes = vec![0; reply_len];
-        self.memory
-            .read(&self.store, reply_ptr as usize, &mut bytes)
-            .map_err(|_| ProtocolError::OutsideMemory)?;
+        let start = reply_ptr as usize;
+        let end = start
+            .checked_add(reply_len)
+            .ok_or(ProtocolError::OutsideMemory)?;
+        // Execution has returned. The shared store borrow keeps the bytes stable until
+        // decoding produces an owned reply.
+        let bytes = self
+            .memory
+            .data(&self.store)
+            .get(start..end)
+            .ok_or(ProtocolError::OutsideMemory)?;
         let reply =
-            decode_reply(&bytes).map_err(|error| ProtocolError::Undecodable(Cause::new(error)))?;
+            decode_reply(bytes).map_err(|error| ProtocolError::Undecodable(Cause::new(error)))?;
         if reply.log.len() > MAX_LOG_LINES {
             return Err(ProtocolError::TooManyLogLines { max: MAX_LOG_LINES }.into());
         }

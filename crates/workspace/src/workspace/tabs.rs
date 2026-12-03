@@ -2,6 +2,7 @@
 use super::docking::{DockPane, TAB_PLACEMENTS};
 use super::*;
 use gpui_kit::component::dock::{DockAreaState, NodeId};
+use std::collections::HashMap;
 mod groups;
 mod lifecycle;
 mod local;
@@ -60,6 +61,13 @@ impl TabEntry {
     }
     pub(super) fn close(self, window: &mut Window, cx: &mut App) {
         self.detach().handle.close(window, cx);
+    }
+    fn title(&self, cx: &App) -> SharedString {
+        self.dock_item
+            .read(cx)
+            .alias
+            .clone()
+            .unwrap_or_else(|| self.handle.tab_title(cx))
     }
     fn panel(&self) -> PanelId {
         PanelId::from(self.dock_item.entity_id())
@@ -168,12 +176,11 @@ impl Tabs {
             .find(|entry| entry.handle.item_id() == id)
             .map(|entry| entry.handle.clone())
     }
-    pub(super) fn central_handles(&self) -> Vec<Rc<dyn ItemHandle>> {
+    pub(super) fn central_handles(&self) -> impl Iterator<Item = Rc<dyn ItemHandle>> + '_ {
         self.entries
             .iter()
             .filter(|entry| entry.local.is_none())
             .map(|entry| entry.handle.clone())
-            .collect()
     }
     pub(super) fn active_handle(&self) -> Option<Rc<dyn ItemHandle>> {
         self.active_entry().map(|entry| entry.handle.clone())
@@ -248,21 +255,42 @@ impl Tabs {
         self.topology.pane(placement, node, cx)
     }
     pub(super) fn snapshots(&self, cx: &App) -> Vec<TabSnapshot> {
+        let locations =
+            (self.entries.len() > 8).then(|| self.topology.locations(self.entries.len(), cx));
         self.entries
             .iter()
-            .map(|entry| TabSnapshot {
-                id: entry.id(),
-                alias: entry.dock_item.read(cx).alias.clone(),
-                local: entry.local.is_some(),
-                location: self.item_location(entry.id(), cx),
-                group_color: entry.dock_item.read(cx).group_color(),
-                visible: self.item_visible(entry.id(), cx),
+            .map(|entry| {
+                let dock_item = entry.dock_item.read(cx);
+                let location = match &locations {
+                    Some(locations) => locations.get(&entry.panel()).copied(),
+                    None => self.topology.location(entry.panel(), cx),
+                };
+                TabSnapshot {
+                    id: entry.id(),
+                    alias: dock_item.alias.clone(),
+                    local: entry.local.is_some(),
+                    location,
+                    group_color: dock_item.group_color(),
+                    visible: location.is_some_and(|(placement, _)| {
+                        placement == DockPlacement::Center
+                            || self.topology.region_open(placement, cx)
+                    }),
+                }
             })
             .collect()
     }
     pub(super) fn panes(&self, placement: DockPlacement, cx: &App) -> Vec<TabPane> {
-        self.topology
-            .panes(placement, cx)
+        let panes = self.topology.panes(placement, cx);
+        if panes.is_empty() {
+            return Vec::new();
+        }
+        let items = (panes.iter().map(|pane| pane.panels.len()).sum::<usize>() > 32).then(|| {
+            self.entries
+                .iter()
+                .map(|entry| (entry.panel(), entry.id()))
+                .collect::<HashMap<_, _>>()
+        });
+        panes
             .into_iter()
             .map(|pane| TabPane {
                 placement: pane.placement,
@@ -270,10 +298,16 @@ impl Tabs {
                 items: pane
                     .panels
                     .into_iter()
-                    .filter_map(|panel| self.item_for_panel(panel).map(TabEntry::id))
+                    .filter_map(|panel| match &items {
+                        Some(items) => items.get(&panel).copied(),
+                        None => self.item_for_panel(panel).map(TabEntry::id),
+                    })
                     .collect(),
             })
             .collect()
+    }
+    pub(super) fn only_group(&self, placement: DockPlacement, cx: &App) -> Option<NodeId> {
+        self.topology.only_group(placement, cx)
     }
     pub(super) fn region_present(&self, placement: DockPlacement, cx: &App) -> bool {
         self.topology.region_present(placement, cx)
@@ -379,21 +413,27 @@ impl Tabs {
         self.last_command_id
     }
     pub(super) fn title(&self, id: EntityId, cx: &App) -> Option<SharedString> {
-        let entry = self.entry(id)?;
-        Some(
-            entry
-                .dock_item
-                .read(cx)
-                .alias
-                .clone()
-                .unwrap_or_else(|| entry.handle.tab_title(cx)),
-        )
+        self.entry(id).map(|entry| entry.title(cx))
     }
     pub(super) fn terminal(&self, id: EntityId, cx: &App) -> bool {
         self.entry(id)
             .is_some_and(|entry| entry.handle.terminal_capabilities(cx).is_some())
     }
+    /// Reads only the selected foreground capability; project Items own inner
+    /// terminals and must not be read from this outer membership.
+    pub(super) fn foreground_capabilities(
+        &self,
+        id: EntityId,
+        cx: &App,
+    ) -> Option<crate::TerminalCapabilities> {
+        let entry = self.entry(id)?;
+        if entry.project.is_some() {
+            return None;
+        }
+        entry.handle.terminal_capabilities(cx)
+    }
     pub(super) fn foreground_terminals(&self, cx: &App) -> Vec<crate::TerminalEntry> {
+        let bottom = self.topology.bottom_panels(cx);
         self.entries
             .iter()
             // Registered project Items own inner terminals and advertise no
@@ -404,11 +444,9 @@ impl Tabs {
                 Some(crate::TerminalEntry {
                     item: entry.id(),
                     capabilities: entry.handle.terminal_capabilities(cx)?,
-                    title: self.title(entry.id(), cx)?,
+                    title: entry.title(cx),
                     active: false,
-                    bottom: self
-                        .item_location(entry.id(), cx)
-                        .is_some_and(|(placement, _)| placement == DockPlacement::Bottom),
+                    bottom: bottom.contains(&entry.panel()),
                     background: false,
                 })
             })

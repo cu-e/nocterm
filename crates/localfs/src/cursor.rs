@@ -22,8 +22,7 @@ pub(crate) fn open(directory: &DirectoryCapability) -> LocalResult<Box<dyn Local
 #[cfg(not(windows))]
 pub(crate) fn open(directory: &DirectoryCapability) -> LocalResult<Box<dyn LocalCursor>> {
     #[cfg(unix)]
-    let entries = rustix::fs::Dir::read_from(directory.file())
-        .map_err(|error| LocalFsError::from_io(directory.path(), error.into()))?;
+    let entries = read_unix(directory)?;
     #[cfg(not(unix))]
     let entries = std::fs::read_dir(directory.path())
         .map_err(|error| LocalFsError::from_io(directory.path(), error))?;
@@ -31,6 +30,11 @@ pub(crate) fn open(directory: &DirectoryCapability) -> LocalResult<Box<dyn Local
         entries,
         path: directory.path().to_owned(),
     }))
+}
+#[cfg(unix)]
+pub(crate) fn read_unix(directory: &DirectoryCapability) -> LocalResult<rustix::fs::Dir> {
+    rustix::fs::Dir::read_from(directory.file())
+        .map_err(|error| LocalFsError::from_io(directory.path(), error.into()))
 }
 #[cfg(not(windows))]
 impl LocalCursor for Cursor {

@@ -11,7 +11,7 @@ use nocterm_plugin_api::{
 };
 use nocterm_plugin_model::PluginId;
 
-use crate::parse::{parse_package, sha256};
+use crate::parse::{parse_matching_package, parse_package, sha256};
 
 /// The kinds of package file, in the order an installed plugin is looked for.
 const KINDS: [PackageKind; 2] = [PackageKind::Module, PackageKind::Manifest];
@@ -151,14 +151,17 @@ impl PluginPackages for PackageStore {
                 self.path_of(plugin, file_kind)?,
             ] {
                 match Self::read_bytes(&path) {
-                    Ok(bytes) if sha256(&bytes) == *expected => {
-                        let package = self.parse(bytes)?;
-                        if package.manifest().plugin().id() != plugin {
-                            return Err(PackageError::HashChanged);
+                    Ok(bytes) => {
+                        let names: Vec<&str> =
+                            self.reserved_names.iter().map(String::as_str).collect();
+                        if let Some(package) = parse_matching_package(bytes, &names, expected)? {
+                            if package.manifest().plugin().id() != plugin {
+                                return Err(PackageError::HashChanged);
+                            }
+                            return Ok(package);
                         }
-                        return Ok(package);
+                        outcome = PackageError::HashChanged;
                     }
-                    Ok(_) => outcome = PackageError::HashChanged,
                     Err(PackageError::NotFound) => {}
                     Err(error) => {
                         if outcome == PackageError::NotFound {

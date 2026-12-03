@@ -43,6 +43,11 @@ fn host_and_already_scoped_sources_route_exactly_once_and_probe_actual_container
                 .replace("ID=ubuntu", "ID=alpine")
                 .replace("glibc 2.39", "musl libc"),
         );
+        response(
+            &exec,
+            "podman inspect",
+            serde_json::json!([{"Id": "a".repeat(64), "Name": "/alpine-workspace"}]).to_string(),
+        );
         let location = ContainerLocation::new(
             HostLocator::Local,
             Engine::Podman,
@@ -66,9 +71,15 @@ fn host_and_already_scoped_sources_route_exactly_once_and_probe_actual_container
         .unwrap();
         assert_eq!(snapshot.os.id, "alpine");
         assert_eq!(snapshot.os.libc, LibcFamily::Musl);
-        assert_eq!(snapshot.container.unwrap().id, "a".repeat(64));
+        let facts = snapshot.container.unwrap();
+        assert_eq!(facts.id, "a".repeat(64));
+        assert_eq!(
+            facts.name.as_deref(),
+            (!scoped).then_some("alpine-workspace")
+        );
         let requests = exec.requests();
         assert_eq!(requests[0].program, if scoped { "sh" } else { "podman" });
+        assert_eq!(requests.len(), if scoped { 1 } else { 2 });
         assert_eq!(
             requests
                 .iter()
@@ -77,6 +88,72 @@ fn host_and_already_scoped_sources_route_exactly_once_and_probe_actual_container
             usize::from(!scoped)
         );
     }
+}
+
+#[test]
+fn container_install_checks_the_environment_before_fetching_metadata_for_its_result() {
+    let id = super::id();
+    let location = ContainerLocation::new(
+        HostLocator::Local,
+        Engine::Podman,
+        id.clone(),
+        RootPath::parse("/workspace").unwrap(),
+        ContainerOrigin::Attached,
+    )
+    .unwrap();
+    let target = location.to_target().unwrap();
+    let environment = NativeWorkspaceEnvironment::new(Arc::new(
+        nocterm_project_runtime::NativeEnvironmentCommands,
+    ));
+    let exec = FakeExec::default();
+    let exec_prefix = format!("podman exec --interactive {id}");
+    response(&exec, &format!("{exec_prefix} sh -c"), probe_fixture());
+    response(&exec, &exec_prefix, String::new());
+    response(
+        &exec,
+        "podman inspect",
+        serde_json::json!([{"Id": id, "Name": "/workspace", "Config": {"Image": "test:base"}}])
+            .to_string(),
+    );
+    let snapshot = block_on(environment.install(
+        EnvironmentSource::host(target.clone(), Arc::new(exec.clone())).unwrap(),
+        vec![LanguageSelection::default_for(ProgrammingLanguage::Node)],
+        CancelFlag::default(),
+        Arc::new(|_| {}),
+    ))
+    .unwrap();
+    let facts = snapshot.container.unwrap();
+    assert_eq!(facts.id, id);
+    assert_eq!(facts.name.as_deref(), Some("workspace"));
+    assert_eq!(facts.image.as_deref(), Some("test:base"));
+    let requests = exec.requests();
+    let (metadata, scoped) = requests.split_last().unwrap();
+    assert_eq!(metadata.program, "podman");
+    assert_eq!(metadata.args, ["inspect", "--type", "container", &id]);
+    assert!(scoped.iter().all(|request| request.args[0] == "exec"));
+    assert_eq!(scoped.first().unwrap().args, scoped.last().unwrap().args);
+    assert!(
+        scoped[1..scoped.len() - 1]
+            .iter()
+            .any(|request| { request.args.iter().any(|arg| arg == "apt-get") })
+    );
+
+    let exec = FakeExec::default();
+    response(
+        &exec,
+        &format!("{exec_prefix} sh -c"),
+        probe_fixture().replace("writable\x00yes", "writable\x00no"),
+    );
+    let error = block_on(environment.install(
+        EnvironmentSource::host(target, Arc::new(exec.clone())).unwrap(),
+        vec![LanguageSelection::default_for(ProgrammingLanguage::Node)],
+        CancelFlag::default(),
+        Arc::new(|_| {}),
+    ))
+    .unwrap_err();
+    assert!(matches!(error, EnvironmentError::ReadOnlyHome));
+    assert_eq!(exec.requests().len(), 1);
+    assert_eq!(exec.requests()[0].args[0], "exec");
 }
 #[test]
 fn unsupported_versions_read_only_home_and_missing_prerequisites_refuse_before_mutation() {
@@ -237,4 +314,7 @@ fn freshly_owned_arch_can_initialize_package_databases_without_upgrading_an_exis
             .iter()
             .all(|request| request.program != "pacman")
     );
+    assert!(exec.requests().iter().all(|request| {
+        request.program != "podman" || request.args.first().is_none_or(|arg| arg != "inspect")
+    }));
 }
