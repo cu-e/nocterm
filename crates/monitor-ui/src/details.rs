@@ -328,7 +328,7 @@ fn section(
             block(
                 "Cores",
                 strong(format!("{}", cores.len())),
-                cores_grid(cores, theme.chart_1, cx),
+                crate::cores::grid(cores, theme.chart_1, cx),
                 cx,
             )
         }
@@ -478,33 +478,6 @@ fn section(
         // Shown in the header.
         MonitorMetric::Load | MonitorMetric::Uptime => return None,
     })
-}
-
-/// A cell per core: its number, its load and a bar.
-fn cores_grid(cores: &[f32], color: Hsla, cx: &App) -> impl IntoElement {
-    let columns = if cores.len() > 16 { 8 } else { 4 };
-    let theme = cx.theme();
-    div()
-        .grid()
-        .grid_cols(columns)
-        .gap_x_3()
-        .gap_y_1()
-        .children(cores.iter().enumerate().map(|(index, load)| {
-            v_flex()
-                .gap_0p5()
-                .child(
-                    h_flex()
-                        .text_xs()
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_color(theme.muted_foreground)
-                                .child(format!("{index}")),
-                        )
-                        .child(format::percent(*load)),
-                )
-                .child(graph::meter(*load, color, cx))
-        }))
 }
 
 fn temperature_color(celsius: f32, cx: &App) -> Hsla {

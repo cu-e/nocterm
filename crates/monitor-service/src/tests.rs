@@ -5,6 +5,8 @@ use nocterm_monitor::{MetricSet, MonitorMetric, Platform};
 use nocterm_session::{ExecExit, HostExec, testing::FakeExec};
 use std::{sync::Arc, time::Duration};
 
+mod recovery;
+
 fn plan(metric: MonitorMetric, seconds: u64) -> WatchPlan {
     WatchPlan {
         metrics: [metric].into_iter().collect(),

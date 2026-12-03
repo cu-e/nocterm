@@ -111,11 +111,11 @@ fn script(metrics: MetricSet, interval: Duration) -> String {
 
 /// Turns a frame's lines into a reading.
 #[expect(clippy::too_many_lines, reason = "predates the limit")]
-pub(crate) fn parse(lines: &[String]) -> Reading {
+pub(crate) fn parse(frame: &str) -> Reading {
     let mut reading = Reading::default();
     let mut host = HostInfo::default();
     let mut cores: Vec<(Vec<u64>, CpuTimes)> = Vec::new();
-    for line in lines {
+    for line in frame.split_terminator('\n') {
         let (key, rest) = line.split_once(' ').unwrap_or((line, ""));
         let values: Vec<&str> = rest.split_whitespace().collect();
         let int = |index: usize| values.get(index).and_then(|v| integer(v));
@@ -237,7 +237,7 @@ mod tests {
 
     #[test]
     fn a_frame_is_read() {
-        let frame: Vec<String> = "@@win
+        let frame = "@@win
 clock 12345.678
 hostname DESKTOP-1
 os Microsoft Windows 11 Pro 10.0.22631
@@ -252,11 +252,8 @@ up 86400
 net 1000 2000
 disk 300 400
 fs 1000 250 C:
-temp 310.15 \\_TZ.CPUZ"
-            .lines()
-            .map(str::to_owned)
-            .collect();
-        let reading = parse(&frame);
+temp 310.15 \\_TZ.CPUZ";
+        let reading = parse(frame);
         assert_eq!(reading.clock, Some(12345.678));
         assert_eq!(reading.host.unwrap().hostname, "DESKTOP-1");
         assert_eq!(
