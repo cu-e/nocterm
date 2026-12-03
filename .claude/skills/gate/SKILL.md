@@ -33,7 +33,9 @@ queuing the same pending check twice.
 
 ## Completion and failures
 
-At integrated completion, choose the applicable AGENTS.md scope after review
+At integrated completion, confirm the mandatory post-change
+[performance review](../performance/SKILL.md) for runtime code has passed as
+part of design review. Choose the applicable AGENTS.md scope after review
 fixes. Broad shared changes, uncertain workspace impact or an explicit
 full-verification request need the full workspace suite below. A small change
 does not inherit that suite merely because a stage or worktree ended. Apply
