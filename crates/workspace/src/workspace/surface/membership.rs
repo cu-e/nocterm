@@ -15,15 +15,11 @@ impl SurfaceContent {
         }
     }
     pub(super) fn frame(&self, view: AnyView, cx: &App) -> SurfaceFrame {
-        let centre = self.tabs.panes(DockPlacement::Center, cx);
         SurfaceFrame {
             view,
             visible: self.tabs.has_visible_tabs(cx),
             local_visible: self.tabs.local_visible(cx),
-            only_group: match centre.as_slice() {
-                [only] => Some(only.node()),
-                _ => None,
-            },
+            only_group: self.tabs.only_group(DockPlacement::Center, cx),
         }
     }
     pub(super) fn presentation(&self, cx: &App) -> (Option<NodeId>, bool) {
@@ -45,6 +41,26 @@ impl SurfaceContent {
     }
     pub(in crate::workspace) fn background_contains(&self, id: EntityId) -> bool {
         self.background.contains(id)
+    }
+    /// Same selected terminal as the full terminal projection, without
+    /// constructing titles, placement or capabilities for unrelated Items.
+    pub(in crate::workspace) fn active_terminal(
+        &self,
+        cx: &App,
+    ) -> Option<(EntityId, crate::TerminalCapabilities)> {
+        self.tabs
+            .last_command()
+            .and_then(|id| {
+                let capabilities = self
+                    .tabs
+                    .foreground_capabilities(id, cx)
+                    .or_else(|| self.background.item_handle(id)?.terminal_capabilities(cx))?;
+                Some((id, capabilities))
+            })
+            .or_else(|| {
+                let id = self.tabs.active_item()?.item_id();
+                Some((id, self.tabs.foreground_capabilities(id, cx)?))
+            })
     }
     pub(in crate::workspace) fn terminals(&self, cx: &App) -> Vec<crate::TerminalEntry> {
         let mut entries = self.tabs.foreground_terminals(cx);

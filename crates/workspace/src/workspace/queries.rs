@@ -14,23 +14,21 @@ impl Workspace {
         let session = inner.tabs().active_session();
         let local = inner
             .content()
-            .terminals(cx)
-            .into_iter()
-            .find(|entry| entry.active)
-            .and_then(|entry| entry.capabilities.state().info(cx))
+            .active_terminal(cx)
+            .and_then(|(_, capabilities)| capabilities.state().info(cx))
             .is_some_and(|info| info.local);
         let general = source.context() == nocterm_project_model::ContextId::General;
         let local = local || general && session.is_none() && inner.tabs().active_handle().is_none();
-        let target = self
-            .surfaces
-            .outer()
-            .read(cx)
-            .tabs()
-            .active_project()
-            .and_then(|project| project.monitor_target(cx));
         if general {
             crate::MonitorSource::general(source.surface_id(), session, local)
         } else {
+            let target = self
+                .surfaces
+                .outer()
+                .read(cx)
+                .tabs()
+                .active_project()
+                .and_then(|project| project.monitor_target(cx));
             crate::MonitorSource::project(source.surface_id(), target, session, local)
         }
     }
@@ -41,10 +39,8 @@ impl Workspace {
             let inner = surface.read(cx);
             let local = inner
                 .content()
-                .terminals(cx)
-                .into_iter()
-                .find(|entry| entry.active)
-                .and_then(|entry| entry.capabilities.state().info(cx))
+                .active_terminal(cx)
+                .and_then(|(_, capabilities)| capabilities.state().info(cx))
                 .is_some_and(|info| info.local);
             return Some(match (inner.root(), inner.tabs().active_session()) {
                 (Some(root), _) if local => crate::ExplorerSource::local_folder(id, root),
@@ -118,12 +114,7 @@ impl Workspace {
     }
 
     pub fn items(&self, cx: &App) -> impl Iterator<Item = Rc<dyn ItemHandle>> {
-        self.surfaces
-            .outer()
-            .read(cx)
-            .tabs()
-            .central_handles()
-            .into_iter()
+        self.surfaces.outer().read(cx).tabs().central_handles()
     }
     pub fn active_item(&self, cx: &App) -> Option<Rc<dyn ItemHandle>> {
         self.surfaces.outer().read(cx).tabs().active_handle()
@@ -320,10 +311,14 @@ impl Workspace {
             .title(self.command_item(window, cx)?.item_id(), cx)
     }
     pub fn active_terminal(&self, cx: &App) -> Option<EntityId> {
-        self.terminals(cx)
-            .into_iter()
-            .find(|entry| entry.active)
-            .map(|entry| entry.item)
+        self.surfaces
+            .window()
+            .resolve(self.context_source(cx), cx)
+            .ok()?
+            .read(cx)
+            .content()
+            .active_terminal(cx)
+            .map(|(id, _)| id)
     }
     pub fn terminals(&self, cx: &App) -> Vec<crate::TerminalEntry> {
         self.context_terminals(self.context_source(cx), cx)

@@ -8,6 +8,7 @@
 //! chose a layout.
 
 use std::{
+    cell::Cell,
     collections::{BTreeSet, HashSet},
     rc::Rc,
     sync::Arc,
@@ -74,7 +75,7 @@ pub(super) struct ShellLayout {
     /// The plugins in force when the arrangement was last resolved.
     set: Arc<PluginSet>,
     legacy_swapped: bool,
-    seen: LayoutSettings,
+    seen: Arc<LayoutSettings>,
     /// The plugins the arrangement leaves out: the stored ones the catalog allows to be off.
     disabled: BTreeSet<PluginId>,
     selected: PresetId,
@@ -94,7 +95,7 @@ impl ShellLayout {
         settings.register::<LayoutSettings>(cx);
         settings.register::<PluginEnablement>(cx);
         let legacy_swapped = super::layout_edit::legacy_layout_swapped(flags, cx);
-        let seen = settings.setting::<LayoutSettings>(cx).clone();
+        let seen = settings.document(cx).section_snapshot::<LayoutSettings>();
         let set = source.current(cx);
         let disabled = disabled_in(&settings, &set, cx);
         let selected = select(&seen, legacy_swapped);
@@ -118,8 +119,25 @@ impl ShellLayout {
     /// as the window lives.
     pub(super) fn follow(&mut self, cx: &mut App, on_change: impl Fn(&mut App) + Clone + 'static) {
         let plugins = self.source.observe(Box::new(on_change.clone()), cx);
-        let settings = self.settings.observe(cx, on_change);
-        self.subscription = Some(Subscription::join(settings, plugins));
+        // Two sections can change in the same publication. Apply the complete document once.
+        let seen_revision = Rc::new(Cell::new(self.settings.revision(cx)));
+        let settings = self.settings.clone();
+        let published = move |cx: &mut App| {
+            let revision = settings.revision(cx);
+            if seen_revision.replace(revision) != revision {
+                on_change(cx);
+            }
+        };
+        let layouts = self
+            .settings
+            .observe_section::<LayoutSettings>(cx, published.clone());
+        let enablement = self
+            .settings
+            .observe_section::<PluginEnablement>(cx, published);
+        self.subscription = Some(Subscription::join(
+            Subscription::join(layouts, enablement),
+            plugins,
+        ));
     }
 
     /// Reads the settings again and tells how the change affects the window.
@@ -128,23 +146,31 @@ impl ShellLayout {
     /// the arrangement, never a switch: panels that stay keep their state and no `open` set
     /// applies.
     pub(super) fn refresh(&mut self, cx: &App) -> LayoutChange {
-        let next = self.settings.setting::<LayoutSettings>(cx);
+        let next = self
+            .settings
+            .document(cx)
+            .section_snapshot::<LayoutSettings>();
         let set = self.source.current(cx);
         let disabled = disabled_in(&self.settings, &set, cx);
-        let layouts_changed = *next != self.seen;
+        let layouts_changed = !Arc::ptr_eq(&next, &self.seen) && next != self.seen;
         let enablement_changed = disabled != self.disabled || !Arc::ptr_eq(&set, &self.set);
         if !layouts_changed && !enablement_changed {
             return LayoutChange::Unchanged;
         }
         self.set = set;
         let change = if layouts_changed {
-            transition(&self.seen, next, self.legacy_swapped)
+            transition(&self.seen, &next, self.legacy_swapped)
         } else {
             LayoutTransition::None
         };
         if layouts_changed {
-            report_ignored_primary(next, Some(&self.seen), &self.set);
-            self.seen = next.clone();
+            report_ignored_primary(&next, Some(&self.seen), &self.set);
+        }
+        self.seen = next;
+        if change == LayoutTransition::None && !enablement_changed {
+            // Renaming a preset or editing an unselected one changes the menu, not the
+            // window arrangement. Retain the current resolution.
+            return LayoutChange::Unchanged;
         }
         self.disabled = disabled;
         self.selected = select(&self.seen, self.legacy_swapped);

@@ -150,9 +150,9 @@ impl Tabs {
     /// Brings every group back together after the dock changed, and marks
     /// each tab with its group's color.
     pub(in crate::workspace) fn regroup(&mut self, window: &mut Window, cx: &mut App) {
-        let moves = self.groups.gather(&self.tab_bars(cx));
-        if !moves.is_empty() {
-            for step in moves {
+        if !self.groups.is_empty() {
+            let bars = self.tab_bars(cx);
+            for step in self.groups.gather(bars) {
                 self.topology.move_panel(
                     step.panel,
                     InsertTarget::Tabs {
@@ -170,8 +170,10 @@ impl Tabs {
                 .groups
                 .group_of(panel(open))
                 .and_then(|group| self.groups.color(group));
-            open.dock_item
-                .update(cx, |item, cx| item.set_group_color(color, cx));
+            if open.dock_item.read(cx).group_color() != color {
+                open.dock_item
+                    .update(cx, |item, cx| item.set_group_color(color, cx));
+            }
         }
     }
 

@@ -2,13 +2,13 @@
 use std::{sync::Arc, time::Duration};
 
 use gpui_kit::{
-    Context, IntoElement, Render, Subscription, Task, TestSupportExt as _, Window,
+    Context, IntoElement, Render, SharedString, Subscription, Task, TestSupportExt as _, Window,
     component::ActiveTheme as _, div, prelude::*,
 };
 use nocterm_core::clock::WallClock;
 use nocterm_store::SettingsHandle;
 
-use super::settings::ClockSettings;
+use super::settings::{ClockReading, ClockSettings};
 
 /// The local time, written as `[clock]` says. It re-reads the clock when the text can change
 /// (each second with seconds on, else each minute boundary, never later than five seconds) for
@@ -18,7 +18,8 @@ pub(crate) struct ClockView {
     clock: Arc<dyn WallClock>,
     settings: SettingsHandle,
     style: ClockSettings,
-    shown: String,
+    reading: ClockReading,
+    shown: SharedString,
     timer: Task<()>,
     _follow: Subscription,
 }
@@ -31,12 +32,14 @@ impl ClockView {
         cx: &mut Context<Self>,
     ) -> Self {
         let style = settings.setting::<ClockSettings>(cx).clone();
-        let shown = style.render(clock.now());
+        let reading = style.reading(clock.now());
+        let shown = reading.render().into();
         let this = cx.weak_entity();
-        let follow = settings.observe(cx, move |cx| {
+        let follow = settings.observe_section::<ClockSettings>(cx, move |cx| {
             let _ = this.update(cx, |view, cx| view.restyle(cx));
         });
         Self {
+            reading,
             shown,
             timer: Self::arm(cx),
             clock,
@@ -60,9 +63,10 @@ impl ClockView {
     /// Reads the clock, shows the time, and says how long until the text can change.
     fn read_clock(&mut self, cx: &mut Context<Self>) -> Duration {
         let time = self.clock.now();
-        let shown = self.style.render(time);
-        if self.shown != shown {
-            self.shown = shown;
+        let reading = self.style.reading(time);
+        if self.reading != reading {
+            self.reading = reading;
+            self.shown = reading.render().into();
             cx.notify();
         }
         self.style.wait(time)
@@ -83,7 +87,7 @@ impl ClockView {
     /// What the view shows.
     #[cfg(test)]
     pub(crate) fn text(&self) -> String {
-        self.shown.clone()
+        self.shown.to_string()
     }
 }
 
