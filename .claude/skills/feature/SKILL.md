@@ -39,4 +39,4 @@ branch/base, plan/evidence location, scope and relevant prior findings.
    input-based Definition of done after review fixes; preserve valid evidence.
 6. Report what changed, commands/results, scope and remaining limitations.
    Propose commit/PR text only when useful. Vendor and app changes belong in
-   separate commits; commit, push and PR actions require the user's request.
+   separate commits; commit verified task changes locally by default. Push and PR actions require the user's request.

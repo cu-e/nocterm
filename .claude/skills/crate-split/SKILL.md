@@ -29,4 +29,4 @@ when helpful. A crate-boundary change requires an ADR.
    combined dependency changes settle. Use `gate` for both sides and consumers.
 6. Review with `design-review`, fix findings and finish the applicable completion
    checks. Report ownership/metric changes, checks/results and limitations.
-   Vendor and app changes require separate commits; commit/push/PR only on request.
+   Vendor and app changes require separate commits; commit verified task changes locally by default. Push/PR only on request.

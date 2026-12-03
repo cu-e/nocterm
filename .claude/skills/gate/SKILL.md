@@ -96,7 +96,7 @@ Additional checks follow actual changed inputs:
 - Hook changes run `python3 scripts/test-claude-hooks.py`; configuration-validator
   changes run `python3 scripts/test-claude-config.py` as well.
 
-Commit, push and PR creation still require the user's request.
+Commit verified task changes locally without asking. Push and PR creation still require the user's request.
 
 ## Commands
 
