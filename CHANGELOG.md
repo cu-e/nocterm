@@ -1,5 +1,38 @@
 # Changelog
 
+## [4.2.1](https://github.com/cu-e/nocterm/compare/v4.2.0...v4.2.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* **deps:** replace chrono in application time paths ([8affb09](https://github.com/cu-e/nocterm/commit/8affb09b44c14c9bab0b75efe6ac011e053c45fd))
+* **deps:** update url and curve25519-dalek ([aa13694](https://github.com/cu-e/nocterm/commit/aa1369477679a4630d97e7fb9f1f6a31ecaf2680))
+
+
+### Performance
+
+* **agent:** streamline chat streaming and attachments ([2e6908f](https://github.com/cu-e/nocterm/commit/2e6908f63d031dafa00e609537dd93e34b96dcf0))
+* **connections:** streamline catalog and hub synchronization ([3d6e392](https://github.com/cu-e/nocterm/commit/3d6e3927f2744b5a0f2410cfac0e2bbd3b570177))
+* **files:** bound explorer and container presentation ([74ac8ad](https://github.com/cu-e/nocterm/commit/74ac8addc0d8f43784948b2a470fd20b663578f3))
+* **gpui:** drive selection scrolling with window frames ([714a14e](https://github.com/cu-e/nocterm/commit/714a14e693c218b23b6b5110c08e3eb15919aafe))
+* **monitor-ui:** reduce collection and graph work ([963fceb](https://github.com/cu-e/nocterm/commit/963fceb83576cdb6f62269addb0aaec0813cd5e6))
+* **plugin-host:** reduce guest execution and render overhead ([fe998ce](https://github.com/cu-e/nocterm/commit/fe998ce1f7f99ea27460c46bddd5c197bec4f085))
+* **settings-ui:** avoid repeated settings and theme projections ([2fafcc1](https://github.com/cu-e/nocterm/commit/2fafcc1a37b0244f797e78a00e7cc3e5da1e49a2))
+* **ssh:** streamline transport and native process work ([0d24efc](https://github.com/cu-e/nocterm/commit/0d24efce1e3ab5a9850d5a0a20c498b062241b69))
+* **terminal:** reduce input and scrollback processing ([f2f01eb](https://github.com/cu-e/nocterm/commit/f2f01eb59cfb187baff0dce0ecf70411667f60d6))
+* **ui:** virtualize chat history and reuse terminal render work ([74d043f](https://github.com/cu-e/nocterm/commit/74d043faec2d8170bb8e480da4366b93c3c4beee))
+* **vault-ui:** reduce credential and device unlock overhead ([f19ef1c](https://github.com/cu-e/nocterm/commit/f19ef1c602ff549ee9f591932593eddf2e89af0d))
+* **vendor:** optimize rendering and terminal primitives ([c19ffef](https://github.com/cu-e/nocterm/commit/c19ffef33c0116b7f444f3adcda83e64a5482cad))
+* **workspace:** streamline layout and tab publications ([f4066e4](https://github.com/cu-e/nocterm/commit/f4066e448449c85b4ed98dbb69a04242e838fd6a))
+
+
+### Documentation
+
+* **agents:** commit verified task changes autonomously ([c5cf3a7](https://github.com/cu-e/nocterm/commit/c5cf3a77dc6f095d9985565753a65ee1fff4b6cd))
+* **agents:** enforce post-change performance review ([f605a74](https://github.com/cu-e/nocterm/commit/f605a74810ffe29369164bc8fa1afa4ef4e5a828))
+* **architecture:** record optimized ownership contracts ([d1fa21e](https://github.com/cu-e/nocterm/commit/d1fa21e87a6cdac6ee1073dc25f315b08aed077f))
+* **plugin-sdk:** fix context documentation link ([2d210f6](https://github.com/cu-e/nocterm/commit/2d210f6537474cdfaecce499218d4fc8b522f903))
+
 ## [4.2.0](https://github.com/cu-e/nocterm/compare/v4.1.1...v4.2.0) (2026-11-15)
 
 
