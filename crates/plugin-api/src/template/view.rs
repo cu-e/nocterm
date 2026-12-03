@@ -10,11 +10,14 @@ use nocterm_plugin_model::SettingsSchema;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use super::{Context, MAX_PLACEHOLDERS, Output, Placeholder, Scope, Template, TemplateError};
+use super::{
+    MAX_PLACEHOLDERS, Output, Placeholder, Scope, Template, TemplateError, eval::EvalContext,
+};
 use crate::{
     Glyph, LimitError, MAX_BADGE, MAX_BUTTON, MAX_DEPTH, MAX_LIST_ITEMS, MAX_NODE_KEY, MAX_NODES,
-    MAX_TEXT, MIN_REFRESH_MS, Node, NodeKind, Refresh, Snapshot, Tone, View, ViewError,
-    capability::Capability, capability::notifications::Own, error::key_syntax, sanitize_display,
+    MAX_TEXT, MIN_REFRESH_MS, Node, NodeKind, Refresh, Snapshot, SnapshotRef, Tone, View,
+    ViewError, capability::Capability, capability::notifications::Own, error::key_syntax,
+    sanitize_display,
 };
 
 /// The kinds of node an author writes.
@@ -260,11 +263,12 @@ impl ViewTemplate {
     ///
     /// List expansion counts toward the node limit before a node is made.
     pub fn render(&self, snapshot: &Snapshot) -> Result<View, RenderError> {
+        self.render_borrowed(snapshot.into())
+    }
+
+    pub(crate) fn render_borrowed(&self, snapshot: SnapshotRef<'_>) -> Result<View, RenderError> {
         let mut nodes = Vec::new();
-        let cx = Context {
-            snapshot,
-            item: None,
-        };
+        let cx = EvalContext::from(snapshot);
         for (index, entry) in self.entries.iter().enumerate() {
             if entry.parent.is_none() {
                 self.emit(index, None, &cx, &mut nodes)?;
@@ -281,7 +285,7 @@ impl ViewTemplate {
         &self,
         index: usize,
         parent: Option<u16>,
-        cx: &Context<'_>,
+        cx: &EvalContext<'_>,
         out: &mut Vec<Node>,
     ) -> Result<(), RenderError> {
         let entry = &self.entries[index];
@@ -291,14 +295,14 @@ impl ViewTemplate {
         }
         out.push(entry.node(parent, cx));
         if matches!(entry.content, Content::List { each: true }) {
-            let items = match cx.snapshot.observation(Own::ID) {
+            let items = match cx.observations.get(Own::ID) {
                 Some(Ok(crate::Observed::Notices(notices))) => notices.0.as_slice(),
                 _ => &[],
             };
             for item in items.iter().take(MAX_LIST_ITEMS) {
-                let inner = Context {
-                    snapshot: cx.snapshot,
+                let inner = EvalContext {
                     item: Some(item),
+                    ..*cx
                 };
                 for child in &self.children[index] {
                     self.emit(*child, Some(at), &inner, out)?;
@@ -355,25 +359,25 @@ impl Entry {
         own + usize::from(self.tone_when.is_some())
     }
 
-    fn node(&self, parent: Option<u16>, cx: &Context<'_>) -> Node {
+    fn node(&self, parent: Option<u16>, cx: &EvalContext<'_>) -> Node {
         let kind = match &self.content {
             Content::Row => NodeKind::Row,
             Content::Column => NodeKind::Column,
             Content::Text(template) => {
-                NodeKind::Text(sanitize_display(&template.render(cx), MAX_TEXT))
+                NodeKind::Text(sanitize_display(&template.render_borrowed(cx), MAX_TEXT))
             }
             Content::Icon(icon) => NodeKind::Icon(*icon),
             Content::Meter(value) => {
-                let percent = value.number(cx).unwrap_or(0.0).clamp(0.0, 100.0);
+                let percent = value.number_borrowed(cx).unwrap_or(0.0).clamp(0.0, 100.0);
                 NodeKind::Meter(percent as u8)
             }
             Content::Badge(template) => {
-                NodeKind::Badge(sanitize_display(&template.render(cx), MAX_BADGE))
+                NodeKind::Badge(sanitize_display(&template.render_borrowed(cx), MAX_BADGE))
             }
             Content::Button(template) => {
-                NodeKind::Button(sanitize_display(&template.render(cx), MAX_BUTTON))
+                NodeKind::Button(sanitize_display(&template.render_borrowed(cx), MAX_BUTTON))
             }
-            Content::Toggle(value) => NodeKind::Toggle(value.switch(cx).unwrap_or(false)),
+            Content::Toggle(value) => NodeKind::Toggle(value.switch_borrowed(cx).unwrap_or(false)),
             Content::List { .. } => NodeKind::List,
             Content::Divider => NodeKind::Divider,
             Content::Spacer => NodeKind::Spacer,
@@ -382,10 +386,10 @@ impl Entry {
                 count,
                 folded,
             } => NodeKind::Section {
-                title: sanitize_display(&title.render(cx), MAX_BUTTON),
+                title: sanitize_display(&title.render_borrowed(cx), MAX_BUTTON),
                 count: count
                     .as_ref()
-                    .map(|count| sanitize_display(&count.render(cx), MAX_BADGE)),
+                    .map(|count| sanitize_display(&count.render_borrowed(cx), MAX_BADGE)),
                 folded: *folded,
             },
             Content::Item {
@@ -393,27 +397,27 @@ impl Entry {
                 detail,
                 icon,
             } => NodeKind::Item {
-                title: sanitize_display(&title.render(cx), MAX_TEXT),
+                title: sanitize_display(&title.render_borrowed(cx), MAX_TEXT),
                 detail: detail
                     .as_ref()
-                    .map(|detail| sanitize_display(&detail.render(cx), MAX_TEXT)),
+                    .map(|detail| sanitize_display(&detail.render_borrowed(cx), MAX_TEXT)),
                 icon: *icon,
                 selected: false,
             },
             Content::IconButton { icon, label } => NodeKind::IconButton {
                 icon: *icon,
-                label: sanitize_display(&label.render(cx), MAX_BUTTON),
+                label: sanitize_display(&label.render_borrowed(cx), MAX_BUTTON),
             },
             Content::Caption(text) => {
-                NodeKind::Caption(sanitize_display(&text.render(cx), MAX_TEXT))
+                NodeKind::Caption(sanitize_display(&text.render_borrowed(cx), MAX_TEXT))
             }
             Content::Field { label, value } => NodeKind::Field {
-                label: sanitize_display(&label.render(cx), MAX_BUTTON),
-                value: sanitize_display(&value.render(cx), MAX_TEXT),
+                label: sanitize_display(&label.render_borrowed(cx), MAX_BUTTON),
+                value: sanitize_display(&value.render_borrowed(cx), MAX_TEXT),
             },
         };
         let tone = match &self.tone_when {
-            Some(expression) => expression.tone(cx).unwrap_or(Tone::Muted),
+            Some(expression) => expression.tone_borrowed(cx).unwrap_or(Tone::Muted),
             None => self.tone,
         };
         Node {

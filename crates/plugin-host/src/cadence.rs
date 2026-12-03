@@ -37,35 +37,39 @@ impl Cadence {
         call: &crate::Call,
         now: Instant,
     ) -> Result<(), u32> {
+        let matches_call = |(window, plugin, local): &(WindowId, PluginId, LocalId)| {
+            *window == call.window && plugin == &call.plugin && local == &call.local
+        };
         self.waiting
             .retain(|(_, seen)| now.saturating_duration_since(*seen) < Duration::from_secs(2));
-        let key = (call.window, call.plugin.clone(), call.local.clone());
-        if let Some((_, seen)) = self.waiting.iter_mut().find(|(waiting, _)| *waiting == key) {
+        let queued = self
+            .waiting
+            .iter_mut()
+            .find(|(waiting, _)| matches_call(waiting));
+        let queued = if let Some((_, seen)) = queued {
             *seen = now;
-        }
-        if self.waiting.front().is_some_and(|(first, _)| *first != key) {
-            self.wait_for(key, now);
-            return Err(100);
-        }
-        match self.admit_render(now) {
-            Ok(()) => {
-                if self.waiting.front().is_some_and(|(first, _)| *first == key) {
-                    self.waiting.pop_front();
-                }
-                Ok(())
-            }
-            Err(wait) => {
-                self.wait_for(key, now);
-                Err(wait)
-            }
-        }
-    }
-    fn wait_for(&mut self, key: (WindowId, PluginId, LocalId), now: Instant) {
-        if !self.waiting.iter().any(|(waiting, _)| *waiting == key)
-            && self.waiting.len() < MAX_SAMPLES
+            true
+        } else {
+            false
+        };
+        let result = if self
+            .waiting
+            .front()
+            .is_some_and(|(first, _)| !matches_call(first))
         {
+            Err(100)
+        } else {
+            self.admit_render(now)
+        };
+        if result.is_ok() {
+            if queued {
+                self.waiting.pop_front();
+            }
+        } else if !queued && self.waiting.len() < MAX_SAMPLES {
+            let key = (call.window, call.plugin.clone(), call.local.clone());
             self.waiting.push_back((key, now));
         }
+        result
     }
     /// The last sample if it is younger than the cadence, else a fresh one from `read`.
     ///

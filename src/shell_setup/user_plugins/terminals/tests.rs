@@ -107,3 +107,5 @@ fn a_half_typed_line_is_not_a_clean_prompt_until_it_is_cleared(cx: &mut TestAppC
         [b"\x08 \x08\x08 \x08".as_slice(), READY].concat()
     );
 }
+
+mod files_bridge;

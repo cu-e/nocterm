@@ -9,7 +9,7 @@ use std::{
 
 use nocterm_plugin_api::{
     PluginNet,
-    capability::net::{MAX_RESPONSE, Method, NetCall, Origin},
+    capability::net::{MAX_BYTES_RESPONSE, MAX_RESPONSE, Method, NetCall, Origin},
 };
 
 use crate::HttpPluginNet;
@@ -70,6 +70,17 @@ fn reply_with(body: &[u8]) -> Vec<u8> {
     reply
 }
 
+fn chunked_reply(body: &[u8]) -> Vec<u8> {
+    let mut reply = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    for chunk in body.chunks(4 * 1024) {
+        write!(reply, "{:x}\r\n", chunk.len()).unwrap();
+        reply.extend_from_slice(chunk);
+        reply.extend_from_slice(b"\r\n");
+    }
+    reply.extend_from_slice(b"0\r\n\r\n");
+    reply
+}
+
 #[test]
 fn a_bytes_request_sends_raw_bytes_and_answers_with_base64_of_every_byte() {
     let binary: Vec<u8> = (0..=255).collect();
@@ -91,13 +102,31 @@ fn a_bytes_request_sends_raw_bytes_and_answers_with_base64_of_every_byte() {
 
 #[test]
 fn a_bytes_answer_larger_than_its_limit_is_refused_and_not_cut() {
-    let large = vec![b'x'; nocterm_plugin_api::capability::net::MAX_BYTES_RESPONSE + 1];
-    let (origin, _seen) = serve_bytes(reply_with(&large));
-    let mut read = call(&origin, Method::Get, "/files/contents?file=/big", None);
-    read.bytes = true;
-    let answer = HttpPluginNet::new().send(&read);
-    assert_eq!(answer.status, 0);
-    assert!(answer.body.contains("larger than"), "{}", answer.body);
+    let large = vec![b'x'; MAX_BYTES_RESPONSE + 1];
+    for reply in [reply_with(&large), chunked_reply(&large)] {
+        let (origin, _seen) = serve_bytes(reply);
+        let mut read = call(&origin, Method::Get, "/files/contents?file=/big", None);
+        read.bytes = true;
+        let answer = HttpPluginNet::new().send(&read);
+        assert_eq!(answer.status, 0);
+        assert!(answer.body.contains("larger than"), "{}", answer.body);
+    }
+}
+
+#[test]
+fn a_binary_body_at_the_limit_is_delivered_whole() {
+    let body: Vec<u8> = (0..=255).cycle().take(MAX_BYTES_RESPONSE).collect();
+    for reply in [reply_with(&body), chunked_reply(&body)] {
+        let (origin, _) = serve_bytes(reply);
+        let mut read = call(&origin, Method::Get, "/body", None);
+        read.bytes = true;
+        let answer = HttpPluginNet::new().send(&read);
+        assert_eq!(answer.status, 200);
+        assert_eq!(
+            nocterm_plugin_api::base64::decode(&answer.body),
+            Some(body.clone())
+        );
+    }
 }
 
 #[test]
@@ -131,18 +160,34 @@ fn a_redirect_is_answered_as_it_came_and_never_followed() {
 
 #[test]
 fn an_answer_is_cut_at_the_response_limit() {
-    let body: &'static str = Box::leak(
-        format!(
-            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}",
-            MAX_RESPONSE + 10,
-            "x".repeat(MAX_RESPONSE + 10)
-        )
-        .into_boxed_str(),
-    );
-    let (origin, _) = serve_once(body);
-    let answer = HttpPluginNet::new().send(&call(&origin, Method::Get, "/big", None));
+    let mut body = vec![b'x'; MAX_RESPONSE - 1];
+    body.extend_from_slice("界".as_bytes());
+    for reply in [reply_with(&body), chunked_reply(&body)] {
+        let (origin, _) = serve_bytes(reply);
+        let answer = HttpPluginNet::new().send(&call(&origin, Method::Get, "/big", None));
+        assert_eq!(answer.status, 200);
+        assert_eq!(answer.body, String::from_utf8_lossy(&body[..MAX_RESPONSE]));
+    }
+}
+
+#[test]
+fn a_body_delimited_by_connection_close_keeps_every_byte() {
+    let message = "hello 界".repeat(8 * 1024);
+    let mut reply = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n".to_vec();
+    reply.extend_from_slice(message.as_bytes());
+    let (origin, _) = serve_bytes(reply);
+    let answer = HttpPluginNet::new().send(&call(&origin, Method::Get, "/body", None));
     assert_eq!(answer.status, 200);
-    assert_eq!(answer.body.len(), MAX_RESPONSE);
+    assert_eq!(answer.body, message);
+}
+
+#[test]
+fn a_body_that_breaks_off_early_reports_failure() {
+    let (origin, _) =
+        serve_once("HTTP/1.1 200 OK\r\nContent-Length: 262144\r\nConnection: close\r\n\r\na");
+    let answer = HttpPluginNet::new().send(&call(&origin, Method::Get, "/body", None));
+    assert_eq!(answer.status, 0);
+    assert!(answer.body.starts_with("the answer broke off"));
 }
 
 #[test]
@@ -162,4 +207,67 @@ fn an_unreachable_server_is_a_status_zero_answer_in_plain_words() {
     let answer = HttpPluginNet::new().send(&call(&origin, Method::Get, "/x", None));
     assert_eq!(answer.status, 0);
     assert!(!answer.body.contains("127.0.0.1"), "{}", answer.body);
+}
+
+fn concurrent_reads(
+    client: &HttpPluginNet,
+    reply: &[u8],
+    expected: &str,
+    workers: usize,
+) -> std::time::Duration {
+    let calls: Vec<_> = (0..workers)
+        .map(|_| {
+            let (origin, received) = serve_bytes(reply.to_vec());
+            (call(&origin, Method::Get, "/body", None), received)
+        })
+        .collect();
+    let ready = std::sync::Barrier::new(workers);
+    thread::scope(|scope| {
+        let jobs: Vec<_> = calls
+            .into_iter()
+            .map(|(call, received)| {
+                let ready = &ready;
+                scope.spawn(move || {
+                    ready.wait();
+                    let start = std::time::Instant::now();
+                    let answer = client.send(&call);
+                    let elapsed = start.elapsed();
+                    assert_eq!(answer.status, 200);
+                    assert_eq!(answer.body, expected);
+                    assert!(received.recv().unwrap().starts_with("GET /body "));
+                    elapsed
+                })
+            })
+            .collect();
+        jobs.into_iter()
+            .map(|job| job.join().unwrap())
+            .max()
+            .unwrap()
+    })
+}
+
+#[test]
+#[ignore = "release measurement of real fixed-length and streaming responses"]
+fn measure_plugin_http_body_reads() {
+    const REPEATS: usize = 11;
+    let client = HttpPluginNet::new();
+    let body = "x".repeat(MAX_RESPONSE);
+    for (framing, reply) in [
+        ("length", reply_with(body.as_bytes())),
+        ("chunked", chunked_reply(body.as_bytes())),
+    ] {
+        for workers in [1, 8] {
+            let mut samples = [std::time::Duration::ZERO; REPEATS];
+            for sample in &mut samples {
+                *sample = concurrent_reads(&client, &reply, &body, workers);
+            }
+            samples.sort_unstable();
+            writeln!(
+                std::io::stdout().lock(),
+                "framing={framing} requests={workers} median_batch_request={:?}",
+                samples[REPEATS / 2]
+            )
+            .unwrap();
+        }
+    }
 }

@@ -1,4 +1,4 @@
-//! A status bar widget asks its plugin for a view only while the bar draws it.
+//! Refresh and event delivery for user contributions as their visibility changes.
 use std::{cell::Cell, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::test::TestWindowExt as _;
@@ -23,6 +23,9 @@ use super::{
     views::UserPluginWidget,
 };
 use crate::shell_setup::{UserPluginMode, UserShell, plugin_catalog};
+
+mod panel_visibility;
+mod refresh_burst;
 
 struct Noon;
 impl WallClock for Noon {

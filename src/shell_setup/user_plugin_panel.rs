@@ -50,6 +50,7 @@ pub(super) fn attach(
         if matches!(
             event,
             nocterm_workspace::WorkspaceEvent::PanelVisibilityChanged
+                | nocterm_workspace::WorkspaceEvent::PanelSelectionChanged
                 | nocterm_workspace::WorkspaceEvent::ContextChanged
         ) {
             let driver = deferred.clone();

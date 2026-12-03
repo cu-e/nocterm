@@ -19,39 +19,26 @@ const BAR_SLOTS: usize = 28;
 /// How much of a series' colour its fill keeps.
 const FILL: f32 = 0.18;
 
-/// One series and the colour it is drawn in.
-pub(crate) struct Line {
-    pub(crate) values: Vec<u32>,
-    pub(crate) color: Hsla,
-}
-
-/// The chart of `lines`, from 0 to `max` (the largest value when `None`), its width holding
+/// The chart of `series`, from 0 to `max` (the largest value when `None`), its width holding
 /// `span` values (the longest series when `None`). A panel draws it full width in a light
 /// frame; a bar draws a short line of its newest values.
 pub(crate) fn chart(
     kind: FrameKind,
-    lines: Vec<Line>,
+    series: &[Vec<u32>],
+    colors: [Hsla; 2],
     max: Option<u32>,
     span: Option<u16>,
     frame: Hsla,
 ) -> AnyElement {
-    let longest = lines
-        .iter()
-        .map(|line| line.values.len())
-        .max()
-        .unwrap_or(0);
-    let mut slots = span.map_or(longest, usize::from).max(1);
+    let mut slots = span
+        .map(usize::from)
+        .unwrap_or_else(|| series.iter().map(Vec::len).max().unwrap_or(0))
+        .max(1);
     if matches!(kind, FrameKind::Bar | FrameKind::Strip) {
         slots = slots.min(BAR_SLOTS);
     }
     let top = max
-        .unwrap_or_else(|| {
-            lines
-                .iter()
-                .flat_map(|line| line.values.iter().copied())
-                .max()
-                .unwrap_or(0)
-        })
+        .unwrap_or_else(|| series.iter().flatten().copied().max().unwrap_or(0))
         .max(1);
     let panel = kind == FrameKind::Panel;
     div()
@@ -70,15 +57,21 @@ pub(crate) fn chart(
                 .border_1()
                 .border_color(frame.opacity(0.4))
         })
-        .children(lines.iter().map(|line| layer(line, slots, top)))
+        .children(
+            series
+                .iter()
+                .zip(colors)
+                .map(|(values, color)| layer(values, color, slots, top)),
+        )
         .into_any_element()
 }
 
 /// One series over the whole chart: a slot per value, right-aligned, each filled to its value
 /// with the line along its top.
-fn layer(line: &Line, slots: usize, top: u32) -> AnyElement {
-    let shown = &line.values[line.values.len().saturating_sub(slots)..];
+fn layer(values: &[u32], color: Hsla, slots: usize, top: u32) -> AnyElement {
+    let shown = &values[values.len().saturating_sub(slots)..];
     let width = relative(1. / slots as f32);
+    let fill = color.opacity(FILL);
     div()
         .absolute()
         .inset_0()
@@ -93,9 +86,9 @@ fn layer(line: &Line, slots: usize, top: u32) -> AnyElement {
                 .w(width)
                 .h(relative(height))
                 .min_h(px(1.))
-                .bg(line.color.opacity(FILL))
+                .bg(fill)
                 .border_t_1()
-                .border_color(line.color)
+                .border_color(color)
         }))
         .into_any_element()
 }

@@ -213,6 +213,34 @@ fn waiting_contributions_get_a_turn_before_a_busy_window_renders_again(cx: &mut 
 }
 
 #[gpui::test]
+fn retrying_keeps_a_contributions_place_until_it_stops_retrying(cx: &mut TestAppContext) {
+    let rig = Rig::new(cx);
+    rig.installed(cx);
+    for _ in 0..MAX_RENDERS_PER_SECOND {
+        rig.render("face", cx).unwrap();
+    }
+    let mut other = rig.call("face");
+    other.window = super::rig::windows(cx)[1];
+    let render_other = |cx: &mut TestAppContext| {
+        rig.host
+            .update(cx, |host, cx| host.render(&other, &rig.providers, cx))
+    };
+    assert!(matches!(render_other(cx), Err(CallError::Throttled { .. })));
+
+    cx.executor().advance_clock(Duration::from_millis(750));
+    assert!(matches!(render_other(cx), Err(CallError::Throttled { .. })));
+
+    cx.executor().advance_clock(Duration::from_millis(1_250));
+    assert!(matches!(
+        rig.render("face", cx),
+        Err(CallError::Throttled { .. })
+    ));
+
+    cx.executor().advance_clock(Duration::from_millis(750));
+    rig.render("face", cx).unwrap();
+}
+
+#[gpui::test]
 fn renders_are_capped_across_plugins_and_come_back_each_second(cx: &mut TestAppContext) {
     let rig = Rig::new(cx);
     rig.installed(cx);

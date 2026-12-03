@@ -5,13 +5,14 @@
 //! answer. Paths are checked before the plugin is asked, contents travel as base64 and are
 //! bounded on both ways, and nothing here touches a file of this computer.
 
-use futures::{
-    SinkExt as _,
-    channel::{mpsc, oneshot},
-};
+use std::sync::{Arc, Mutex, Weak};
+
+use futures::channel::{mpsc, oneshot};
 use nocterm_plugin_api::{
     base64,
-    capability::files::{FileAnswer, FileEntry, FileFailure, FileOp, MAX_FILE_BYTES},
+    capability::files::{
+        FileAnswer, FileEntry, FileFailure, FileOp, MAX_FILE_BYTES, MAX_FILE_REQUESTS,
+    },
 };
 use nocterm_session::{
     DirEntry, EntryKind, FileMetadata, FsCapabilities, FsError, FsFuture, RemoteFs,
@@ -33,25 +34,67 @@ impl Asked {
 /// The file system of one plugin terminal. Cloning it shares the way to the plugin.
 #[derive(Clone)]
 pub(super) struct PluginFs {
-    asks: mpsc::Sender<Asked>,
+    mailbox: Arc<Mutex<Mailbox>>,
+}
+
+struct Mailbox {
+    sender: mpsc::Sender<Asked>,
+    live: usize,
+}
+
+/// Releases admission when the caller receives an answer or drops its future.
+struct Slot(Arc<Mutex<Mailbox>>);
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .live -= 1;
+    }
 }
 
 impl PluginFs {
-    pub(super) fn new(asks: mpsc::Sender<Asked>) -> Self {
-        Self { asks }
+    pub(super) fn channel() -> (Self, mpsc::Receiver<Asked>) {
+        // A futures mpsc sender has one reserved slot in addition to the buffer.
+        let (sender, receiver) = mpsc::channel(MAX_FILE_REQUESTS - 1);
+        let fs = Self {
+            mailbox: Arc::new(Mutex::new(Mailbox { sender, live: 0 })),
+        };
+        (fs, receiver)
     }
 
-    /// Asks the plugin and waits for its answer. A path the host would not ask about is refused
-    /// here, and a closed tab or a plugin that never answers is an error.
-    async fn ask(mut self, op: FileOp) -> Result<FileAnswer, FsError> {
+    fn send(&self, asked: Asked) -> Result<Slot, FsError> {
+        let over_limit =
+            || FsError::Other("too many plugin file requests are waiting for an answer".into());
+        let mut mailbox = self
+            .mailbox
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if mailbox.sender.is_closed() {
+            return Err(FsError::NotConnected);
+        }
+        if mailbox.live >= MAX_FILE_REQUESTS {
+            return Err(over_limit());
+        }
+        mailbox.sender.try_send(asked).map_err(|error| {
+            if error.is_full() {
+                over_limit()
+            } else {
+                FsError::NotConnected
+            }
+        })?;
+        mailbox.live += 1;
+        Ok(Slot(self.mailbox.clone()))
+    }
+
+    /// Validates before enqueueing and keeps the slot through the reply.
+    async fn ask(self, op: FileOp) -> Result<FileAnswer, FsError> {
         op.check().map_err(|error| {
             FsError::Other(format!("not a path the plugin is asked about: {error}"))
         })?;
         let (reply, answer) = oneshot::channel();
-        self.asks
-            .send(Asked { op, reply })
-            .await
-            .map_err(|_| FsError::NotConnected)?;
+        let _slot = self.send(Asked { op, reply })?;
         answer
             .await
             .map_err(|_| FsError::Other("the plugin did not answer".into()))
@@ -238,8 +281,7 @@ impl RemoteFs for PluginFs {
             fs: self.clone(),
             path: path.to_owned(),
             create: mode == UploadMode::Create,
-            bytes: Vec::new(),
-            published: false,
+            contents: UploadContents::Writable(UploadBytes::Contiguous(Vec::new())),
         };
         Box::pin(async move { Ok(Box::new(upload) as Box<dyn RemoteUpload>) })
     }
@@ -254,8 +296,18 @@ struct Downloaded {
 impl RemoteDownload for Downloaded {
     fn read(&mut self, max_bytes: usize) -> FsFuture<Vec<u8>> {
         let end = self.bytes.len().min(self.at.saturating_add(max_bytes));
-        let chunk = self.bytes[self.at..end].to_vec();
-        self.at = end;
+        let chunk = if self.at == 0 && end == self.bytes.len() {
+            std::mem::take(&mut self.bytes)
+        } else {
+            let chunk = self.bytes[self.at..end].to_vec();
+            if end == self.bytes.len() {
+                self.bytes = Vec::new();
+                self.at = 0;
+            } else {
+                self.at = end;
+            }
+            chunk
+        };
         Box::pin(async move { Ok(chunk) })
     }
 
@@ -269,46 +321,164 @@ struct Upload {
     fs: PluginFs,
     path: String,
     create: bool,
-    bytes: Vec<u8>,
-    published: bool,
+    contents: UploadContents,
 }
 
-impl Upload {
-    fn publish(&mut self, path: String) -> FsFuture<String> {
-        if self.published {
-            return Box::pin(async { Err(FsError::Other("the upload was published".into())) });
+/// Once sealed, only a definite Create collision returns the bytes for a name retry.
+enum UploadContents {
+    Writable(UploadBytes),
+    Sealed(Arc<SealedBytes>),
+}
+
+type SealedBytes = Mutex<Option<UploadBytes>>;
+
+/// Keep a bounded first batch in its original buffers until a later write needs them joined.
+enum UploadBytes {
+    Contiguous(Vec<u8>),
+    Batch { chunks: Vec<Vec<u8>>, len: usize },
+}
+
+impl UploadBytes {
+    fn len(&self) -> usize {
+        match self {
+            Self::Contiguous(bytes) => bytes.len(),
+            Self::Batch { len, .. } => *len,
         }
-        self.published = true;
+    }
+
+    fn into_contiguous(self) -> Vec<u8> {
+        match self {
+            Self::Contiguous(bytes) => bytes,
+            Self::Batch { chunks, len } => {
+                let mut bytes = Vec::with_capacity(len);
+                for chunk in chunks {
+                    bytes.extend_from_slice(&chunk);
+                }
+                bytes
+            }
+        }
+    }
+
+    fn contiguous(&mut self) -> &mut Vec<u8> {
+        if matches!(self, Self::Batch { .. }) {
+            let staged = std::mem::replace(self, Self::Contiguous(Vec::new()));
+            *self = Self::Contiguous(staged.into_contiguous());
+        }
+        let Self::Contiguous(bytes) = self else {
+            unreachable!()
+        };
+        bytes
+    }
+}
+
+fn publish(
+    fs: PluginFs,
+    path: String,
+    create: bool,
+    bytes: UploadBytes,
+    retry: Option<Weak<SealedBytes>>,
+) -> FsFuture<String> {
+    Box::pin(async move {
+        // The detached operation may outlive its upload handle before it starts.
+        if retry
+            .as_ref()
+            .is_some_and(|stage| stage.strong_count() == 0)
+        {
+            return Err(sealed_error());
+        }
+        let data = match &bytes {
+            UploadBytes::Contiguous(bytes) => base64::encode(bytes),
+            UploadBytes::Batch { chunks, .. } => base64::encode_segments(chunks),
+        };
         let op = FileOp::Write {
             path: path.clone(),
-            data: base64::encode(&self.bytes),
-            create: self.create,
+            data,
+            create,
         };
-        let fs = self.fs.clone();
-        Box::pin(async move {
-            match fs.ask(op).await? {
-                FileAnswer::Done => Ok(path),
-                FileAnswer::Failed(failure) => Err(failed(failure, &path)),
-                _ => Err(unexpected()),
+        let retained = retry.filter(|_| create).map(|retry| (retry, bytes));
+        match fs.ask(op).await? {
+            FileAnswer::Done => Ok(path),
+            FileAnswer::Failed(failure) => {
+                if matches!(failure, FileFailure::AlreadyExists)
+                    && let Some((retry, bytes)) = retained
+                    && let Some(retry) = retry.upgrade()
+                {
+                    *retry.lock().unwrap_or_else(|error| error.into_inner()) = Some(bytes);
+                }
+                Err(failed(failure, &path))
             }
-        })
+            _ => Err(unexpected()),
+        }
+    })
+}
+
+fn sealed_error() -> FsError {
+    FsError::Other("the upload is sealed or has already been published".into())
+}
+
+fn upload_size_error() -> FsError {
+    FsError::Other(format!(
+        "a plugin's files hold at most {} KiB",
+        MAX_FILE_BYTES / 1024
+    ))
+}
+
+fn append(contents: &mut Vec<u8>, bytes: Vec<u8>) {
+    if contents.is_empty() && !bytes.is_empty() && bytes.capacity() <= MAX_FILE_BYTES {
+        *contents = bytes;
+    } else {
+        contents.extend_from_slice(&bytes);
     }
 }
 
 impl RemoteUpload for Upload {
     fn write(&mut self, bytes: Vec<u8>) -> FsFuture<()> {
-        if self.published {
-            return Box::pin(async { Err(FsError::Other("the upload was published".into())) });
+        let UploadContents::Writable(contents) = &mut self.contents else {
+            return Box::pin(async { Err(sealed_error()) });
+        };
+        if bytes.len() > MAX_FILE_BYTES - contents.len() {
+            return Box::pin(async { Err(upload_size_error()) });
         }
-        if self.bytes.len() + bytes.len() > MAX_FILE_BYTES {
+        append(contents.contiguous(), bytes);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn write_batch(&mut self, mut chunks: Vec<Vec<u8>>) -> FsFuture<()> {
+        if chunks.is_empty() {
+            return Box::pin(async { Ok(()) });
+        }
+        if chunks.len() > 8 || chunks.iter().any(|chunk| chunk.len() > 32 * 1024) {
             return Box::pin(async {
-                Err(FsError::Other(format!(
-                    "a plugin's files hold at most {} KiB",
-                    MAX_FILE_BYTES / 1024
-                )))
+                Err(FsError::Other("upload batch exceeds 8 × 32 KiB".into()))
             });
         }
-        self.bytes.extend_from_slice(&bytes);
+        let UploadContents::Writable(contents) = &mut self.contents else {
+            return Box::pin(async { Err(sealed_error()) });
+        };
+        let additional = chunks.iter().map(Vec::len).sum::<usize>();
+        if additional > MAX_FILE_BYTES - contents.len() {
+            return Box::pin(async { Err(upload_size_error()) });
+        }
+        if let [chunk] = chunks.as_mut_slice() {
+            append(contents.contiguous(), std::mem::take(chunk));
+        } else if contents.len() == 0
+            && chunks.capacity() <= 8
+            && chunks
+                .iter()
+                .try_fold(0usize, |total, chunk| total.checked_add(chunk.capacity()))
+                .is_some_and(|capacity| capacity <= MAX_FILE_BYTES)
+        {
+            *contents = UploadBytes::Batch {
+                chunks,
+                len: additional,
+            };
+        } else {
+            let contents = contents.contiguous();
+            contents.reserve_exact(additional);
+            for chunk in chunks {
+                contents.extend_from_slice(&chunk);
+            }
+        }
         Box::pin(async { Ok(()) })
     }
 
@@ -316,14 +486,42 @@ impl RemoteUpload for Upload {
         if !nocterm_session::fs::valid_publication_name(&name) {
             return Box::pin(async { Err(FsError::Other("not a file name".into())) });
         }
-        let parent = nocterm_session::fs::path::parent(&self.path).to_owned();
-        let path = nocterm_session::fs::path::join(&parent, &name);
-        self.publish(path)
+        let parent = nocterm_session::fs::path::parent(&self.path);
+        let path = nocterm_session::fs::path::join(parent, &name);
+        let (bytes, retry) = match &mut self.contents {
+            UploadContents::Writable(contents) => {
+                let bytes = std::mem::replace(contents, UploadBytes::Contiguous(Vec::new()));
+                let retry = Arc::new(Mutex::new(None));
+                let weak = Arc::downgrade(&retry);
+                self.contents = UploadContents::Sealed(retry);
+                (Some(bytes), weak)
+            }
+            UploadContents::Sealed(retry) => {
+                let bytes = retry
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .take();
+                (bytes, Arc::downgrade(retry))
+            }
+        };
+        let Some(bytes) = bytes else {
+            return Box::pin(async { Err(sealed_error()) });
+        };
+        publish(self.fs.clone(), path, self.create, bytes, Some(retry))
     }
 
-    fn finish(mut self: Box<Self>) -> FsFuture<String> {
-        let path = self.path.clone();
-        self.publish(path)
+    fn finish(self: Box<Self>) -> FsFuture<String> {
+        let bytes = match self.contents {
+            UploadContents::Writable(bytes) => Some(bytes),
+            UploadContents::Sealed(retry) => retry
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take(),
+        };
+        let Some(bytes) = bytes else {
+            return Box::pin(async { Err(sealed_error()) });
+        };
+        publish(self.fs, self.path, self.create, bytes, None)
     }
 
     fn cancel(self: Box<Self>) -> FsFuture<()> {

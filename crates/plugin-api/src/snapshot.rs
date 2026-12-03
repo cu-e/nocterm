@@ -95,3 +95,43 @@ impl Snapshot {
         self.observations.get(capability)
     }
 }
+
+/// Borrowed input of one host call. Runtimes can consume it before the call
+/// returns without copying the plugin's storage. Guest code still receives
+/// its own snapshot through the ABI.
+#[derive(Clone, Copy, Debug)]
+pub struct SnapshotRef<'a> {
+    pub observations: &'a BTreeMap<String, Result<Observed, HostError>>,
+    pub settings: &'a SettingValues,
+    pub storage: &'a BTreeMap<String, String>,
+    pub context: ContributionContext,
+    pub outcomes: &'a [EffectOutcome],
+    pub terminal: Option<&'a str>,
+}
+
+impl SnapshotRef<'_> {
+    /// Materializes this input for a runtime using the owned snapshot API.
+    pub fn to_owned(self) -> Snapshot {
+        Snapshot {
+            observations: self.observations.clone(),
+            settings: self.settings.clone(),
+            storage: self.storage.clone(),
+            context: self.context,
+            outcomes: self.outcomes.to_vec(),
+            terminal: self.terminal.map(String::from),
+        }
+    }
+}
+
+impl<'a> From<&'a Snapshot> for SnapshotRef<'a> {
+    fn from(snapshot: &'a Snapshot) -> Self {
+        Self {
+            observations: &snapshot.observations,
+            settings: &snapshot.settings,
+            storage: &snapshot.storage,
+            context: snapshot.context,
+            outcomes: &snapshot.outcomes,
+            terminal: snapshot.terminal.as_deref(),
+        }
+    }
+}

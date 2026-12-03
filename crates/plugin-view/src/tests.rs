@@ -1,12 +1,14 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    App, Bounds, FocusHandle, Hsla, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Pixels,
-    TestAppContext, VisualTestContext, WindowHandle, hsla, px,
+    App, AppContext as _, Bounds, FocusHandle, Hsla, IntoElement, KeyDownEvent, KeyUpEvent,
+    Keystroke, Pixels, TestAppContext, VisualTestContext, WindowHandle, hsla, px,
 };
-use nocterm_plugin_api::{Event, Glyph, Node, NodeKind, Tone, View};
+use nocterm_plugin_api::{Event, Glyph, Node, NodeKind, Refresh, Tone, View};
 
 use super::*;
+
+mod performance;
 
 #[derive(Clone, Default)]
 struct Harness {
@@ -113,6 +115,79 @@ fn open(
 
 fn bounds(cx: &mut VisualTestContext, selector: &'static str) -> Option<Bounds<Pixels>> {
     cx.debug_bounds(selector)
+}
+
+#[gpui::test]
+fn a_status_chart_shows_the_newest_samples_and_scales_to_the_whole_history(
+    cx: &mut TestAppContext,
+) {
+    let chart = |max| {
+        let mut history = vec![240, 180];
+        history.extend([120; 28]);
+        view(vec![node(NodeKind::Chart {
+            series: vec![history, vec![120]],
+            max,
+            span: Some(30),
+        })])
+    };
+    let (_, window, cx) = open(cx, FrameKind::Strip, chart(None));
+    let painted_series = |cx: &mut VisualTestContext| {
+        cx.update_window(*window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let fills = style().chart.map(|color| color.opacity(0.18));
+            let quads = window.painted_quads();
+            fills.map(|fill| {
+                quads
+                    .iter()
+                    .filter(|quad| quad.background.as_solid() == Some(fill))
+                    .map(|quad| quad.bounds)
+                    .collect::<Vec<_>>()
+            })
+        })
+        .unwrap()
+    };
+
+    let [primary, secondary] = painted_series(cx);
+    let [last] = secondary.as_slice() else {
+        panic!("one newest point in the second series");
+    };
+    assert!(!primary.is_empty());
+    assert!(
+        primary
+            .iter()
+            .all(|slot| { slot.bottom() == last.bottom() && slot.size.height == last.size.height })
+    );
+    let primary_width: f32 = primary.iter().map(|slot| slot.size.width.0).sum();
+    assert!((primary_width - 28. * last.size.width.0).abs() < 0.1);
+
+    show(window, chart(Some(240)), cx);
+    let [full_history_scale, _] = painted_series(cx);
+    assert_eq!(primary, full_history_scale);
+    show(window, chart(Some(120)), cx);
+    let [visible_only_scale, _] = painted_series(cx);
+    assert!(visible_only_scale[0].size.height > primary[0].size.height);
+}
+
+#[gpui::test]
+fn equal_checked_nodes_stay_quiet_and_recover_after_a_fault(cx: &mut TestAppContext) {
+    let shown = view(vec![node(NodeKind::Text("12:00".into()))]);
+    let (_, window, cx) = open(cx, FrameKind::Panel, shown.clone());
+    window
+        .update(cx, |plugin, _, cx| {
+            let refresh_only = View {
+                refresh: Some(Refresh::NextMinute),
+                ..shown.clone()
+            };
+            assert!(!plugin.show_validated(refresh_only.validated().unwrap()));
+            plugin.fault();
+            assert!(plugin.is_fault());
+            assert!(plugin.show_validated(shown.validated().unwrap()));
+            assert!(!plugin.is_fault());
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(bounds(cx, "plugin-panel").is_some());
 }
 
 fn centre(cx: &mut VisualTestContext, selector: &'static str) -> gpui::Point<Pixels> {
@@ -411,6 +486,48 @@ fn the_user_folds_a_section_without_asking_the_plugin_and_the_fold_outlives_a_ne
     assert!(
         bounds(cx, "plugin-control-0").is_some(),
         "a section that left the view starts again as the plugin asks"
+    );
+}
+
+#[gpui::test]
+fn interleaved_nodes_keep_their_parent_and_order_when_a_section_folds(cx: &mut TestAppContext) {
+    let button = |parent, key: &str| keyed(parent, key, NodeKind::Button(key.into()));
+    let (harness, _, cx) = open(
+        cx,
+        FrameKind::Panel,
+        view(vec![
+            keyed(None, "section", section_kind("Group", false)),
+            node(NodeKind::Column),
+            button(Some(0), "first"),
+            button(Some(1), "separate"),
+            button(Some(0), "second"),
+            button(None, "root"),
+        ]),
+    );
+    for (selector, key) in [
+        ("plugin-control-0", "first"),
+        ("plugin-control-1", "second"),
+        ("plugin-control-2", "separate"),
+        ("plugin-control-3", "root"),
+    ] {
+        let control = centre(cx, selector);
+        cx.simulate_click(control, Default::default());
+        assert_eq!(
+            harness.seen().last().map(|event| event.event.clone()),
+            Some(Event::Activated { key: key.into() })
+        );
+    }
+
+    let heading = centre(cx, "plugin-section-0");
+    cx.simulate_click(heading, Default::default());
+    assert!(bounds(cx, "plugin-control-2").is_none());
+    let first = centre(cx, "plugin-control-0");
+    cx.simulate_click(first, Default::default());
+    assert_eq!(
+        harness.seen().last().map(|event| event.event.clone()),
+        Some(Event::Activated {
+            key: "separate".into(),
+        })
     );
 }
 

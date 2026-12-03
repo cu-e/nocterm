@@ -13,7 +13,7 @@ use thiserror::Error;
 
 use crate::{
     ApiVersion, ContentHash, Effects, Event, LocalId, Manifest, ManifestError, PackageKind,
-    Runtime, SectionError, Snapshot, View, ViewError,
+    Runtime, SectionError, Snapshot, SnapshotRef, View, ViewError,
 };
 
 /// The largest declarative package (a TOML manifest), in bytes.
@@ -221,6 +221,25 @@ pub trait PluginInstance: Send + Sync {
         event: Event,
         snapshot: &Snapshot,
     ) -> Result<Effects, RuntimeError>;
+
+    /// Renders directly from the host's borrowed input for this call.
+    fn render_borrowed(
+        &self,
+        local: &LocalId,
+        snapshot: SnapshotRef<'_>,
+    ) -> Result<View, RuntimeError> {
+        self.render(local, &snapshot.to_owned())
+    }
+
+    /// Handles an event without requiring the host to copy its stored data.
+    fn on_event_borrowed(
+        &self,
+        local: &LocalId,
+        event: Event,
+        snapshot: SnapshotRef<'_>,
+    ) -> Result<Effects, RuntimeError> {
+        self.on_event(local, event, &snapshot.to_owned())
+    }
 }
 
 /// Sends a plugin's requests. An adapter implements it over an HTTP client: no cookies, no

@@ -144,6 +144,80 @@ fn at_most_four_requests_are_in_flight(cx: &mut TestAppContext) {
     assert!(limited, "the fifth request is refused");
 }
 
+fn start_slow_response_burst(cx: &mut TestAppContext) -> Rig {
+    let rig = connected("https://service.example", "k", cx);
+    rig.script.spend_time_on_each_response(cx.executor());
+    rig.script.answer_event(Ok(effects(
+        ["a", "b", "c", "d"]
+            .into_iter()
+            .map(|key| (Some(key), request("/x")))
+            .collect(),
+    )));
+    rig.event("face", Input::Host, Event::SettingsChanged, cx)
+        .unwrap();
+    while cx.executor().tick() {}
+    rig
+}
+
+fn response_keys(rig: &Rig) -> Vec<String> {
+    rig.script
+        .events()
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Response { key, .. } => Some(key),
+            _ => None,
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn other_events_can_run_before_a_slow_response_burst_finishes(cx: &mut TestAppContext) {
+    let rig = start_slow_response_burst(cx);
+    assert_eq!(rig.net.calls().len(), 4);
+    assert_eq!(response_keys(&rig).len(), 1);
+    rig.event("face", Input::Host, Event::SettingsChanged, cx)
+        .unwrap();
+    assert_eq!(rig.script.events().last(), Some(&Event::SettingsChanged));
+    for delivered in 2..=4 {
+        cx.executor().advance_clock(Duration::from_millis(1));
+        while cx.executor().tick() {}
+        assert_eq!(response_keys(&rig).len(), delivered);
+    }
+    let mut keys = response_keys(&rig);
+    keys.sort();
+    assert_eq!(keys, ["a", "b", "c", "d"]);
+}
+
+#[gpui::test]
+fn disabling_the_plugin_discards_ready_responses(cx: &mut TestAppContext) {
+    let rig = start_slow_response_burst(cx);
+    let delivered = response_keys(&rig);
+    assert_eq!(delivered.len(), 1);
+    let plugin = crate::test_support::plugin_id();
+    rig.host
+        .update(cx, |host, cx| host.set_enabled(&plugin, false, cx))
+        .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    while cx.executor().tick() {}
+    assert_eq!(response_keys(&rig), delivered);
+}
+
+#[gpui::test]
+fn collected_responses_keep_their_request_slots_until_delivery(cx: &mut TestAppContext) {
+    let rig = start_slow_response_burst(cx);
+    rig.script.answer_event(Ok(effects(vec![
+        (Some("e"), request("/available")),
+        (Some("f"), request("/over-limit")),
+    ])));
+    rig.event("face", Input::Host, Event::SettingsChanged, cx)
+        .unwrap();
+    while cx.executor().tick() {}
+    let calls = rig.net.calls();
+    assert_eq!(calls.len(), 5);
+    assert!(calls.iter().any(|call| call.url.ends_with("/available")));
+    assert_eq!(response_keys(&rig).len(), 1);
+}
+
 #[gpui::test]
 fn a_timer_wakes_the_plugin_once_and_a_disabled_plugin_hears_nothing(cx: &mut TestAppContext) {
     let rig = connected("https://service.example", "k", cx);

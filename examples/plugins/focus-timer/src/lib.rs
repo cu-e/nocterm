@@ -5,7 +5,7 @@
 //! snapshot, so an instance the host restarts after a fault carries on where it was.
 
 use nocterm_plugin_sdk::{
-    Cx, Plugin, ViewBuilder,
+    TypedCx, TypedPlugin, ViewBuilder,
     api::{Effects, Event, LocalId, Refresh, Tone, View},
     effect,
     observe::Clock,
@@ -21,27 +21,27 @@ const DEFAULT_GOAL: i64 = 25;
 pub struct FocusTimer;
 
 /// Minutes since the stored start, when the clock is readable and a round has started.
-fn elapsed(cx: &Cx<'_>) -> Option<i64> {
+fn elapsed(cx: &TypedCx<'_>) -> Option<i64> {
     let now = cx.observe::<Clock>().ok()?.unix_minutes;
     let start = cx.stored(START)?.parse::<i64>().ok()?;
     Some((now - start).max(0))
 }
 
-fn goal(cx: &Cx<'_>) -> i64 {
+fn goal(cx: &TypedCx<'_>) -> i64 {
     cx.setting("goal")
         .and_then(|value| value.as_number())
         .map_or(DEFAULT_GOAL, i64::from)
         .max(1)
 }
 
-fn rounds(cx: &Cx<'_>) -> u16 {
+fn rounds(cx: &TypedCx<'_>) -> u16 {
     cx.stored(ROUNDS)
         .and_then(|text| text.parse().ok())
         .unwrap_or(0)
 }
 
 impl FocusTimer {
-    fn bar(cx: &Cx<'_>) -> View {
+    fn bar(cx: &TypedCx<'_>) -> View {
         let mut view = ViewBuilder::new();
         let row = view.row(None);
         let label = match elapsed(cx) {
@@ -53,7 +53,7 @@ impl FocusTimer {
         view.build()
     }
 
-    fn panel(cx: &Cx<'_>) -> View {
+    fn panel(cx: &TypedCx<'_>) -> View {
         let mut view = ViewBuilder::new();
         let column = view.column(None);
         let goal = goal(cx);
@@ -78,7 +78,7 @@ impl FocusTimer {
         view.build()
     }
 
-    fn open(cx: &Cx<'_>) -> Effects {
+    fn open(cx: &TypedCx<'_>) -> Effects {
         let mut requests = Vec::new();
         if cx.stored(START).is_none()
             && let Ok(now) = cx.observe::<Clock>()
@@ -99,7 +99,7 @@ impl FocusTimer {
         effect::effects(requests)
     }
 
-    fn reset(cx: &Cx<'_>) -> Effects {
+    fn reset(cx: &TypedCx<'_>) -> Effects {
         let Ok(now) = cx.observe::<Clock>() else {
             return Effects::default();
         };
@@ -122,8 +122,8 @@ impl FocusTimer {
     }
 }
 
-impl Plugin for FocusTimer {
-    fn render(&mut self, cx: &mut Cx<'_>) -> View {
+impl TypedPlugin for FocusTimer {
+    fn render(&mut self, cx: &mut TypedCx<'_>) -> View {
         if cx.local().as_str() == PANEL {
             Self::panel(cx)
         } else {
@@ -131,7 +131,7 @@ impl Plugin for FocusTimer {
         }
     }
 
-    fn on_event(&mut self, cx: &mut Cx<'_>, event: &Event) -> Effects {
+    fn on_event(&mut self, cx: &mut TypedCx<'_>, event: &Event) -> Effects {
         let Event::Activated { key } = event else {
             return Effects::default();
         };
@@ -146,5 +146,6 @@ impl Plugin for FocusTimer {
 
 nocterm_plugin_sdk::export!(
     FocusTimer,
-    concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.toml")
+    concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.toml"),
+    typed,
 );

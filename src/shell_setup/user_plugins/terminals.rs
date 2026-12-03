@@ -22,13 +22,9 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
 };
 
-use futures::{
-    FutureExt as _, SinkExt as _, StreamExt as _,
-    channel::{mpsc, oneshot},
-};
+use futures::{FutureExt as _, SinkExt as _, StreamExt as _, channel::mpsc};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, BackgroundExecutor, Context, Subscription, WeakEntity,
     Window,
@@ -36,12 +32,10 @@ use gpui_kit::{
 use nocterm_plugin_api::{
     ContributionContext, Event, HostError, Kind, LocalId, Zone,
     capability::{
-        files::{
-            FILE_TIMEOUT_MS, FileAnswer, FileFailure, FileReply, MAX_FILE_REQUESTS, ServeFiles,
-        },
+        files::{FileReply, ServeFiles},
         terminals::{
             Bar, MAX_TERMINALS, Open, OpenTerminal, ShowTerminalBar, Write, WriteTerminal,
-            terminal_output,
+            terminal_output_owned,
         },
     },
 };
@@ -53,15 +47,12 @@ use nocterm_session::{
 };
 use nocterm_workspace::{Workspace, WorkspaceEvent};
 
+mod file_requests;
 mod fs;
 mod line;
 
+use file_requests::Waiting;
 use line::{Fed, LineEditor, Prompt};
-
-/// A file request of a plugin's terminal: the plugin, the terminal and the request's number.
-type FileKey = (PluginId, String, u32);
-/// The file requests waiting for the plugin's answer, by key.
-type Waiting = Rc<RefCell<BTreeMap<FileKey, oneshot::Sender<FileAnswer>>>>;
 
 /// Most writes waiting for a terminal to show them.
 const OUTPUT_BACKLOG: usize = 64;
@@ -150,7 +141,7 @@ impl PluginTerminals {
         self.following.borrow_mut().take();
         self.providers.borrow_mut().take();
         self.open.borrow_mut().clear();
-        self.waiting.borrow_mut().clear();
+        self.waiting.borrow_mut().close();
     }
 
     fn live(&self, plugin: &PluginId) -> usize {
@@ -306,8 +297,8 @@ impl Apply<OpenTerminal> for PluginTerminals {
             .clone()
             .ok_or(HostError::Unavailable)?;
         let (files, asks) = if request.files {
-            let (asks, asked) = mpsc::channel(MAX_FILE_REQUESTS);
-            let files: Arc<dyn nocterm_session::RemoteFs> = Arc::new(fs::PluginFs::new(asks));
+            let (fs, asked) = fs::PluginFs::channel();
+            let files: Arc<dyn nocterm_session::RemoteFs> = Arc::new(fs);
             (Some(files), Some(asked))
         } else {
             (None, None)
@@ -344,6 +335,7 @@ impl Apply<OpenTerminal> for PluginTerminals {
             call: call.clone(),
             providers,
             terminal: request.terminal,
+            alive: alive.clone(),
         };
         if let Some(asked) = asks {
             serve_files(tab.clone(), asked, self.waiting.clone(), cx);
@@ -455,6 +447,7 @@ struct Tab {
     call: Call,
     providers: PluginProviders,
     terminal: String,
+    alive: Arc<AtomicBool>,
 }
 
 /// Hands the lines typed into a tab to its plugin, then that it closed; the file requests of a
@@ -468,9 +461,7 @@ fn forward_lines(tab: Tab, mut lines: mpsc::Receiver<String>, waiting: Waiting, 
             };
             report(&tab.host, &tab.call, event, &tab.providers, cx);
         }
-        waiting
-            .borrow_mut()
-            .retain(|(plugin, open, _), _| *plugin != tab.call.plugin || *open != tab.terminal);
+        waiting.borrow_mut().close_tab(&tab);
         let closed = Event::TerminalClosed {
             terminal: tab.terminal.clone(),
         };
@@ -479,59 +470,40 @@ fn forward_lines(tab: Tab, mut lines: mpsc::Receiver<String>, waiting: Waiting, 
     .detach();
 }
 
-/// Hands each file request of a tab to its plugin as a `file-request` event and waits for the
-/// answer, at most [`FILE_TIMEOUT_MS`]. A request the plugin is not told of fails at once.
+/// Hands each file request of a tab to the plugin and tracks its answer until the deadline.
 fn serve_files(tab: Tab, mut asked: mpsc::Receiver<fs::Asked>, waiting: Waiting, cx: &mut App) {
     cx.spawn(async move |cx| {
-        let mut next: u32 = 0;
         while let Some(asked) = asked.next().await {
             let (op, reply) = asked.into_parts();
-            let request = next;
-            next = next.wrapping_add(1);
-            let key: FileKey = (tab.call.plugin.clone(), tab.terminal.clone(), request);
-            waiting.borrow_mut().insert(key.clone(), reply);
+            let request = waiting
+                .borrow_mut()
+                .begin(&tab, reply, cx.background_executor().now());
+            let Some(request) = request else {
+                continue;
+            };
             let event = Event::FileRequest {
                 terminal: tab.terminal.clone(),
                 request,
                 op,
             };
-            if !report(&tab.host, &tab.call, event, &tab.providers, cx) {
-                fail(&waiting, &key, "the plugin is not running");
-                continue;
+            if report(&tab.host, &tab.call, event, &tab.providers, cx) {
+                file_requests::schedule(&waiting, cx);
+            } else {
+                waiting
+                    .borrow_mut()
+                    .fail(&tab, request, "the plugin is not running");
             }
-            let timeout = cx
-                .background_executor()
-                .timer(Duration::from_millis(u64::from(FILE_TIMEOUT_MS)));
-            let waiting = waiting.clone();
-            cx.spawn(async move |_| {
-                timeout.await;
-                fail(&waiting, &key, "the plugin did not answer in time");
-            })
-            .detach();
         }
     })
     .detach();
 }
 
-/// Fails the request `key` if it still waits.
-fn fail(waiting: &Waiting, key: &FileKey, reason: &str) {
-    if let Some(reply) = waiting.borrow_mut().remove(key) {
-        let _ = reply.send(FileAnswer::Failed(FileFailure::Other(reason.to_owned())));
-    }
-}
-
 /// The plugin's answer to a file request of one of its tabs.
 impl Apply<ServeFiles> for PluginTerminals {
-    fn apply(&self, plugin: &PluginId, request: FileReply, _: &mut App) -> Result<(), HostError> {
-        let key: FileKey = (plugin.clone(), request.terminal, request.request);
-        let reply = self
-            .waiting
+    fn apply(&self, plugin: &PluginId, request: FileReply, cx: &mut App) -> Result<(), HostError> {
+        self.waiting
             .borrow_mut()
-            .remove(&key)
-            .ok_or(HostError::Unavailable)?;
-        reply
-            .send(request.answer)
-            .map_err(|_| HostError::Unavailable)
+            .complete(plugin, request, cx.background_executor().now())
     }
 }
 
@@ -543,7 +515,7 @@ impl Apply<WriteTerminal> for PluginTerminals {
             .filter(|tab| tab.alive.load(Ordering::Acquire))
             .ok_or(HostError::Unavailable)?;
         tab.output
-            .try_send(terminal_output(&request.text).into_bytes())
+            .try_send(terminal_output_owned(request.text).into_bytes())
             .map_err(|_| HostError::RateLimited {
                 retry_after_ms: 250,
             })
