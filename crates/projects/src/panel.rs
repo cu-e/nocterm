@@ -27,7 +27,7 @@ pub struct ProjectsPanel {
     search: Entity<InputState>,
     parent: Option<ProjectParentDescriptor>,
     can_create: bool,
-    folded: bool,
+    library: ProjectLibrary,
     _subscriptions: Vec<Subscription>,
 }
 impl ProjectsPanel {
@@ -42,12 +42,15 @@ impl ProjectsPanel {
         let native_window = window.window_handle();
         let mut subscriptions = vec![
             installed.observe(cx, move |cx| {
-                let _ = weak.update(cx, |_, cx| cx.notify());
+                let _ = weak.update(cx, |this, cx| {
+                    this.library.catalog_changed();
+                    cx.notify();
+                });
             }),
             // Only an edit refilters; the cursor blink and moves change no match.
-            cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
+            cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
-                    cx.notify();
+                    this.invalidate_library(cx);
                 }
             }),
         ];
@@ -83,14 +86,20 @@ impl ProjectsPanel {
             search,
             parent: None,
             can_create: false,
-            folded: false,
+            library: ProjectLibrary::default(),
             _subscriptions: subscriptions,
         }
     }
     fn refresh(&mut self, window: &Window, cx: &mut Context<Self>) {
-        self.parent = self.workspace.upgrade().and_then(|workspace| {
+        let parent = self.workspace.upgrade().and_then(|workspace| {
             context::current(workspace.read(cx), &self.installed, window, cx)
         });
+        if self.parent.as_ref().map(ProjectParentDescriptor::host)
+            != parent.as_ref().map(ProjectParentDescriptor::host)
+        {
+            self.library.invalidate();
+        }
+        self.parent = parent;
         self.can_create = self.workspace.upgrade().is_some_and(|workspace| {
             context::capture_current(workspace.read(cx), &self.installed, window, cx).is_ok()
         });
@@ -117,8 +126,8 @@ impl ProjectsPanel {
             ),
         }
     }
-    fn toggle_other(&mut self, cx: &mut Context<Self>) {
-        self.folded = !self.folded;
+    fn invalidate_library(&mut self, cx: &mut Context<Self>) {
+        self.library.invalidate();
         cx.notify();
     }
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -167,18 +176,13 @@ impl Focusable for ProjectsPanel {
 }
 impl Render for ProjectsPanel {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let parent_key = self
-            .parent
-            .as_ref()
-            .and_then(|parent| parent.host().parent_key().ok());
-        let query = self.search.read(cx).value();
-        let groups =
-            self.installed
-                .catalog(cx)
-                .partition_by(parent_key.as_ref(), &query, |target| {
-                    crate::location::host(target).and_then(|host| host.parent_key().ok())
-                });
-        let library = ProjectLibrary::new(groups, self.folded, !query.trim().is_empty());
+        if self.library.needs_projection() {
+            self.library.prepare(
+                self.installed.catalog(cx),
+                self.parent.as_ref(),
+                &self.search.read(cx).value(),
+            );
+        }
         let theme = cx.theme().clone();
         let error = self
             .installed
@@ -208,11 +212,13 @@ impl Render for ProjectsPanel {
                         .child(error),
                 )
             })
-            .child(library.render(
+            .child(self.library.render(
                 self.installed.clone(),
                 self.workspace.clone(),
-                cx.listener(|this, _, _, cx| this.toggle_other(cx)),
-                cx,
+                cx.listener(|this, _, _, cx| {
+                    this.library.toggle_other();
+                    cx.notify();
+                }),
             ))
     }
 }

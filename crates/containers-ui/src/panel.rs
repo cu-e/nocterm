@@ -1,6 +1,9 @@
 //! The sidebar panel: the active host's containers, grouped by Compose
 //! project, and its images.
 
+mod listing;
+#[cfg(test)]
+mod listing_tests;
 #[cfg(test)]
 mod program_tests;
 mod rows;
@@ -68,6 +71,7 @@ pub struct ContainersPanel {
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,
     folded: HashSet<Fold>,
+    list: listing::ContainerList,
     _observe: Subscription,
 }
 
@@ -78,8 +82,12 @@ impl ContainersPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            _observe: cx.observe(&model, |_, _, cx| cx.notify()),
+            _observe: cx.observe(&model, |this: &mut Self, _, cx| {
+                this.list.invalidate();
+                cx.notify();
+            }),
             model,
+            list: listing::ContainerList::default(),
             workspace,
             focus_handle: cx.focus_handle(),
             // Images are many and rarely the point.
@@ -91,6 +99,7 @@ impl ContainersPanel {
         if !self.folded.remove(&fold) {
             self.folded.insert(fold);
         }
+        self.list.invalidate();
         cx.notify();
     }
 
@@ -310,14 +319,9 @@ impl Render for ContainersPanel {
             .child(self.render_toolbar(cx))
             .children(self.render_status(cx))
             .when(shown, |panel| {
-                panel.child(
-                    div()
-                        .id("containers-list")
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(self.render_tree(cx)),
-                )
+                self.list
+                    .prepare(self.model.read(cx).snapshot(cx), &self.folded);
+                panel.child(self.list.render(cx))
             })
     }
 }

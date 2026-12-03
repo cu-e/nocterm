@@ -363,7 +363,7 @@ fn an_empty_workspace_creates_a_local_folder_with_shared_home_navigation(cx: &mu
             owned: None,
         }))
         .unwrap();
-    let (rig, exec, _) = Fixture::local(preparation.clone(), cx);
+    let (rig, _, _) = Fixture::local(preparation.clone(), cx);
     cx.update_window(rig.window, |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(
@@ -389,7 +389,7 @@ fn an_empty_workspace_creates_a_local_folder_with_shared_home_navigation(cx: &mu
         assert_eq!(saved.host_folder().unwrap().1.as_str(), "/home/alice");
         assert_eq!(rig.workspace.read(cx).items(cx).count(), 0);
     });
-    assert!(Arc::ptr_eq(&preparation.discovered().unwrap()[0], &exec));
+    assert!(preparation.discovered().unwrap().is_empty());
 }
 
 #[gpui_kit::test]

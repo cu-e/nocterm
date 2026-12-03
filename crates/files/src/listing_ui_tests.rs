@@ -29,7 +29,7 @@ fn a_local_workspace_uses_the_local_filesystem_and_allows_parent_navigation(
                 nocterm_project_model::ProjectId::from_bytes([1; 16]),
                 nocterm_project_model::RootPath::parse(folder.to_str().unwrap()).unwrap(),
             );
-            cx.new(|cx| FilesPanel::new(installed, workspace, Some(source), window, cx))
+            cx.new(|cx| FilesPanel::new_presented(installed, workspace, Some(source), window, cx))
         })
         .unwrap();
     cx.run_until_parked();
@@ -83,7 +83,7 @@ fn a_workspace_folder_is_the_initial_location_and_does_not_block_absolute_naviga
                 nocterm_project_model::RootPath::parse("/home/test/folder's code").unwrap(),
                 session,
             );
-            cx.new(|cx| FilesPanel::new(installed, workspace, Some(source), window, cx))
+            cx.new(|cx| FilesPanel::new_presented(installed, workspace, Some(source), window, cx))
         })
         .unwrap();
     cx.run_until_parked();
@@ -126,11 +126,10 @@ fn hidden_explorer_reports_partial_statistics_once_and_stale_action_cannot_navig
         nocterm_session::local_fs::LocalFsError::PermissionDenied(source.path().join("locked")),
     );
     let (handle, _, _, panel) = panel_fixture_with(cx, Arc::new(PendingFs::default()), deps);
+    let other_window = cx.add_window(|_, _| gpui_kit::Empty).into();
     panel.update(cx, |panel, cx| {
         panel.navigate_local(source.path().into(), cx)
     });
-    cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(200));
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -142,6 +141,14 @@ fn hidden_explorer_reports_partial_statistics_once_and_stale_action_cannot_navig
         assert!(
             window.try_find("local-browser").is_none(),
             "Explorer is not rendered in fixture"
+        );
+    })
+    .unwrap();
+    cx.update_window(other_window, |_, window, cx| {
+        assert_eq!(
+            notice::count(window, cx),
+            0,
+            "warning belongs to the original window"
         );
     })
     .unwrap();
@@ -158,8 +165,6 @@ fn hidden_explorer_reports_partial_statistics_once_and_stale_action_cannot_navig
         });
     })
     .unwrap();
-    cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(400));
     cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
@@ -249,8 +254,6 @@ impl RemoteFs for SizedFs {
 fn remote_folders_are_counted_except_the_home_folder(cx: &mut TestAppContext) {
     let (_, _, _, panel) = panel_fixture(cx, Arc::new(SizedFs));
     cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(200));
-    cx.run_until_parked();
     panel.read_with(cx, |panel, cx| {
         assert_eq!(
             panel.remote_listing(cx).path().as_deref(),
@@ -265,8 +268,6 @@ fn remote_folders_are_counted_except_the_home_folder(cx: &mut TestAppContext) {
         panel.navigate_remote(Some("/home/test/srv".into()), cx)
     });
     cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(200));
-    cx.run_until_parked();
     panel.read_with(cx, |panel, cx| {
         assert_eq!(
             panel.remote_listing(cx).statistics(),
@@ -275,58 +276,140 @@ fn remote_folders_are_counted_except_the_home_folder(cx: &mut TestAppContext) {
     });
 }
 
-/// Publishes every upload at once and counts listings of each folder.
 #[gpui_kit::test]
-fn a_finished_upload_lists_the_shown_remote_folder_again(cx: &mut TestAppContext) {
-    use super::transfer_ui::{drag_row, show_local};
-    use gpui_kit::test::TestWindowExt as _;
-    let directory = tempfile::tempdir().unwrap();
-    let file = directory.path().join("report.txt");
-    std::fs::write(&file, b"done").unwrap();
-    let fs = transfer_remote(false);
-    fs.script_listings();
-    let (deps, _, recording) = transfer_fixture_deps_at(directory.path());
-    let service = deps.transfers.clone();
-    let (handle, workspace, _, panel) = panel_fixture_with(cx, fs.clone(), deps);
+fn a_retained_explorer_with_completed_scans_adds_no_idle_work(cx: &mut TestAppContext) {
+    let (_, _, _, panel, installed) =
+        panel_fixture_with_installation(cx, Arc::new(SizedFs), fixture_deps());
     cx.run_until_parked();
-    let initial = fs.take_pending_listing().unwrap();
-    assert_eq!(initial.path(), "/home/test");
-    initial.send(Ok(Vec::new())).unwrap();
+    panel.update(cx, |panel, cx| {
+        panel.navigate_remote(Some("/home/test/srv".into()), cx);
+    });
     cx.run_until_parked();
-    show_local(cx, handle, &workspace, &panel, directory.path());
-    cx.update_window(handle, |_, window, cx| {
-        window.render_frame(cx);
-        drag_row(window, "local-home", "files-home", 36., cx);
-    })
-    .unwrap();
-    let id = service.snapshot()[0].id;
-    for event in [
-        nocterm_transfers::TransferEvent::DiscoveredFile { bytes: 4 },
-        nocterm_transfers::TransferEvent::FileCompleted,
-    ] {
-        recording.advance(id, event).unwrap();
-    }
-    complete_recorded(&recording, id);
-    cx.executor().advance_clock(Duration::from_millis(200));
+    let executor = cx.executor();
+    let scheduler = executor.dispatcher().as_test().unwrap().scheduler();
+    let clock = scheduler.clock();
+    let scheduler_steps = |intervals| {
+        let mut steps = 0;
+        for _ in 0..intervals {
+            clock.advance(Duration::from_millis(150));
+            while scheduler.tick() {
+                steps += 1;
+            }
+        }
+        steps
+    };
+    // Settle scan completion and any independent startup timers before counting.
+    scheduler_steps(10);
+    let with_explorer = scheduler_steps(400);
+    drop(panel);
     cx.run_until_parked();
-    assert_eq!(
-        service.snapshot()[0].state,
-        nocterm_transfers::TransferState::Completed
-    );
-    let refreshed = fs.take_pending_listing().unwrap();
-    assert_eq!(
-        refreshed.path(),
-        "/home/test",
-        "Finished upload refreshes the visible folder"
-    );
-    refreshed.send(Ok(Vec::new())).unwrap();
+    let without_explorer = scheduler_steps(400);
+    // Keep the installation-scoped transfer projection alive in both samples.
+    drop(installed);
+    assert_eq!(with_explorer, without_explorer);
+}
+
+fn remote_scan_reply(
+    panel: &Entity<FilesPanel>,
+    fs: &PendingFs,
+    directory: &str,
+    cx: &mut TestAppContext,
+) -> ListingReply {
+    panel.update(cx, |panel, cx| {
+        panel.navigate_remote(Some(directory.into()), cx)
+    });
     cx.run_until_parked();
-    cx.executor().advance_clock(Duration::from_millis(400));
+    fs.take_request(directory)
+        .send(Ok(vec![entry("nested", EntryKind::Directory)]))
+        .unwrap();
     cx.run_until_parked();
-    assert!(
-        !fs.has_pending_listings(),
-        "One completion triggers one refresh"
-    );
+    fs.take_request(&format!("{directory}/nested"))
+}
+
+#[gpui_kit::test]
+fn a_late_remote_scan_cannot_change_the_accepted_listing(cx: &mut TestAppContext) {
+    let fs = Arc::new(PendingFs::default());
+    let (_, _, _, panel) = panel_fixture(cx, fs.clone());
+    cx.run_until_parked();
+    fs.take_request("/home/test").send(Ok(Vec::new())).unwrap();
+    cx.run_until_parked();
+    let stale = remote_scan_reply(&panel, &fs, "/old", cx);
+    let current = remote_scan_reply(&panel, &fs, "/new", cx);
+    current
+        .send(Ok(vec![DirEntry {
+            size: Some(2_048),
+            ..entry("current.bin", EntryKind::File)
+        }]))
+        .unwrap();
+    cx.run_until_parked();
+    let _ = stale.send(Ok(vec![DirEntry {
+        size: Some(1_024),
+        ..entry("old.bin", EntryKind::File)
+    }]));
+    cx.run_until_parked();
+    panel.read_with(cx, |panel, cx| {
+        let listing = panel.remote_listing(cx);
+        assert_eq!(listing.path().as_deref(), Some("/new"));
+        assert_eq!(listing.statistics(), "0 files · 1 folders · 2.0 KiB");
+    });
+}
+
+#[gpui_kit::test]
+fn failed_remote_navigation_keeps_the_accepted_directory_count(cx: &mut TestAppContext) {
+    let fs = Arc::new(PendingFs::default());
+    let (_, _, _, panel) = panel_fixture(cx, fs.clone());
+    cx.run_until_parked();
+    fs.take_request("/home/test").send(Ok(Vec::new())).unwrap();
+    cx.run_until_parked();
+    let scan = remote_scan_reply(&panel, &fs, "/accepted", cx);
+
+    panel.update(cx, |panel, cx| {
+        panel.navigate_remote(Some("/missing".into()), cx)
+    });
+    cx.run_until_parked();
+    fs.take_request("/missing")
+        .send(Err(FsError::Other("missing".into())))
+        .unwrap();
+    cx.run_until_parked();
+    scan.send(Err(FsError::Other("unreadable".into()))).unwrap();
+    cx.run_until_parked();
+
+    panel.read_with(cx, |panel, cx| {
+        let listing = panel.remote_listing(cx);
+        assert_eq!(listing.path().as_deref(), Some("/accepted"));
+        assert!(listing.error().is_some());
+        assert_eq!(
+            listing.statistics(),
+            "0 files · 1 folders · 0 B · incomplete"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_flat_remote_listing_is_counted_without_requesting_it_again(cx: &mut TestAppContext) {
+    let fs = Arc::new(PendingFs::default());
+    let (_, _, _, panel) = panel_fixture(cx, fs.clone());
+    cx.run_until_parked();
+    fs.take_request("/home/test").send(Ok(Vec::new())).unwrap();
+    cx.run_until_parked();
+    panel.update(cx, |panel, cx| {
+        panel.navigate_remote(Some("/project".into()), cx)
+    });
+    cx.run_until_parked();
+    fs.take_request("/project")
+        .send(Ok(vec![DirEntry {
+            size: Some(2_048),
+            ..entry("payload.bin", EntryKind::File)
+        }]))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(fs.requests.lock().unwrap().is_empty());
+    panel.read_with(cx, |panel, cx| {
+        assert_eq!(
+            panel.remote_listing(cx).statistics(),
+            "1 files · 0 folders · 2.0 KiB"
+        );
+    });
 }
 
 #[path = "open_ui_tests.rs"]

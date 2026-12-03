@@ -352,6 +352,7 @@ impl ProjectEditor {
     }
     fn dismiss(&mut self, cx: &mut App) {
         self.dismissed.store(true, Ordering::Release);
+        self.controls.cancel_inventory(cx);
         if let Some(environment) = &self.environment {
             environment.update(cx, |environment, _| environment.cancel());
         }

@@ -114,11 +114,6 @@ fn clicking_remote_location_and_enter_uses_remote_fs_and_keeps_failed_file_draft
         );
         assert_eq!(panel.remote_listing(cx).names()[0], "file.txt");
     });
-    // Non-home folders also receive an independent statistics listing.
-    fs.take_request("/home/test/資料 folder")
-        .send(Ok(vec![entry("file.txt", EntryKind::File)]))
-        .unwrap();
-    cx.run_until_parked();
     enter_path(handle, "remote-browser", "file.txt", cx);
     fs.take_request("/home/test/資料 folder/file.txt")
         .send(Err(FsError::PermissionDenied {
@@ -381,10 +376,6 @@ fn remote_popup_enter_keeps_editor_and_plain_enter_closes_through_real_loader(
         panel.read_with(cx, |panel, cx| panel.remote_listing(cx).path().clone()),
         Some("/home/test/資料 folder/".into())
     );
-    fs.take_request("/home/test/資料 folder/")
-        .send(Ok(vec![]))
-        .unwrap();
-    cx.run_until_parked();
     cx.update_window(handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(
@@ -396,10 +387,6 @@ fn remote_popup_enter_keeps_editor_and_plain_enter_closes_through_real_loader(
         window.press("enter", cx);
     })
     .unwrap();
-    cx.run_until_parked();
-    fs.take_request("/home/test/資料 folder/")
-        .send(Ok(vec![]))
-        .unwrap();
     cx.run_until_parked();
     fs.take_request("/home/test/資料 folder/")
         .send(Ok(vec![]))

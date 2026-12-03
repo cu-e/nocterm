@@ -125,6 +125,24 @@ fn only_a_new_health_status_changes_the_listing() {
 }
 
 #[test]
+fn escaped_fields_keep_the_same_health_identity_across_chunk_boundaries() {
+    let plain = docker("container", "health_status: healthy", "pg");
+    let escaped = concat!(
+        r#"{"Type":"cont\u0061iner","Action":"health_status: he\u0061lthy","Actor":{"ID":"p\u0067"}}"#,
+        "\n"
+    );
+    for boundary in 0..escaped.len() {
+        let mut reader = EventReader::default();
+        assert_eq!(reader.feed(&escaped.as_bytes()[..boundary]), Changes::NONE);
+        assert_eq!(
+            reader.feed(&escaped.as_bytes()[boundary..]),
+            Changes::CONTAINERS
+        );
+        assert_eq!(feed(&mut reader, &plain), Changes::NONE);
+    }
+}
+
+#[test]
 fn lines_split_across_chunks_are_read_whole() {
     let mut reader = EventReader::default();
     let line = docker("container", "start", "c1");

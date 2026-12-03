@@ -5,6 +5,10 @@
 //! `Id` and a `Labels` object, `Names` as a string against an array), so
 //! fields are read loosely rather than into fixed structs.
 
+use serde::{
+    Deserializer as _,
+    de::{SeqAccess, Visitor},
+};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -17,83 +21,120 @@ const PROJECT_LABELS: [&str; 2] = ["com.docker.compose.project", "io.podman.comp
 const SERVICE_LABELS: [&str; 2] = ["com.docker.compose.service", "io.podman.compose.service"];
 
 pub(crate) fn containers(output: &str) -> Result<Vec<Container>, ListingError> {
-    objects(output)?
-        .iter()
-        .enumerate()
-        .map(|(index, object)| {
-            container(object).ok_or(ListingError::MissingId {
-                entity: ListingEntity::Container,
-                index,
-            })
-        })
-        .collect()
+    listing(output, ListingEntity::Container, container)
 }
 
 pub(crate) fn images(output: &str) -> Result<Vec<Image>, ListingError> {
-    objects(output)?
-        .iter()
-        .enumerate()
-        .map(|(index, object)| {
-            image(object).ok_or(ListingError::MissingId {
-                entity: ListingEntity::Image,
-                index,
-            })
-        })
-        .collect()
+    listing(output, ListingEntity::Image, image)
 }
 
-/// The objects of a listing in either shape.
-fn objects(output: &str) -> Result<Vec<Map<String, Value>>, ListingError> {
-    let values = if output.trim_start().starts_with('[') {
-        serde_json::from_str::<Vec<Value>>(output).map_err(|source| ListingError::Json {
-            line: source.line(),
-            source,
-        })?
+fn listing<T>(
+    output: &str,
+    entity: ListingEntity,
+    decode: fn(Map<String, Value>) -> Option<T>,
+) -> Result<Vec<T>, ListingError> {
+    let mut listing = Listing {
+        entity,
+        decode,
+        rows: Vec::new(),
+        index: 0,
+        error: None,
+    };
+    if output.trim_start().starts_with('[') {
+        let mut json = serde_json::Deserializer::from_str(output);
+        json.deserialize_seq(&mut listing)
+            .and_then(|()| json.end())
+            .map_err(|source| ListingError::Json {
+                line: source.line(),
+                source,
+            })?;
     } else {
-        output
+        for (index, line) in output
             .lines()
             .enumerate()
             .filter(|(_, line)| !line.trim().is_empty())
-            .map(|(index, line)| {
+        {
+            listing.push(
                 serde_json::from_str(line).map_err(|source| ListingError::Json {
                     line: index + source.line(),
                     source,
-                })
-            })
-            .collect::<Result<_, _>>()?
-    };
-    values
-        .into_iter()
-        .enumerate()
-        .map(|(index, value)| match value {
-            Value::Object(object) => Ok(object),
-            _ => Err(ListingError::ExpectedObject { index }),
-        })
-        .collect()
+                })?,
+            );
+        }
+    }
+    listing.error.map_or(Ok(listing.rows), Err)
 }
 
-fn container(object: &Map<String, Value>) -> Option<Container> {
-    let labels = labels(object.get("Labels"));
-    let label = |keys: &[&str]| {
-        keys.iter()
-            .find_map(|key| labels.iter().find(|(name, _)| name == key))
-            .map(|(_, value)| value.clone())
-            .filter(|value| !value.is_empty())
-    };
-    let state = State::parse(&text(object, "State").unwrap_or_default());
-    let status = text(object, "Status")
-        .filter(|status| !status.is_empty())
-        .unwrap_or_else(|| podman_status(object, &state));
-    Some(Container {
-        id: text(object, "ID").or_else(|| text(object, "Id"))?,
-        name: first(object.get("Names"))
-            .map(|name| name.trim_start_matches('/').to_owned())
+struct Listing<T> {
+    entity: ListingEntity,
+    decode: fn(Map<String, Value>) -> Option<T>,
+    rows: Vec<T>,
+    index: usize,
+    error: Option<ListingError>,
+}
+
+impl<T> Listing<T> {
+    fn push(&mut self, value: Value) {
+        let index = self.index;
+        self.index += 1;
+        // Validate the entire JSON input. A shape error precedes an ID error
+        // even when it occurs later in the listing.
+        match value {
+            Value::Object(object) if self.error.is_none() => match (self.decode)(object) {
+                Some(row) => self.rows.push(row),
+                None => {
+                    self.error = Some(ListingError::MissingId {
+                        entity: self.entity,
+                        index,
+                    })
+                }
+            },
+            Value::Object(_) => {}
+            _ if !matches!(self.error, Some(ListingError::ExpectedObject { .. })) => {
+                self.error = Some(ListingError::ExpectedObject { index });
+            }
+            _ => {}
+        }
+    }
+}
+
+impl<'de, T> Visitor<'de> for &mut Listing<T> {
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a sequence")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<(), A::Error> {
+        while let Some(row) = sequence.next_element()? {
+            self.push(row);
+        }
+        Ok(())
+    }
+}
+
+fn container(mut object: Map<String, Value>) -> Option<Container> {
+    let id = take_text(&mut object, "ID").or_else(|| take_text(&mut object, "Id"))?;
+    let (project, service) = compose_labels(object.get("Labels"));
+    let state = State::parse(
+        object
+            .get("State")
+            .and_then(Value::as_str)
             .unwrap_or_default(),
-        image: text(object, "Image").unwrap_or_default(),
+    );
+    let status = take_text(&mut object, "Status")
+        .filter(|status| !status.is_empty())
+        .unwrap_or_else(|| podman_status(&object, &state));
+    let mut name = first(object.remove("Names")).unwrap_or_default();
+    name.drain(..name.len() - name.trim_start_matches('/').len());
+    Some(Container {
+        id,
+        name,
+        image: take_text(&mut object, "Image").unwrap_or_default(),
         state,
         status,
-        project: label(&PROJECT_LABELS),
-        service: label(&SERVICE_LABELS),
+        project,
+        service,
     })
 }
 
@@ -111,11 +152,11 @@ fn podman_status(object: &Map<String, Value>, state: &State) -> String {
     }
 }
 
-fn image(object: &Map<String, Value>) -> Option<Image> {
-    let id = text(object, "ID").or_else(|| text(object, "Id"))?;
-    let (repository, tag) = match text(object, "Repository") {
-        Some(repository) => (Some(repository), text(object, "Tag")),
-        None => match first(object.get("RepoTags")).or_else(|| first(object.get("Names"))) {
+fn image(mut object: Map<String, Value>) -> Option<Image> {
+    let id = take_text(&mut object, "ID").or_else(|| take_text(&mut object, "Id"))?;
+    let (repository, tag) = match take_text(&mut object, "Repository") {
+        Some(repository) => (Some(repository), take_text(&mut object, "Tag")),
+        None => match first(object.remove("RepoTags")).or_else(|| first(object.remove("Names"))) {
             Some(name) => match name.rsplit_once(':') {
                 Some((repository, tag)) if !tag.contains('/') => {
                     (Some(repository.to_owned()), Some(tag.to_owned()))
@@ -133,9 +174,9 @@ fn image(object: &Map<String, Value>) -> Option<Image> {
     } else {
         (repository, tag)
     };
-    let size = match object.get("Size") {
+    let size = match object.remove("Size") {
         Some(Value::Number(bytes)) => bytes.as_u64().map(human_size).unwrap_or_default(),
-        Some(Value::String(size)) => size.clone(),
+        Some(Value::String(size)) => size,
         _ => String::new(),
     };
     Some(Image {
@@ -143,37 +184,66 @@ fn image(object: &Map<String, Value>) -> Option<Image> {
         repository,
         tag,
         size,
-        created: text(object, "CreatedSince").unwrap_or_default(),
+        created: take_text(&mut object, "CreatedSince").unwrap_or_default(),
     })
 }
 
-fn text(object: &Map<String, Value>, key: &str) -> Option<String> {
-    object.get(key)?.as_str().map(str::to_owned)
+fn take_text(object: &mut Map<String, Value>, key: &str) -> Option<String> {
+    into_text(object.remove(key)?)
 }
 
-/// A string, or the first string of an array.
-fn first(value: Option<&Value>) -> Option<String> {
-    match value? {
-        Value::String(text) => Some(text.split(',').next().unwrap_or(text).to_owned()),
-        Value::Array(values) => values.first()?.as_str().map(str::to_owned),
+fn into_text(value: Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text),
         _ => None,
     }
 }
 
-/// Labels as an object, or as Docker's `key=value,key=value` string.
-fn labels(value: Option<&Value>) -> Vec<(String, String)> {
-    match value {
-        Some(Value::Object(labels)) => labels
-            .iter()
-            .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
-            .collect(),
-        Some(Value::String(labels)) => labels
-            .split(',')
-            .filter_map(|pair| pair.split_once('='))
-            .map(|(key, value)| (key.to_owned(), value.to_owned()))
-            .collect(),
-        _ => Vec::new(),
+/// A string, or the first string of an array.
+fn first(value: Option<Value>) -> Option<String> {
+    match value? {
+        Value::String(mut text) => {
+            if let Some(comma) = text.find(',') {
+                text.truncate(comma);
+                text.shrink_to_fit();
+            }
+            Some(text)
+        }
+        Value::Array(values) => into_text(values.into_iter().next()?),
+        _ => None,
     }
+}
+
+fn compose_labels(value: Option<&Value>) -> (Option<String>, Option<String>) {
+    match value {
+        Some(Value::Object(labels)) => {
+            let lookup = |key: &str| labels.get(key).and_then(Value::as_str);
+            (
+                compose_label(&PROJECT_LABELS, lookup),
+                compose_label(&SERVICE_LABELS, lookup),
+            )
+        }
+        Some(Value::String(labels)) => {
+            let lookup = |key: &str| {
+                labels
+                    .split(',')
+                    .filter_map(|pair| pair.split_once('='))
+                    .find_map(|(name, value)| (name == key).then_some(value))
+            };
+            (
+                compose_label(&PROJECT_LABELS, lookup),
+                compose_label(&SERVICE_LABELS, lookup),
+            )
+        }
+        _ => (None, None),
+    }
+}
+
+fn compose_label<'a>(keys: &[&str], lookup: impl Fn(&str) -> Option<&'a str>) -> Option<String> {
+    keys.iter()
+        .find_map(|key| lookup(key))
+        .filter(|label| !label.is_empty())
+        .map(str::to_owned)
 }
 
 /// Bytes the way the engines print them: decimal units, three digits.
@@ -243,6 +313,45 @@ mod tests {
         let error = containers("json\njson\n").unwrap_err();
         assert!(matches!(error, ListingError::Json { line: 1, .. }));
         assert!(containers(r#"{"Names":"no-id"}"#).is_err());
+    }
+
+    #[test]
+    fn malformed_listings_prioritize_json_then_shape_then_missing_ids() {
+        let ndjson = "{\"Names\":\"missing id\"}\n\n17\n{\n";
+        assert!(matches!(
+            crate::decode_containers(ndjson),
+            Err(ListingError::Json { line: 4, source }) if source.is_eof()
+        ));
+        for listing in ["{}\n\n17\nfalse", "[{},17,false]"] {
+            assert!(matches!(
+                crate::decode_containers(listing),
+                Err(ListingError::ExpectedObject { index: 1 })
+            ));
+        }
+        assert!(matches!(
+            crate::decode_images("[{\"Id\":\"first\"},{}]"),
+            Err(ListingError::MissingId {
+                entity: ListingEntity::Image,
+                index: 1
+            })
+        ));
+        assert!(matches!(
+            crate::decode_images("[{},17] trailing"),
+            Err(ListingError::Json { line: 1, .. })
+        ));
+    }
+
+    #[test]
+    fn compose_labels_keep_priority_duplicates_and_fallbacks_from_both_engines() {
+        let docker = r#"{"Id":"legacy","Names":"/first,alias","Labels":"io.podman.compose.project=fallback,malformed,com.docker.compose.project=,com.docker.compose.project=late,io.podman.compose.service=worker"}"#;
+        let podman = r#"[{"ID":1,"Id":"legacy","Names":["/first","alias"],"Labels":{"com.docker.compose.project":"","io.podman.compose.project":"fallback","com.docker.compose.service":42,"io.podman.compose.service":"worker"}}]"#;
+        for input in [docker, podman] {
+            let listed = crate::decode_containers(input).unwrap();
+            assert_eq!(listed[0].id, "legacy");
+            assert_eq!(listed[0].name, "first");
+            assert_eq!(listed[0].project, None);
+            assert_eq!(listed[0].service.as_deref(), Some("worker"));
+        }
     }
 
     #[test]

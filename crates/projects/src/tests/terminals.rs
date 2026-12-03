@@ -532,7 +532,7 @@ fn a_local_workspace_without_a_terminal_can_create_another_local_workspace(
     })
     .unwrap();
     cx.run_until_parked();
-    assert_eq!(preparation.discovered().unwrap().len(), 1);
+    assert!(preparation.discovered().unwrap().is_empty());
 }
 
 #[gpui_kit::test]

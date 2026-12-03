@@ -5,7 +5,7 @@ use crate::directory::{
 };
 use nocterm_session::{
     RemoteFs,
-    local_fs::{CancelFlag, ListingLimits, LocalFs},
+    local_fs::{BrowsePurpose, CancelFlag, ListingLimits, LocalFs},
 };
 use std::sync::Arc;
 
@@ -69,10 +69,11 @@ impl DirectoryRead for MemoryDirectoryReader {
             (MemorySource::Local(source), Directory::Local(path)) => {
                 let source = source.clone();
                 Box::pin(async move {
-                    Ok(DirectoryListing::local(source.browse(
+                    Ok(DirectoryListing::local_completions(source.browse_entries(
                         &path,
                         ListingLimits::default(),
                         &cancel,
+                        BrowsePurpose::DirectoryCompletion,
                     )?))
                 })
             }

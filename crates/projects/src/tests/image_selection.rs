@@ -91,6 +91,7 @@ fn image_form(
         window.render_frame(cx);
     })
     .unwrap();
+    cx.run_until_parked();
     (rig, preparation, exec)
 }
 fn wait_for_search(cx: &mut TestAppContext) {

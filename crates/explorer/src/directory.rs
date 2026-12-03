@@ -5,7 +5,7 @@ pub use error::DirectoryError;
 use futures::future::BoxFuture;
 use nocterm_session::{
     DirEntry, EntryKind, RemoteFs,
-    local_fs::{CancelFlag, LocalListing},
+    local_fs::{CancelFlag, LocalEntries},
 };
 pub use path::{Candidate, Cycle, Directory, PathError, Query, query, resolve};
 use std::sync::Arc;
@@ -31,12 +31,11 @@ pub struct DirectoryListing {
     pub candidates: Vec<Candidate>,
 }
 impl DirectoryListing {
-    pub fn local(listing: LocalListing) -> Self {
+    pub fn local_completions(listing: LocalEntries) -> Self {
         let candidates = listing
             .entries
             .into_iter()
-            .filter(|entry| entry.completion_directory)
-            .filter_map(|entry| entry.name.to_str().map(str::to_owned))
+            .filter_map(|entry| entry.name.into_string().ok())
             .filter(|name| valid_name(name, true))
             .map(|name| Candidate {
                 name,

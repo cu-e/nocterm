@@ -160,6 +160,11 @@ impl ProjectControls {
             options.update(cx, |options, cx| options.lock(locked, cx));
         }
     }
+    pub(super) fn cancel_inventory(&self, cx: &mut App) {
+        if let Some(options) = &self.options {
+            options.update(cx, WorkspaceOptions::cancel_inventory);
+        }
+    }
     pub(super) fn directory_check(
         &self,
         cx: &App,

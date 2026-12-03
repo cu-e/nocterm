@@ -3,7 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use futures::{
-    FutureExt as _, StreamExt as _,
+    SinkExt as _, StreamExt as _,
     channel::mpsc,
     future::{Either, select},
     pin_mut,
@@ -14,12 +14,12 @@ use nocterm_session::{ExecOutput, HostExec};
 
 use crate::host::{HostContainers, Listed};
 
-/// How long a failed listing, or an ended event stream, waits before the host is listed
-/// again, unless someone asks sooner.
+/// Delay after a failed listing or repeated short event streams, unless someone asks sooner.
 pub const RETRY: Duration = Duration::from_secs(10);
 /// How long a burst of events (a Compose project starting) may take before the host is
 /// listed once for all of it.
 pub const SETTLE: Duration = Duration::from_millis(300);
+const POLL_BUDGET: usize = 16;
 
 /// Lists the host and follows its changes, again after failures, until the host has no
 /// engine or nobody holds the entity any more.
@@ -30,13 +30,50 @@ pub(crate) async fn watch(
     mut asked: mpsc::UnboundedReceiver<Changes>,
     cx: &mut AsyncApp,
 ) {
+    let mut can_reopen_immediately = true;
     loop {
-        let outcome = follow(&this, exec.clone(), &mut engine, &mut asked, cx).await;
+        let (reports, mut listed) = mpsc::channel(0);
+        let executor = cx.background_executor().clone();
+        let worker_executor = executor.clone();
+        let host = exec.clone();
+        let worker = executor.spawn(async move {
+            let outcome = follow(
+                host.as_ref(),
+                &mut engine,
+                &mut asked,
+                &worker_executor,
+                reports,
+            )
+            .await;
+            (engine, asked, outcome)
+        });
+        let mut opened = None;
+        while let Some((engine, listing)) = listed.next().await {
+            if this
+                .update(cx, |this, cx| this.listed(engine, listing, cx))
+                .is_err()
+            {
+                return;
+            }
+            opened.get_or_insert_with(|| executor.now());
+        }
+        let outcome;
+        (engine, asked, outcome) = worker.await;
+        let stream_ended = outcome.is_ok();
         let retry = this.update(cx, |this, cx| this.ended(outcome, cx));
         if !matches!(retry, Ok(true)) {
             return;
         }
-        let timer = cx.background_executor().timer(RETRY);
+        // One immediate catch-up after a break, then wait for a stable stream
+        // before granting another. Short-lived subscriptions cannot spin.
+        if stream_ended
+            && (can_reopen_immediately
+                || opened.is_some_and(|start| executor.now().duration_since(start) >= RETRY))
+        {
+            can_reopen_immediately = false;
+            continue;
+        }
+        let timer = executor.timer(RETRY);
         let request = asked.next();
         pin_mut!(timer, request);
         if let Either::Right((None, _)) = select(timer, request).await {
@@ -45,56 +82,71 @@ pub(crate) async fn watch(
     }
 }
 
-/// What woke the watch.
-enum Heard {
-    Output(Vec<u8>),
-    Asked(Changes),
-    Ended,
-}
-
 /// One attempt: a listing, then another of what changed after each burst of events that
 /// change something, until the event stream ends.
 async fn follow(
-    this: &WeakEntity<HostContainers>,
-    exec: Arc<dyn HostExec>,
+    exec: &dyn HostExec,
     engine: &mut Option<Engine>,
     asked: &mut mpsc::UnboundedReceiver<Changes>,
-    cx: &mut AsyncApp,
+    executor: &BackgroundExecutor,
+    mut reports: mpsc::Sender<(Engine, Listed)>,
 ) -> Result<(), ContainersError> {
     // Only requests preceding this acquisition are covered by its snapshot.
-    while asked.try_recv().is_ok() {}
-    let executor = cx.background_executor().clone();
-    let known = *engine;
-    let opening_exec = exec.clone();
-    let (found, snapshot, mut events) = bounded(&executor, async move {
-        open(opening_exec.as_ref(), known).await
-    })
-    .await?;
+    for _ in 0..POLL_BUDGET {
+        if asked.try_recv().is_err() {
+            break;
+        }
+    }
+    let (found, snapshot, mut events) = bounded(executor, open(exec, *engine)).await?;
     *engine = Some(found);
-    publish(this, found, Listed::Both(snapshot), cx)?;
+    reports
+        .send((found, Listed::Both(snapshot)))
+        .await
+        .map_err(|_| ContainersError::Disconnected)?;
     let mut reader = EventReader::default();
-    loop {
-        let mut changes = match next(&mut events, asked).await {
-            Heard::Output(chunk) => reader.feed(&chunk),
-            Heard::Asked(changes) => changes,
-            Heard::Ended => return Ok(()),
-        };
+    let mut ready = 0;
+    while let Some(changes) = next(&mut events, asked, &mut reader).await {
         if changes.is_empty() {
+            cooperate(&mut ready).await;
             continue;
         }
-        cx.background_executor().timer(SETTLE).await;
-        while let Some(Some(chunk)) = events.next().now_or_never() {
-            changes |= reader.feed(&chunk);
+        let mut changes = changes;
+        let mut timer = executor.timer(SETTLE);
+        loop {
+            let event = std::pin::pin!(next(&mut events, asked, &mut reader));
+            match select(&mut timer, event).await {
+                Either::Left(_) => break,
+                Either::Right((Some(more), _)) => changes |= more,
+                Either::Right((None, timer)) => {
+                    timer.await;
+                    break;
+                }
+            }
+            cooperate(&mut ready).await;
         }
-        while let Ok(more) = asked.try_recv() {
-            changes |= more;
-        }
-        let exec = exec.clone();
-        let listed = bounded(&executor, async move {
-            relist(found, exec.as_ref(), changes).await
+        let listed = bounded(executor, relist(found, exec, changes)).await?;
+        reports
+            .send((found, listed))
+            .await
+            .map_err(|_| ContainersError::Disconnected)?;
+    }
+    Ok(())
+}
+
+/// A full transport queue can keep every poll ready. Let other workers run.
+async fn cooperate(ready: &mut usize) {
+    *ready += 1;
+    if *ready == POLL_BUDGET {
+        *ready = 0;
+        let mut yielded = false;
+        std::future::poll_fn(|cx| {
+            if std::mem::replace(&mut yielded, true) {
+                return std::task::Poll::Ready(());
+            }
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
         })
-        .await?;
-        publish(this, found, listed, cx)?;
+        .await;
     }
 }
 
@@ -126,28 +178,29 @@ async fn open(
 }
 
 /// Decode and collection never occupy the foreground executor; deadline owns cancellation.
-async fn bounded<T: Send + 'static>(
+async fn bounded<T>(
     executor: &BackgroundExecutor,
-    operation: impl std::future::Future<Output = Result<T, ContainersError>> + Send + 'static,
+    operation: impl std::future::Future<Output = Result<T, ContainersError>>,
 ) -> Result<T, ContainersError> {
-    let task = executor.spawn(operation);
     let timer = executor.timer(Duration::from_secs(30));
-    pin_mut!(task, timer);
-    match select(task, timer).await {
+    pin_mut!(operation, timer);
+    match select(operation, timer).await {
         Either::Left((result, _)) => result,
         Either::Right(_) => Err(ContainersError::TimedOut),
     }
 }
 
-async fn next(events: &mut ExecOutput, asked: &mut mpsc::UnboundedReceiver<Changes>) -> Heard {
+async fn next(
+    events: &mut ExecOutput,
+    asked: &mut mpsc::UnboundedReceiver<Changes>,
+    reader: &mut EventReader,
+) -> Option<Changes> {
     let output = events.next();
     let request = asked.next();
     pin_mut!(output, request);
-    match select(output, request).await {
-        Either::Left((Some(chunk), _)) => Heard::Output(chunk),
-        Either::Right((Some(changes), _)) => Heard::Asked(changes),
-        // The program ended, or nobody holds the entity any more.
-        Either::Left((None, _)) | Either::Right((None, _)) => Heard::Ended,
+    match select(request, output).await {
+        Either::Left((changes, _)) => changes,
+        Either::Right((chunk, _)) => chunk.map(|chunk| reader.feed(&chunk)),
     }
 }
 
@@ -162,14 +215,4 @@ async fn relist(
         (false, true) => Listed::Images(engine.images(exec).await?),
         _ => Listed::Both(engine.snapshot(exec).await?),
     })
-}
-
-fn publish(
-    this: &WeakEntity<HostContainers>,
-    engine: Engine,
-    listed: Listed,
-    cx: &mut AsyncApp,
-) -> Result<(), ContainersError> {
-    this.update(cx, |this, cx| this.listed(engine, listed, cx))
-        .map_err(|_| ContainersError::Disconnected)
 }
