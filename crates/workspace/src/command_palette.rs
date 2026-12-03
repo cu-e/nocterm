@@ -6,11 +6,10 @@
 //! nocterm's own namespaces and runs the chosen one from the focus the
 //! palette was opened over, exactly as its shortcut would.
 use gpui_kit::{
-    Action, App, AppContext as _, FocusHandle, ParentElement as _, SharedString, Styled as _,
-    Window,
+    Action, App, FocusHandle, ParentElement as _, SharedString, Styled as _, Window,
     component::{
         ActiveTheme as _, WindowExt as _,
-        command::{Command, CommandItem, CommandState},
+        command::{Command, CommandItem},
         h_flex,
         kbd::Kbd,
     },
@@ -19,7 +18,6 @@ use gpui_kit::{
     px,
 };
 use nocterm_keymap::{humanize, offered};
-use std::rc::Rc;
 
 struct Entry {
     label: SharedString,
@@ -58,53 +56,58 @@ pub fn init(cx: &mut App) {
 /// Opens the palette over the focused view.
 pub fn open(window: &mut Window, cx: &mut App) {
     let origin = window.focused(cx);
-    let entries = Rc::new(entries(window, cx));
-    let state = cx.new(|cx| CommandState::new(window, cx));
-    let width = px(560.);
+    let entries = entries(window, cx);
+    let command = Command::new_with_lazy_row_measurement(window, cx);
+    let docs = cx.action_documentation();
+    let items = entries.iter().map(|entry| {
+        let label = entry.label.clone();
+        let binding = entry.binding.clone();
+        let name = entry.action.name();
+        let description = docs.get(name).copied();
+        let display_description =
+            description.map(|text| SharedString::from(text.trim_end_matches('.')));
+        CommandItem::new()
+            .label(label.clone())
+            .keywords([SharedString::from(name)])
+            .keywords(description.map(SharedString::from))
+            .child(move |_, cx| {
+                h_flex()
+                    .w_full()
+                    .gap_3()
+                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                    .when_some(display_description.clone(), |row, description| {
+                        row.child(
+                            div()
+                                .max_w(px(220.))
+                                .truncate()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(description),
+                        )
+                    })
+                    .children(binding.clone())
+            })
+    });
+    let command = command
+        .items(items)
+        .placeholder("Run a command…")
+        .bordered(false)
+        .max_h(px(420.));
+    let state = command
+        .on_confirm(move |index, window, cx| {
+            let Some(entry) = entries.get(index.row) else {
+                return;
+            };
+            run(entry.action.boxed_clone(), origin.clone(), window, cx);
+        })
+        .install(cx);
     let field = state.clone();
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let docs = cx.action_documentation();
-        let items = entries.iter().map(|entry| {
-            let label = entry.label.clone();
-            let binding = entry.binding.clone();
-            let description = docs.get(entry.action.name()).copied();
-            CommandItem::new()
-                .label(label.clone())
-                .keywords([SharedString::from(entry.action.name())])
-                .keywords(description.map(SharedString::from))
-                .child(move |_, cx| {
-                    h_flex()
-                        .w_full()
-                        .gap_3()
-                        .child(div().flex_1().min_w_0().truncate().child(label.clone()))
-                        .when_some(description, |row, description| {
-                            row.child(
-                                div()
-                                    .max_w(px(220.))
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(description.trim_end_matches('.').to_owned()),
-                            )
-                        })
-                        .children(binding.clone())
-                })
-        });
-        let confirm = entries.clone();
-        let origin = origin.clone();
-        dialog.w(width).p_0().close_button(false).child(
-            Command::new(&state)
-                .items(items.collect::<Vec<_>>())
-                .placeholder("Run a command…")
-                .bordered(false)
-                .max_h(px(420.))
-                .on_confirm(move |index, window, cx| {
-                    let Some(entry) = confirm.get(index.row) else {
-                        return;
-                    };
-                    run(entry.action.boxed_clone(), origin.clone(), window, cx);
-                }),
-        )
+    window.open_dialog(cx, move |dialog, _, _| {
+        dialog
+            .w(px(560.))
+            .p_0()
+            .close_button(false)
+            .child(state.clone())
     });
     // The dialog focuses itself as it opens; move focus into the search
     // field after that.

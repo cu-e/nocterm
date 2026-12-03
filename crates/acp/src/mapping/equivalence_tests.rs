@@ -1,13 +1,16 @@
 //! The neutral records read and write exactly the JSON the protocol records do.
 use super::{
-    content::{content, wire_content},
+    content::content,
     controls::option,
+    prompt,
     tools::{patch, record},
 };
 use agent_client_protocol_schema::v1 as wire;
 use nocterm_ai::model::{
     content::Content,
     controls::{ConfigChoices, ConfigKind},
+    ids::SessionId,
+    session::PromptRequest,
     tools::{ToolKind, ToolRecord, ToolStatus},
 };
 use serde_json::{Value, json};
@@ -76,8 +79,32 @@ fn content_writes_the_same_bytes_as_the_protocol_record() {
         let sdk: wire::ContentBlock = serde_json::from_value(json).unwrap();
         let neutral = content(sdk.clone()).unwrap();
         assert_eq!(bytes!(neutral), bytes!(sdk));
-        assert_eq!(wire_content(neutral), sdk);
     }
+}
+#[test]
+fn outgoing_prompt_has_the_sdk_request_shape_for_every_content_kind() {
+    use agent_client_protocol::JsonRpcMessage as _;
+
+    let sdk: Vec<wire::ContentBlock> = content_corpus()
+        .into_iter()
+        .map(|block| serde_json::from_value(block).unwrap())
+        .collect();
+    let neutral = sdk
+        .iter()
+        .cloned()
+        .map(content)
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let session = "session\n\"🖥";
+    let expected = wire::PromptRequest::new(session, sdk);
+    let actual = prompt(PromptRequest {
+        session: SessionId::new(session),
+        content: neutral,
+    });
+    assert_eq!(
+        actual.to_untyped_message().unwrap(),
+        expected.to_untyped_message().unwrap(),
+    );
 }
 #[test]
 fn content_reads_the_same_records_as_the_protocol() {

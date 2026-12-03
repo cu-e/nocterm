@@ -70,9 +70,16 @@ fn scan(
         let Ok(Some(row)) = summary(partition, id) else {
             continue;
         };
-        rows.push(row);
-        rows.sort_by_key(|row| std::cmp::Reverse((row.pinned, row.updated)));
-        rows.truncate(MAX_RESTORED);
+        let rank = (row.pinned, row.updated);
+        // Insert after equal ranks to preserve discovery order at the cutoff.
+        let position = rows.partition_point(|row| (row.pinned, row.updated) >= rank);
+        if position == MAX_RESTORED {
+            continue;
+        }
+        if rows.len() == MAX_RESTORED {
+            rows.pop();
+        }
+        rows.insert(position, row);
     }
     Ok(())
 }

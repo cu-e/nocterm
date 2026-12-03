@@ -1,4 +1,7 @@
-use gpui_kit::{AppContext as _, test::TestWindowExt as _};
+use gpui_kit::{
+    AppContext as _, Context, ImageSource, IntoElement, ParentElement, Render, Styled, Window, div,
+    img, px, test::TestWindowExt as _,
+};
 use nocterm_session::{Auth, Target};
 
 use super::*;
@@ -132,6 +135,19 @@ async fn empty_center_reconnect_uses_normal_directory_and_current_profile(
     );
 }
 
+struct FlagPreviews([ImageSource; 2]);
+
+impl Render for FlagPreviews {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().children(
+            self.0
+                .iter()
+                .cloned()
+                .map(|source| img(source).w(px(16.)).h(px(11.))),
+        )
+    }
+}
+
 #[gpui_kit::test]
 async fn recent_flags_follow_detection_setting_and_keep_manually_chosen_country(
     cx: &mut gpui_kit::TestAppContext,
@@ -164,7 +180,7 @@ async fn recent_flags_follow_detection_setting_and_keep_manually_chosen_country(
         nocterm_connections_model::test_support::ScriptedObservations::default(),
     );
     observations.flag_next(Ok(Some(
-        b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>".to_vec(),
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="12" height="8"><path fill="red" d="M0 0h12v8H0z"/></svg>"#.to_vec(),
     )));
     let observations = crate::ObservationDeps::new(
         observations.clone(),
@@ -198,22 +214,47 @@ async fn recent_flags_follow_detection_setting_and_keep_manually_chosen_country(
         })
         .await
         .unwrap();
-        cx.update(|cx| {
-            let normal = Directory::new(installed.clone()).connections(cx);
-            let recent = Directory::new(installed.clone()).recent_connections(cx);
-            assert_eq!(recent.len(), 2);
-            for server in &recent {
+        assert_recent_flags_match_directory(&installed, chosen.id, enabled, cx);
+    }
+}
+
+fn assert_recent_flags_match_directory(
+    installed: &Installed,
+    chosen: ProfileId,
+    enabled: bool,
+    cx: &mut gpui_kit::TestAppContext,
+) {
+    let flag_pairs = cx.update(|cx| {
+        let normal = Directory::new(installed.clone()).connections(cx);
+        let recent = Directory::new(installed.clone()).recent_connections(cx);
+        assert_eq!(recent.len(), 2);
+        recent
+            .into_iter()
+            .filter_map(|server| {
                 let expected = normal.iter().find(|entry| entry.id == server.id).unwrap();
                 assert_eq!(server.flag.is_some(), expected.flag.is_some());
                 assert_eq!(
                     server.flag.is_some(),
-                    server.id == chosen.id.to_string() || enabled
+                    server.id == chosen.to_string() || enabled
                 );
-                if let (Some(actual), Some(expected)) = (&server.flag, &expected.flag) {
-                    assert!(std::sync::Arc::ptr_eq(actual, expected));
-                }
-            }
-        });
+                server.flag.zip(expected.flag.clone())
+            })
+            .collect::<Vec<_>>()
+    });
+    for (recent, normal) in flag_pairs {
+        let (recent, recent_raster) = crate::test_support::capture_raster(&recent);
+        let (normal, normal_raster) = crate::test_support::capture_raster(&normal);
+        let (_, window) = cx.add_window_view(|_, _| FlagPreviews([recent, normal]));
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        let recent = recent_raster
+            .take()
+            .expect("expected the recent server flag");
+        let normal = normal_raster
+            .take()
+            .expect("expected the directory server flag");
+        assert_eq!(recent.id, normal.id);
     }
 }
 

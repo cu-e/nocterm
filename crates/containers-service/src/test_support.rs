@@ -26,7 +26,7 @@ pub struct FakeDockerHost {
     containers: Mutex<String>,
     images: Mutex<String>,
     ran: Mutex<Vec<String>>,
-    events: Mutex<Vec<ExecSink>>,
+    events: Mutex<Vec<Arc<ExecSink>>>,
     listings: Mutex<VecDeque<BoxFuture<'static, ()>>>,
 }
 
@@ -79,6 +79,24 @@ impl FakeDockerHost {
         assert_eq!(sink.send(bytes).now_or_never(), Some(true));
     }
 
+    /// Prints `count` events through the transport's bounded stdout queue.
+    pub fn stream(&self, line: String, count: usize) -> BoxFuture<'static, bool> {
+        let sink = lock(&self.events)
+            .last()
+            .expect("events are followed")
+            .clone();
+        Box::pin(async move {
+            let mut bytes = line.into_bytes();
+            bytes.push(b'\n');
+            for _ in 0..count {
+                if !sink.send(bytes.clone()).await {
+                    return false;
+                }
+            }
+            true
+        })
+    }
+
     /// Ends the latest event stream, as an engine whose events are unavailable does.
     pub fn end_events(&self) {
         let sink = lock(&self.events).pop().expect("events are followed");
@@ -110,7 +128,7 @@ impl HostExec for FakeDockerHost {
         lock(&self.ran).push(line.clone());
         let (sink, output) = ExecOutput::channel();
         if self.docker && line.starts_with("docker events") {
-            lock(&self.events).push(sink);
+            lock(&self.events).push(Arc::new(sink));
             return Box::pin(async { Ok(output) });
         }
         let (stdout, status) = match () {

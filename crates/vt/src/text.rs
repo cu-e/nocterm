@@ -2,12 +2,12 @@
 //! is not the user, such as an AI agent.
 
 use alacritty_terminal::{
-    grid::Dimensions as _,
+    grid::{Dimensions as _, Grid},
     index::{Column, Line},
-    term::cell::Flags,
+    term::cell::{Cell, Flags},
 };
 
-use alacritty_terminal::{grid::Grid, term::cell::Cell};
+const WIDE_SPACERS: Flags = Flags::WIDE_CHAR_SPACER.union(Flags::LEADING_WIDE_CHAR_SPACER);
 
 /// Borrowed terminal history and its exact lineage for one bounded read.
 pub(crate) struct TextReader<'a> {
@@ -90,7 +90,8 @@ impl<'a> TextReader<'a> {
             }
             let number = (start.0..=end.0)
                 .find_map(|row| {
-                    grid[Line(row)][..]
+                    let line = &grid[Line(row)];
+                    line[..Column(line.occupied_end())]
                         .iter()
                         .find_map(|cell| cell.logical_line())
                 })
@@ -151,12 +152,24 @@ impl<'a> TextReader<'a> {
     }
 
     fn rows_blank(&self, start: Line, end: Line) -> bool {
-        (start.0..=end.0).all(|row| self.row_text(Line(row), true).is_empty())
+        (start.0..=end.0).all(|row| {
+            let line = &self.grid[Line(row)];
+            line[..Column(line.occupied_end())].iter().all(|cell| {
+                cell.flags.intersects(WIDE_SPACERS | Flags::HIDDEN)
+                    || (cell.c.is_whitespace()
+                        && cell
+                            .zerowidth()
+                            .is_none_or(|marks| marks.iter().all(|mark| mark.is_whitespace())))
+            })
+        })
     }
 
     /// The rows `start..=end` as one line, built from the end until it is
     /// longer than `room` bytes (the caller keeps only the end).
     fn join_rows(&self, start: Line, end: Line, room: usize) -> String {
+        if start == end {
+            return self.row_text(end, true);
+        }
         let mut parts = Vec::new();
         let mut length = 0;
         let mut row = end;
@@ -176,11 +189,14 @@ impl<'a> TextReader<'a> {
     /// earlier rows end where the line wrapped.
     fn row_text(&self, line: Line, last_row: bool) -> String {
         let mut text = String::new();
-        for cell in &self.grid[line][..] {
-            if cell
-                .flags
-                .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-            {
+        let row = &self.grid[line];
+        let end = if last_row {
+            row.occupied_end()
+        } else {
+            row.len()
+        };
+        for cell in &row[..Column(end)] {
+            if cell.flags.intersects(WIDE_SPACERS) {
                 continue;
             }
             if cell.flags.contains(Flags::HIDDEN) {
@@ -233,6 +249,52 @@ mod tests {
         assert_eq!(tail.text, "abcdefghij\nxy");
         assert!(!tail.truncated);
         assert!(!tail.alt_screen);
+    }
+
+    #[test]
+    fn trailing_hidden_and_unicode_blank_rows_are_omitted_but_combining_text_is_kept() {
+        let mut terminal = emulator(480, 6, 100);
+        terminal.advance("visible\r\n\u{a0}\x1b[8mhidden\x1b[28m\r\n".as_bytes());
+        assert_eq!(terminal.text(query(100, 1024)).text, "visible");
+        terminal.advance(" \u{301}\r\n".as_bytes());
+        assert_eq!(terminal.text(query(100, 1024)).text, "visible\n\n \u{301}");
+    }
+
+    #[test]
+    #[ignore = "release performance fixture for bounded history reads"]
+    fn text_tail_sparse_history_profile() {
+        use std::{io::Write as _, time::Instant};
+
+        let mut terminal = emulator(260, 48, 10_000);
+        let line = "short synthetic terminal output";
+        let packet = format!("{line}\r\n").repeat(100);
+        for _ in 0..100 {
+            terminal.advance_at(packet.as_bytes(), 1000);
+        }
+        for limit in [50, 500, 2_000, 9_000] {
+            let max_bytes = if limit <= 2_000 {
+                64 * 1024
+            } else {
+                1024 * 1024
+            };
+            let expected = format!("{line}\n").repeat(limit - 1) + line;
+            let mut samples = Vec::with_capacity(31);
+            for _ in 0..31 {
+                let start = Instant::now();
+                let tail = terminal.text(query(limit, max_bytes));
+                samples.push(start.elapsed());
+                assert_eq!(tail.text, expected);
+                assert!(tail.truncated);
+            }
+            samples.sort_unstable();
+            writeln!(
+                std::io::stdout().lock(),
+                "lines={limit} p50={:?} p95={:?}",
+                samples[15],
+                samples[29]
+            )
+            .unwrap();
+        }
     }
 
     #[test]

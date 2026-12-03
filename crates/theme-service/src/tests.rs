@@ -101,3 +101,27 @@ async fn outstanding_mutation_records_have_bounded_admission(cx: &mut TestAppCon
     ));
     cx.run_until_parked();
 }
+
+#[gpui::test]
+async fn mutation_receipts_share_the_published_catalog(cx: &mut TestAppContext) {
+    let backend = backend();
+    let handle =
+        cx.update(|cx| ThemesHandle::install(Some(backend.clone()), None, backend.scan(), cx));
+
+    let installed = cx
+        .update(|cx| handle.install_pack(info("fake"), cx))
+        .await
+        .unwrap();
+    let observed = cx.update(|cx| handle.catalog(cx));
+    assert!(Arc::ptr_eq(&installed.catalog, &observed));
+
+    let removed = cx
+        .update(|cx| handle.uninstall("fake".into(), cx))
+        .await
+        .unwrap();
+    let observed = cx.update(|cx| handle.catalog(cx));
+    assert!(observed.entries().is_empty());
+    assert!(Arc::ptr_eq(&removed.catalog, &observed));
+    assert_eq!(removed.removed, [("Fresh".to_owned(), Appearance::Dark)]);
+    assert!(installed.catalog.find("Fresh", Appearance::Dark).is_some());
+}

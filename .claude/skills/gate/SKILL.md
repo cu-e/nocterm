@@ -33,7 +33,9 @@ queuing the same pending check twice.
 
 ## Completion and failures
 
-At integrated completion, choose the applicable AGENTS.md scope after review
+At integrated completion, confirm the mandatory post-change
+[performance review](../performance/SKILL.md) for runtime code has passed as
+part of design review. Choose the applicable AGENTS.md scope after review
 fixes. Broad shared changes, uncertain workspace impact or an explicit
 full-verification request need the full workspace suite below. A small change
 does not inherit that suite merely because a stage or worktree ended. Apply
@@ -96,7 +98,7 @@ Additional checks follow actual changed inputs:
 - Hook changes run `python3 scripts/test-claude-hooks.py`; configuration-validator
   changes run `python3 scripts/test-claude-config.py` as well.
 
-Commit, push and PR creation still require the user's request.
+Commit verified task changes locally without asking. Push and PR creation still require the user's request.
 
 ## Commands
 

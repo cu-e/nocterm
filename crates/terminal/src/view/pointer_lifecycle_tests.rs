@@ -98,7 +98,7 @@ fn disconnect_reconnect_and_screen_switch_cancel_old_selection_drag(cx: &mut Tes
     emit(cx, &transport, 0, Event::Closed(CloseReason::ClosedByUser));
     let before_offset = offset(&view, cx);
     let before_selection = selection(&view, cx);
-    tick(cx);
+    tick(handle, cx);
     motion(handle, at(g, 6.2, 3.5), Some(MouseButton::Left), false, cx);
     assert_eq!(offset(&view, cx), before_offset);
     assert_eq!(
@@ -124,7 +124,7 @@ fn disconnect_reconnect_and_screen_switch_cancel_old_selection_drag(cx: &mut Tes
     emit(cx, &transport, 1, Event::Output(b"\x1b[?1049h".to_vec()));
     let screen_selection = selection(&view, cx);
     motion(handle, at(g, 8.2, 3.5), Some(MouseButton::Left), false, cx);
-    tick(cx);
+    tick(handle, cx);
     assert_eq!(offset(&view, cx), 0);
     assert_eq!(
         selection(&view, cx),
@@ -221,7 +221,7 @@ fn ordinary_output_keeps_stationary_edge_autoscroll_active(cx: &mut TestAppConte
     let g = geometry(handle, &view, cx);
     down(handle, at(g, 2.2, 5.5), MouseButton::Left, false, 1, cx);
     motion(handle, at(g, 2.2, -1.0), Some(MouseButton::Left), false, cx);
-    tick(cx);
+    tick(handle, cx);
     assert!(offset(&view, cx) > 0);
     emit(
         cx,
@@ -231,7 +231,7 @@ fn ordinary_output_keeps_stationary_edge_autoscroll_active(cx: &mut TestAppConte
     );
     let before = offset(&view, cx);
     let before_selection = selection(&view, cx);
-    tick(cx);
+    tick(handle, cx);
     assert!(
         offset(&view, cx) > before,
         "ordinary output cancelled autoscroll"
@@ -278,7 +278,7 @@ fn activating_another_window_cancels_autoscroll_despite_retained_terminal_focus(
     let g = geometry(handle, &view, cx);
     down(handle, at(g, 2.2, 5.5), MouseButton::Left, false, 1, cx);
     motion(handle, at(g, 2.2, -1.0), Some(MouseButton::Left), false, cx);
-    tick(cx);
+    tick(handle, cx);
     assert!(
         offset(&view, cx) > 0,
         "fixture must first demonstrate active autoscroll"
@@ -297,7 +297,7 @@ fn activating_another_window_cancels_autoscroll_despite_retained_terminal_focus(
     .unwrap();
     let before = offset(&view, cx);
     let before_selection = selection(&view, cx);
-    tick(cx);
+    tick(handle, cx);
     assert_eq!(
         offset(&view, cx),
         before,
@@ -308,7 +308,7 @@ fn activating_another_window_cancels_autoscroll_despite_retained_terminal_focus(
         .unwrap();
     cx.run_until_parked();
     motion(handle, at(g, 8.2, 3.5), Some(MouseButton::Left), false, cx);
-    tick(cx);
+    tick(handle, cx);
     assert_eq!(
         offset(&view, cx),
         before,

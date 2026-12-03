@@ -570,7 +570,8 @@ fn pending_image_preparation_blocks_early_submit_and_retains_prompt(cx: &mut Tes
                     Ok(vec![nocterm_ai::images::PromptImage::validate(
                         bytes,
                         codec.as_ref(),
-                    )?])
+                    )?]
+                    .into())
                 },
                 cx,
             );
@@ -630,8 +631,8 @@ fn late_image_preparation_cannot_attach_to_a_different_chat(cx: &mut TestAppCont
         )
     });
     new_chat(&f, cx);
-    ready.send(()).unwrap();
     cx.run_until_parked();
+    assert!(ready.send(()).is_err());
     cx.update_window(f.handle, |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("agent-error").is_none());

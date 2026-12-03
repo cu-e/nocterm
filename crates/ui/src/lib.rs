@@ -62,7 +62,7 @@ pub use plugin_source::{PluginSetHandle, PluginSource, StaticPluginSource};
 pub use sections::{
     AppearanceMode, AppearanceSettings, CARD_GAP_RANGE, CARD_RADIUS_RANGE, UiLayout,
 };
-pub use terminal_style::{TerminalStyle, hsla};
+pub use terminal_style::{TerminalStyle, hsla, terminal_background};
 pub use theme::unknown_color_names;
 pub use themes::ThemeUi;
 

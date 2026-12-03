@@ -75,7 +75,7 @@ pub fn parse_family(bytes: &[u8]) -> Result<ThemeFamily, ThemeError> {
         return Err(ThemeError::FileLimit);
     }
     let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    let value: Value = serde_json_lenient::from_slice(bytes)?;
+    let mut value: Value = serde_json_lenient::from_slice(bytes)?;
     let mut family = ThemeFamily {
         name: value["name"]
             .as_str()
@@ -84,7 +84,8 @@ pub fn parse_family(bytes: &[u8]) -> Result<ThemeFamily, ThemeError> {
         author: value["author"].as_str().unwrap_or_default().to_owned(),
         themes: Vec::new(),
     };
-    for theme in value["themes"].as_array().into_iter().flatten() {
+    let themes = value.get_mut("themes").and_then(Value::as_array_mut);
+    for theme in themes.into_iter().flatten() {
         let Some(name) = theme["name"].as_str().filter(|n| !n.trim().is_empty()) else {
             continue;
         };
@@ -93,12 +94,24 @@ pub fn parse_family(bytes: &[u8]) -> Result<ThemeFamily, ThemeError> {
             Some("dark") => Appearance::Dark,
             _ => continue,
         };
-        let Some(style) = theme["style"].as_object() else {
+        let name = name.trim().to_owned();
+        let Some(Value::Object(style)) = theme.get_mut("style").map(Value::take) else {
             continue;
         };
+        let players = style
+            .get("players")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .take(1)
+            .map(|v| Player {
+                cursor: color(&v["cursor"]),
+                selection: color(&v["selection"]),
+            })
+            .collect();
         let mut colors: BTreeMap<_, _> = style
-            .iter()
-            .filter_map(|(k, v)| color(v).map(|c| (k.clone(), c)))
+            .into_iter()
+            .filter_map(|(key, value)| color(&value).map(|c| (key, c)))
             .collect();
         for (alias, canonical) in [
             ("scrollbar_thumb.background", "scrollbar.thumb.background"),
@@ -111,19 +124,8 @@ pub fn parse_family(bytes: &[u8]) -> Result<ThemeFamily, ThemeError> {
                 colors.entry(canonical.into()).or_insert(c);
             }
         }
-        let players = style
-            .get("players")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .take(1)
-            .map(|v| Player {
-                cursor: color(&v["cursor"]),
-                selection: color(&v["selection"]),
-            })
-            .collect();
         family.themes.push(ZedTheme {
-            name: name.trim().into(),
+            name,
             appearance,
             colors,
             players,

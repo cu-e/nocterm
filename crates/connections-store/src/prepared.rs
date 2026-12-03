@@ -36,17 +36,17 @@ impl Prepared {
     pub(crate) fn recents(&self) -> &Recents {
         &self.recents
     }
-    pub(crate) fn install(&self, cx: &mut App) -> InstalledPublication {
+    pub(crate) fn install(&mut self, cx: &mut App) -> InstalledPublication {
         let recents = cx.new(|_| {
             Persisted::new(
-                self.recents.clone(),
+                std::mem::take(&mut self.recents),
                 self.recents_writer.clone(),
                 Publication::Optimistic,
                 MAX_PENDING_WRITES,
             )
         });
         let consumed = Rc::new(Cell::new(0));
-        let initial = ProfileSnapshot::new(self.profiles.clone());
+        let initial = ProfileSnapshot::new(std::mem::take(&mut self.profiles));
         let publications = cx.new(|_| ProfilePublications::new(initial.publication()));
         let hook = ProfileCommitHook::new(recents.clone(), consumed.clone(), publications.clone());
         let writer = self.profiles_writer.clone();

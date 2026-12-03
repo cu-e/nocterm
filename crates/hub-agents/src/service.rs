@@ -25,6 +25,20 @@ pub enum HubAgentsEvent {
     Changed(HubId),
     /// The hub's chats changed: a history that lists them reads them again.
     ChatsChanged(HubId),
+    /// An updated catalog is available on this device.
+    ChatCatalogPublished(HubId),
+}
+
+#[derive(Default)]
+enum Listing {
+    /// A scheduled backoff is also idle, so an explicit request can replace it.
+    #[default]
+    Idle,
+    Queued,
+    Reading {
+        again: bool,
+        servers_changed: bool,
+    },
 }
 
 /// The lists of one tracked hub.
@@ -36,6 +50,7 @@ struct Entry {
     problem: Option<HubAgentsError>,
     /// How long the next listing after a failed one waits; none while listings succeed.
     retry: Option<Duration>,
+    listing: Listing,
     _listing: Option<Task<()>>,
     _follow: Option<Task<()>>,
 }
@@ -85,10 +100,29 @@ impl HubAgents {
         let Some(entry) = self.hubs.get_mut(hub) else {
             return;
         };
-        let agents = self.deps.directory.agents(hub);
-        let servers = self.deps.servers.servers(hub);
+        match &mut entry.listing {
+            Listing::Queued => return,
+            Listing::Reading { again, .. } => {
+                *again = true;
+                return;
+            }
+            Listing::Idle => entry.listing = Listing::Queued,
+        }
         let hub_id = hub.clone();
         entry._listing = Some(cx.spawn(async move |this, cx| {
+            let Ok(Some((agents, servers))) = this.update(cx, |this, _| {
+                let entry = this.hubs.get_mut(&hub_id)?;
+                entry.listing = Listing::Reading {
+                    again: false,
+                    servers_changed: false,
+                };
+                Some((
+                    this.deps.directory.agents(&hub_id),
+                    this.deps.servers.servers(&hub_id),
+                ))
+            }) else {
+                return;
+            };
             let (agents, servers) = futures::join!(agents, servers);
             this.update(cx, |this, cx| this.listed(&hub_id, agents, servers, cx))
                 .ok();
@@ -105,14 +139,32 @@ impl HubAgents {
         let Some(entry) = self.hubs.get_mut(hub) else {
             return;
         };
+        let Listing::Reading {
+            again,
+            servers_changed,
+        } = std::mem::take(&mut entry.listing)
+        else {
+            return;
+        };
+        let mut changed = entry.problem.is_some();
         let mut problem = None;
         match agents {
-            Ok(agents) => entry.agents = agents,
+            Ok(agents) if agents == entry.agents => {}
+            Ok(agents) => {
+                entry.agents = agents;
+                changed = true;
+            }
             Err(error) => problem = Some(error),
         }
-        match servers {
-            Ok(servers) => entry.servers = servers,
-            Err(error) => problem = problem.or(Some(error)),
+        if !servers_changed {
+            match servers {
+                Ok(servers) if servers == entry.servers => {}
+                Ok(servers) => {
+                    entry.servers = servers;
+                    changed = true;
+                }
+                Err(error) => problem = problem.or(Some(error)),
+            }
         }
         if let Some(error) = &problem {
             tracing::debug!(%error, hub = %hub, "the hub's agents could not be listed");
@@ -128,10 +180,18 @@ impl HubAgents {
             }));
         } else {
             entry.retry = None;
+            entry._listing = None;
         }
+        let read_again = again && problem.is_none();
+        changed |= problem.is_some();
         entry.problem = problem;
-        cx.emit(HubAgentsEvent::Changed(hub.clone()));
-        cx.notify();
+        if changed {
+            cx.emit(HubAgentsEvent::Changed(hub.clone()));
+            cx.notify();
+        }
+        if read_again {
+            self.refresh(hub, cx);
+        }
     }
 
     /// The agents of `hub`, as last listed.
@@ -228,6 +288,14 @@ impl HubAgents {
         };
         entry.servers.retain(|server| !gone(server));
         entry.servers.extend(added);
+        if let Listing::Reading {
+            again,
+            servers_changed,
+        } = &mut entry.listing
+        {
+            *again = true;
+            *servers_changed = true;
+        }
         cx.emit(HubAgentsEvent::Changed(hub.clone()));
         cx.notify();
     }
@@ -281,6 +349,9 @@ fn follow_changes(
                 while let Ok(Some(change)) = hints.next().await {
                     let alive = this.update(cx, |this, cx| match change {
                         HubChange::Chats => cx.emit(HubAgentsEvent::ChatsChanged(hub.clone())),
+                        HubChange::ChatCatalogPublished => {
+                            cx.emit(HubAgentsEvent::ChatCatalogPublished(hub.clone()));
+                        }
                         HubChange::Agents | HubChange::Servers => this.refresh(&hub, cx),
                     });
                     if alive.is_err() {

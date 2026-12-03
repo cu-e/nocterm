@@ -4,7 +4,7 @@ use futures::{FutureExt as _, executor::block_on};
 use gpui_kit::{AnyWindowHandle, EventEmitter, TestAppContext, WindowOptions};
 use nocterm_session::FsFuture;
 use nocterm_workspace::{Item, ItemEvent};
-use std::sync::Mutex;
+use std::{sync::Mutex, time::Duration};
 
 fn click_rendered(cx: &mut TestAppContext, handle: AnyWindowHandle, id: &str) {
     use gpui_kit::test::TestWindowExt as _;
@@ -280,47 +280,69 @@ fn panel_fixture_with_settings(
     Installed,
 ) {
     cx.update(|cx| {
-        gpui_kit::init(cx);
-        let ready = nocterm_ui::init(
-            nocterm_ui::DesignTokens::builtin(),
-            (settings).install(cx),
-            cx,
-        );
-        let installed = install(deps, &ready, cx);
-        let (window, workspace) =
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let deps = nocterm_workspace::test_support::deps_for_core(
-                        &[crate::plugin::CORE],
-                        &[],
-                        cx,
-                    );
-                    Workspace::new(deps, window, cx)
-                })
-            })
-            .unwrap();
+        let (window, workspace, installed) =
+            workspace_fixture(deps, settings, &[crate::plugin::CORE], cx);
         let (item, panel) = window
             .update(cx, |_, window, cx| {
-                let item = cx.new(|cx| SessionItem {
-                    focus: cx.focus_handle(),
-                    session: SessionContext::new(
-                        nocterm_session::Target::parse("test@host", None).unwrap(),
-                        Some(fs),
-                        true,
-                    ),
-                });
-                workspace.update(cx, |workspace, cx| {
-                    workspace.add_item(item.clone(), window, cx)
-                });
+                let item = add_test_session(fs, &workspace, window, cx);
                 let session = workspace.read(cx).explorer_source(cx);
                 let panel = cx.new(|cx| {
-                    FilesPanel::new(installed.clone(), workspace.clone(), session, window, cx)
+                    FilesPanel::new_presented(
+                        installed.clone(),
+                        workspace.clone(),
+                        session,
+                        window,
+                        cx,
+                    )
                 });
                 (item, panel)
             })
             .unwrap();
         (window, workspace, item, panel, installed)
     })
+}
+
+fn workspace_fixture(
+    deps: Deps,
+    settings: nocterm_store::SettingsConfig,
+    core: &[&'static [nocterm_plugin_model::SystemContribution]],
+    cx: &mut App,
+) -> (AnyWindowHandle, Entity<Workspace>, Installed) {
+    gpui_kit::init(cx);
+    let ready = nocterm_ui::init(
+        nocterm_ui::DesignTokens::builtin(),
+        (settings).install(cx),
+        cx,
+    );
+    let installed = install(deps, &ready, cx);
+    let (window, workspace) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+        cx.new(|cx| {
+            let deps = nocterm_workspace::test_support::deps_for_core(core, &[], cx);
+            Workspace::new(deps, window, cx)
+        })
+    })
+    .unwrap();
+    (window, workspace, installed)
+}
+
+fn add_test_session(
+    fs: Arc<dyn RemoteFs>,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<SessionItem> {
+    let item = cx.new(|cx| SessionItem {
+        focus: cx.focus_handle(),
+        session: SessionContext::new(
+            nocterm_session::Target::parse("test@host", None).unwrap(),
+            Some(fs),
+            true,
+        ),
+    });
+    workspace.update(cx, |workspace, cx| {
+        workspace.add_item(item.clone(), window, cx)
+    });
+    item
 }
 
 #[gpui_kit::test]
@@ -480,7 +502,6 @@ fn home_and_navigation_sort_directories_first() {
     assert_eq!(
         browser
             .entries()
-            .iter()
             .map(|entry| entry.name.as_str())
             .collect::<Vec<_>>(),
         ["A", "b", "z.txt"]
@@ -493,7 +514,7 @@ fn home_and_navigation_sort_directories_first() {
 fn permission_error_keeps_previous_directory_for_retry() {
     let mut browser = Browser::default();
     let initial = browser.begin();
-    browser.finish(initial, Ok(("/home/test".into(), vec![])));
+    browser.finish(initial, Ok(("/home/test".into(), Default::default())));
     let request = browser.begin();
     browser.finish(
         request,
@@ -511,9 +532,9 @@ fn stale_results_cannot_replace_new_session_or_navigation() {
     let mut browser = Browser::default();
     let old = browser.begin();
     let current = browser.begin();
-    assert!(!browser.finish(old, Ok(("/old".into(), vec![]))));
+    assert!(!browser.finish(old, Ok(("/old".into(), Default::default()))));
     assert!(browser.loading());
-    browser.finish(current, Ok(("/new".into(), vec![])));
+    browser.finish(current, Ok(("/new".into(), Default::default())));
     browser.clear();
     assert!(!browser.finish(current, Err(FsError::NotConnected)));
     assert!(browser.path().is_none());
@@ -716,6 +737,8 @@ mod operations_ui;
 mod plugin;
 #[path = "selection_ui_tests.rs"]
 mod selection_ui;
+#[path = "transfer_profile_tests.rs"]
+mod transfer_profile;
 #[path = "transfer_ui_tests.rs"]
 mod transfer_ui;
 

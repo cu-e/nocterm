@@ -30,10 +30,11 @@ impl Frame {
         let Some(name) = self.cursor.next()? else {
             return Ok(Step::Finished);
         };
-        let path = self.directory.location().join(&name);
+        let entry_path = || self.directory.location().join(&name);
         let metadata = match self.directory.metadata(&name) {
             Ok(Some(metadata)) => metadata,
             Ok(None) => {
+                let path = entry_path();
                 return Ok(failed_entry(
                     count,
                     path.clone(),
@@ -41,14 +42,14 @@ impl Frame {
                 ));
             }
             Err(error) => {
-                return Ok(failed_entry(count, path, error));
+                return Ok(failed_entry(count, entry_path(), error));
             }
         };
         match count.observe(&metadata, self.depth + 1, self.depth == 0, &name) {
             ScanDecision::Enter => match self.directory.child(&name) {
                 Ok(child) => Ok(Step::Child(child)),
                 Err(error) => {
-                    count.record_failure(path, error);
+                    count.record_failure(entry_path(), error);
                     Ok(Step::Skip)
                 }
             },

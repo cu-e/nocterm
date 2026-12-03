@@ -10,10 +10,10 @@ use serde_json::Value;
 pub(super) fn recognizes(tool: &str, value: &Value) -> bool {
     match tool {
         "exec_command" | "read_command" | "cancel_command" => {
-            serde_json::from_value::<Command>(value.clone()).is_ok()
+            Command::<&str>::decode(value).is_ok()
         }
-        "run_command" => serde_json::from_value::<Observation>(value.clone()).is_ok(),
-        "read_terminal" => serde_json::from_value::<Terminal>(value.clone()).is_ok(),
+        "run_command" => Observation::<&str>::decode(value).is_ok(),
+        "read_terminal" => Terminal::<&str>::decode(value).is_ok(),
         "list_terminals" => value.get("context").is_some_and(Value::is_string),
         "send_input" => value.get("accepted").is_some_and(Value::is_boolean),
         "open_terminal" => value.get("terminal").is_some_and(Value::is_object),
@@ -73,7 +73,7 @@ pub(super) fn known(tool: &str, value: &Value) -> Option<Output> {
         "open_terminal" => (
             Output::plain(
                 "Terminal",
-                super::readable(&Value::Object(object.get("terminal")?.as_object()?.clone())),
+                super::readable(object.get("terminal").filter(|value| value.is_object())?),
             ),
             &["terminal"][..],
         ),
@@ -90,7 +90,7 @@ pub(super) fn known(tool: &str, value: &Value) -> Option<Output> {
 }
 
 pub(super) fn command(value: &Value) -> Option<Output> {
-    let value: Command = serde_json::from_value(value.clone()).ok()?;
+    let value: Command = Command::decode(value).ok()?;
     let state = match value.state.as_str() {
         "starting" => "Starting",
         "running" => "Running",
@@ -149,11 +149,11 @@ fn terminal_output(value: Terminal) -> Option<Output> {
     Some(output)
 }
 pub(super) fn terminal(value: &Value) -> Option<Output> {
-    terminal_output(serde_json::from_value(value.clone()).ok()?)
+    terminal_output(Terminal::decode(value).ok()?)
 }
 
 pub(super) fn observation(value: &Value) -> Option<Output> {
-    let value: Observation = serde_json::from_value(value.clone()).ok()?;
+    let value: Observation = Observation::decode(value).ok()?;
     let status = match (value.completion.as_str(), value.completed) {
         ("prompt_returned", true) => "Prompt returned",
         ("output_idle", false) => "Observation ended: output idle; process completion unknown",

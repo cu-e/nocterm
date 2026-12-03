@@ -3,7 +3,11 @@
 //! The emulator remains the source of truth for ANSI styles, selection, copying
 //! and recording. This cache holds roles, so changing a palette needs no parsing.
 use nocterm_vt::{Cell, Color, Frame, Style, TermSize};
+use std::{collections::HashMap, mem};
 
+use groups::{Budget, Group, GroupKey, Scratch};
+
+mod groups;
 mod rules;
 #[cfg(test)]
 mod tests;
@@ -11,6 +15,7 @@ mod tests;
 const GROUP_BYTES: usize = 4096;
 const FRAME_BYTES: usize = 64 * 1024;
 const MAX_SPANS: usize = 4096;
+const MAX_GROUPS: usize = 512;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Role {
@@ -42,11 +47,16 @@ impl Role {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Key {
+struct Screen {
     generation: u64,
     size: TermSize,
-    display_offset: usize,
     alt_screen: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Key {
+    screen: Screen,
+    display_offset: usize,
 }
 
 // u32 indices bound the retained cache to 48 KiB (4096 twelve-byte spans).
@@ -61,6 +71,8 @@ struct Span {
 pub(crate) struct Highlights {
     key: Option<Key>,
     spans: Vec<Span>,
+    visible_groups: HashMap<GroupKey, Group>,
+    spare_groups: HashMap<GroupKey, Group>,
     #[cfg(test)]
     scans: usize,
 }
@@ -81,26 +93,31 @@ impl Highlights {
     pub(crate) fn clear(&mut self) {
         self.key = None;
         self.spans = Vec::new();
+        self.visible_groups = HashMap::new();
+        self.spare_groups = HashMap::new();
     }
 
-    #[expect(
-        clippy::cognitive_complexity,
-        clippy::too_many_lines,
-        reason = "predates the limit"
-    )]
     pub(crate) fn update(&mut self, frame: &Frame, generation: u64, enabled: bool) {
         if !enabled {
             self.clear();
             return;
         }
         let key = Key {
-            generation,
-            size: frame.size,
+            screen: Screen {
+                generation,
+                size: frame.size,
+                alt_screen: frame.alt_screen,
+            },
             display_offset: frame.display_offset,
-            alt_screen: frame.alt_screen,
         };
         if self.key == Some(key) {
             return;
+        }
+        let same_generation = self.key.is_some_and(|old| old.screen == key.screen);
+        if self.key.is_none_or(|old| {
+            old.screen.size != key.screen.size || old.screen.alt_screen != key.screen.alt_screen
+        }) {
+            self.visible_groups.clear();
         }
         self.key = Some(key);
         self.spans.clear();
@@ -108,125 +125,66 @@ impl Highlights {
         {
             self.scans += 1;
         }
-        let cols = usize::from(frame.size.cols);
-        let mut row = 0;
-        let mut remaining = FRAME_BYTES;
-        let mut cell_budget = FRAME_BYTES;
-        while row < frame.size.rows && remaining > 0 && self.spans.len() < MAX_SPANS {
-            let start_complete = row != 0 || !frame.starts_with_continuation;
-            let mut end_complete = true;
-            let mut text = String::new();
-            let mut mapping = Vec::new();
-            let mut overflow = false;
-            loop {
-                let wraps = frame.wraps.get(usize::from(row)).copied().unwrap_or(false);
-                let cells = frame.row(row);
-                // Even blank rows consume scan budget; trimming must not walk
-                // an arbitrarily large viewport that produces no text.
-                if cells.len() > cell_budget {
-                    return;
-                }
-                cell_budget -= cells.len();
-                let end = if wraps {
-                    cells.len()
-                } else {
-                    cells
-                        .iter()
-                        .rposition(|cell| cell.ch != ' ' || cell.spacer)
-                        .map_or(0, |col| col + 1)
-                };
-                for (col, cell) in cells[..end].iter().enumerate() {
-                    if cell.spacer {
-                        continue;
-                    }
-                    let index = usize::from(row) * cols + col;
-                    let marks = frame
-                        .combining
-                        .binary_search_by_key(&index, |(ix, _)| *ix)
-                        .ok()
-                        .map(|ix| frame.combining[ix].1.as_str())
-                        .unwrap_or("");
-                    let ch = if cell.style.hidden || cell.ch.is_control() {
-                        '\0'
-                    } else {
-                        cell.ch
-                    };
-                    let marks = if cell.style.hidden { "" } else { marks };
-                    let len = ch.len_utf8() + marks.len();
-                    if len > GROUP_BYTES.saturating_sub(text.len()) || len > remaining {
-                        overflow = true;
-                        break;
-                    }
-                    let start = text.len();
-                    text.push(ch);
-                    text.push_str(marks);
-                    mapping.push((start, text.len(), index));
-                    remaining -= len;
-                }
-                row += 1;
-                if !wraps || row == frame.size.rows {
-                    end_complete = !wraps;
-                    break;
-                }
-                if overflow {
-                    // Skip the rest of an oversized logical line without scanning its cells.
-                    while row < frame.size.rows {
-                        let wraps = frame.wraps.get(usize::from(row)).copied().unwrap_or(false);
-                        row += 1;
-                        if !wraps {
-                            break;
-                        }
-                    }
-                    break;
-                }
-            }
-            if overflow {
-                continue;
-            }
-            let mut roles = vec![None; text.len()];
-            for token in rules::recognize(&text, start_complete, end_complete) {
-                for slot in &mut roles[token.start..token.end] {
-                    if slot.is_none() {
-                        *slot = Some(token.role);
-                    }
-                }
-            }
-            for &(start, _end, index) in &mapping {
-                if index > u32::MAX as usize || !plain(&frame.cells[index]) {
-                    continue;
-                }
-                let role = roles[start];
-                let Some(role) = role else {
-                    continue;
-                };
-                if let Some(last) = self.spans.last_mut()
-                    && last.end as usize == index
-                    && last.role == role
-                {
-                    last.end += 1;
-                } else if self.spans.len() < MAX_SPANS {
-                    self.spans.push(Span {
-                        start: index as u32,
-                        end: index as u32 + 1,
-                        role,
-                    });
-                } else {
-                    return;
-                }
-            }
-        }
+        self.project_groups(frame, same_generation);
     }
 
-    pub(crate) fn role_at(&self, index: usize, cell: &Cell) -> Option<Role> {
-        if cell.selected || cell.search_hit || !plain(cell) {
-            return None;
+    fn project_groups(&mut self, frame: &Frame, same_generation: bool) {
+        let mut budget = Budget::default();
+        let mut scratch = Scratch::default();
+        let mut start = 0;
+        while start < frame.size.rows && budget.has_text_space() && self.spans.len() < MAX_SPANS {
+            let rows = groups::next_group(frame, start);
+            let key = GroupKey::for_rows(frame, &rows);
+            let origin = u32::from(start) * u32::from(frame.size.cols);
+            start = rows.end;
+            let previous = self.visible_groups.remove(&key);
+            let group = match previous {
+                Some(group) if same_generation && budget.spend(&group) => Some(group),
+                previous => groups::scan(frame, rows, key, &mut budget, &mut scratch, previous),
+            };
+            let Some(group) = group else {
+                break;
+            };
+            if !group.project_into(&mut self.spans, origin) {
+                break;
+            }
+            if group.is_reusable() && self.spare_groups.len() < MAX_GROUPS {
+                self.spare_groups.insert(key, group);
+            }
         }
+        self.visible_groups.clear();
+        mem::swap(&mut self.visible_groups, &mut self.spare_groups);
+    }
+
+    pub(crate) fn row_roles(&self, start: usize) -> RowRoles<'_> {
         let next = self
             .spans
-            .partition_point(|span| span.end as usize <= index);
-        self.spans
-            .get(next)
-            .filter(|span| span.start as usize <= index)
+            .partition_point(|span| span.end as usize <= start);
+        RowRoles(&self.spans[next..])
+    }
+
+    #[cfg(test)]
+    pub(crate) fn role_at(&self, index: usize, cell: &Cell) -> Option<Role> {
+        self.row_roles(index).at(index, cell)
+    }
+}
+
+pub(crate) struct RowRoles<'a>(&'a [Span]);
+
+impl RowRoles<'_> {
+    /// Read cells in increasing order so each span is visited at most once per row.
+    pub(crate) fn at(&mut self, index: usize, cell: &Cell) -> Option<Role> {
+        while let Some((span, rest)) = self.0.split_first() {
+            if span.end as usize > index {
+                break;
+            }
+            self.0 = rest;
+        }
+        self.0
+            .first()
+            .filter(|span| {
+                span.start as usize <= index && !cell.selected && !cell.search_hit && plain(cell)
+            })
             .map(|span| span.role)
     }
 }

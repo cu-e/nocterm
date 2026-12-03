@@ -2,14 +2,16 @@
 use nocterm_ai::model::content::Content;
 use nocterm_ai::model::controls::Change;
 use nocterm_ai::model::session::SessionUpdate;
-use nocterm_ai::model::tools::{ToolChanges, ToolRecord, ToolStatus};
+use nocterm_ai::model::tools::{ToolChanges, ToolPatch, ToolRecord, ToolStatus};
 use nocterm_ai::model::usage::TokenTotals;
+use nocterm_ai::thread::live::ToolRows;
 use nocterm_ai::thread::{Entry, ThreadChange, ThreadState};
 
 #[derive(Clone)]
 pub(super) struct Transcript {
     state: ThreadState,
     live_bytes: usize,
+    tool_rows: ToolRows,
 }
 impl Default for Transcript {
     fn default() -> Self {
@@ -37,7 +39,11 @@ impl Transcript {
             ..Default::default()
         };
         let live_bytes = nocterm_ai::thread::live::resident_bytes(&state).unwrap_or(usize::MAX);
-        Self { state, live_bytes }
+        Self {
+            state,
+            live_bytes,
+            tool_rows: ToolRows::default(),
+        }
     }
     pub(super) fn state(&self) -> &ThreadState {
         &self.state
@@ -46,12 +52,43 @@ impl Transcript {
         &mut self,
         update: SessionUpdate,
         now: u64,
-    ) -> Result<(ThreadChange, bool), nocterm_ai::history::HistoryCodecError> {
+    ) -> Result<(ThreadChange, bool, Option<usize>), nocterm_ai::history::HistoryCodecError> {
+        if let SessionUpdate::ToolCallUpdate(patch) = update {
+            return self.apply_tool_patch(*patch);
+        }
+        let old_len = self.state.entries.len();
         let next = nocterm_ai::thread::live::admit_update(&self.state, self.live_bytes, &update)?;
         let semantic = self.changes_saved(&update);
         let change = self.state.apply(update, now);
+        if let Some(Entry::Tool(call)) = self.state.entries.get(old_len) {
+            self.tool_rows.appended(&call.id, old_len);
+        }
         self.live_bytes = next;
-        Ok((change, semantic))
+        Ok((change, semantic, old_len.checked_sub(1)))
+    }
+
+    fn apply_tool_patch(
+        &mut self,
+        patch: ToolPatch,
+    ) -> Result<(ThreadChange, bool, Option<usize>), nocterm_ai::history::HistoryCodecError> {
+        let Some(row) = self.tool_rows.find(&self.state.entries, &patch.id) else {
+            return Ok((ThreadChange::Transcript, false, None));
+        };
+        let rows = self.state.entries.len();
+        let Entry::Tool(call) = &mut self.state.entries[row] else {
+            unreachable!("tool row lookup returns a matching tool");
+        };
+        let next = nocterm_ai::thread::live::admit_tool_change(
+            call,
+            &patch.changes,
+            self.live_bytes,
+            rows,
+        )?;
+        let semantic = row >= nocterm_ai::history::SavedChat::saved_entry_start(rows)
+            && changed_tool(call, &patch.changes);
+        call.apply(patch.changes);
+        self.live_bytes = next;
+        Ok((ThreadChange::Transcript, semantic, Some(row)))
     }
     fn changes_saved(&self, update: &SessionUpdate) -> bool {
         match update {
@@ -62,20 +99,6 @@ impl Transcript {
                 !matches!((chunk, self.state.entries.last()), (Content::Text(text), Some(Entry::Thought(_))) if text.text.is_empty())
             }
             SessionUpdate::UserMessageChunk(_) | SessionUpdate::ToolCall(_) => true,
-            SessionUpdate::ToolCallUpdate(update) => self
-                .state
-                .entries
-                .iter()
-                .enumerate()
-                .find(|(_, entry)| matches!(entry, Entry::Tool(call) if call.id == update.id))
-                .is_some_and(|(row, entry)| {
-                    row >= nocterm_ai::history::SavedChat::saved_entry_start(
-                        self.state.entries.len(),
-                    ) && match entry {
-                        Entry::Tool(call) => changed_tool(call, &update.changes),
-                        _ => false,
-                    }
-                }),
             SessionUpdate::SessionInfoUpdate(update) => {
                 matches!(&update.title, Change::Set(title) if Some(title) != self.state.title.as_ref())
             }
@@ -88,11 +111,13 @@ impl Transcript {
         updates: Vec<SessionUpdate>,
         now: u64,
     ) -> Result<Self, nocterm_ai::history::HistoryCodecError> {
-        let mut next = Self::restored(Vec::new(), Vec::new(), self.state.title.clone());
-        for update in updates {
-            next.apply(update, now)?;
-        }
-        Ok(next)
+        let (state, live_bytes) =
+            nocterm_ai::thread::live::replay_history(self.state.title.clone(), updates, now)?;
+        Ok(Self {
+            state,
+            live_bytes,
+            tool_rows: ToolRows::default(),
+        })
     }
     pub(super) fn append_user(
         &mut self,

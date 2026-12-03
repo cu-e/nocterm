@@ -15,7 +15,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
-        mpsc::{self, RecvTimeoutError, SyncSender},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
     },
     thread,
     time::{Duration, Instant},
@@ -26,6 +26,11 @@ struct Job {
     epoch: u64,
     operation: Operation,
 }
+enum Command {
+    Run(Job),
+    Wake,
+}
+
 struct State {
     epoch: Arc<AtomicU64>,
     unlocked: AtomicBool,
@@ -73,12 +78,68 @@ impl State {
     }
 }
 
+fn run_worker(mut vault: Vault, state: &State, commands: Receiver<Command>) {
+    let mut epoch = 0;
+    let mut touched = Instant::now();
+    let mut command = Command::Wake;
+    loop {
+        let current = state.epoch.load(Ordering::SeqCst);
+        if epoch != current {
+            vault.lock();
+            epoch = current;
+        }
+        let timeout = Duration::from_secs(state.auto_lock_secs.load(Ordering::Relaxed));
+        if vault.is_unlocked() && touched.elapsed() >= timeout {
+            vault.lock();
+            let next = epoch.wrapping_add(1);
+            epoch =
+                match state
+                    .epoch
+                    .compare_exchange(epoch, next, Ordering::SeqCst, Ordering::SeqCst)
+                {
+                    Ok(_) => next,
+                    Err(current) => current,
+                };
+            state.unlocked.store(false, Ordering::SeqCst);
+            state.publish();
+        }
+        if let Command::Run(job) = command
+            && job.epoch == state.epoch.load(Ordering::SeqCst)
+        {
+            vault.set_cancellation(DeviceCancellation::for_epoch(
+                state.epoch.clone(),
+                job.epoch,
+            ));
+            (job.operation)(&mut vault);
+            vault.set_cancellation(DeviceCancellation::never());
+            if job.epoch != state.epoch.load(Ordering::SeqCst) {
+                vault.lock();
+            }
+            state.published_epoch.store(job.epoch, Ordering::SeqCst);
+            state.unlocked.store(vault.is_unlocked(), Ordering::SeqCst);
+            state.exists.store(vault.exists(), Ordering::SeqCst);
+            state.publish();
+            touched = Instant::now();
+        }
+        let received = if vault.is_unlocked() {
+            commands.recv_timeout(timeout.saturating_sub(touched.elapsed()))
+        } else {
+            commands.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        };
+        command = match received {
+            Ok(command) => command,
+            Err(RecvTimeoutError::Timeout) => Command::Wake,
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+    }
+}
+
 /// Thread-safe provider. No method waits for a KDF or file I/O on the caller.
 /// At most eight operations are queued behind a single worker. Lock invalidates
 /// queued and in-flight results; intermediate secrets are zeroized when dropped.
 #[derive(Clone)]
 pub struct VaultService {
-    jobs: SyncSender<Job>,
+    jobs: SyncSender<Command>,
     state: Arc<State>,
 }
 impl VaultService {
@@ -102,59 +163,11 @@ impl VaultService {
             changed: event_listener::Event::new(),
         });
         state.publish();
-        let (sender, receiver) = mpsc::sync_channel::<Job>(8);
+        let (sender, receiver) = mpsc::sync_channel(8);
         let worker_state = state.clone();
         thread::Builder::new()
             .name("nocterm-vault".into())
-            .spawn(move || {
-                let mut vault = Vault::with_device(path, device);
-                let mut epoch = 0;
-                let mut touched = Instant::now();
-                loop {
-                    let now_epoch = worker_state.epoch.load(Ordering::SeqCst);
-                    if epoch != now_epoch {
-                        vault.lock();
-                        epoch = now_epoch;
-                    }
-                    if vault.is_unlocked()
-                        && touched.elapsed().as_secs()
-                            >= worker_state.auto_lock_secs.load(Ordering::Relaxed)
-                    {
-                        vault.lock();
-                        epoch = worker_state.epoch.fetch_add(1, Ordering::SeqCst) + 1;
-                        worker_state.unlocked.store(false, Ordering::SeqCst);
-                        worker_state.publish();
-                    }
-                    match receiver.recv_timeout(Duration::from_millis(250)) {
-                        Ok(job) => {
-                            if job.epoch != worker_state.epoch.load(Ordering::SeqCst) {
-                                drop(job);
-                                continue;
-                            }
-                            vault.set_cancellation(DeviceCancellation::for_epoch(
-                                worker_state.epoch.clone(),
-                                job.epoch,
-                            ));
-                            (job.operation)(&mut vault);
-                            vault.set_cancellation(DeviceCancellation::never());
-                            if job.epoch != worker_state.epoch.load(Ordering::SeqCst) {
-                                vault.lock();
-                            }
-                            worker_state
-                                .published_epoch
-                                .store(job.epoch, Ordering::SeqCst);
-                            worker_state
-                                .unlocked
-                                .store(vault.is_unlocked(), Ordering::SeqCst);
-                            worker_state.exists.store(vault.exists(), Ordering::SeqCst);
-                            worker_state.publish();
-                            touched = Instant::now();
-                        }
-                        Err(RecvTimeoutError::Timeout) => {}
-                        Err(RecvTimeoutError::Disconnected) => break,
-                    }
-                }
-            })?;
+            .spawn(move || run_worker(Vault::with_device(path, device), &worker_state, receiver))?;
         Ok(Self {
             jobs: sender,
             state,
@@ -194,20 +207,21 @@ impl VaultService {
         .boxed()
     }
     pub fn set_auto_lock(&self, duration: Duration) {
-        self.state
-            .auto_lock_secs
-            .store(duration.as_secs().max(1), Ordering::Relaxed);
+        let seconds = duration.as_secs().max(1);
+        if self.state.auto_lock_secs.swap(seconds, Ordering::Relaxed) != seconds {
+            self.wake_worker();
+        }
     }
     pub fn lock(&self) {
         self.state.epoch.fetch_add(1, Ordering::SeqCst);
         self.state.unlocked.store(false, Ordering::SeqCst);
         self.state.publish();
-        // Wake the worker. If its bounded queue is full, the next job already
-        // wakes it and will observe the changed epoch before accessing secrets.
-        let _ = self.jobs.try_send(Job {
-            epoch: self.state.epoch.load(Ordering::SeqCst),
-            operation: Box::new(|vault| vault.lock()),
-        });
+        self.wake_worker();
+    }
+    fn wake_worker(&self) {
+        // A full queue already guarantees a wake. The loop reads the latest
+        // epoch and timeout before dispatch, regardless of the command type.
+        let _ = self.jobs.try_send(Command::Wake);
     }
     fn request<T: Send + 'static>(
         &self,
@@ -232,7 +246,7 @@ impl VaultService {
                 let _ = sender.send(result);
             }),
         };
-        let sent = self.jobs.try_send(job).is_ok();
+        let sent = self.jobs.try_send(Command::Run(job)).is_ok();
         async move {
             if !sent {
                 return Err(VaultError::Busy);

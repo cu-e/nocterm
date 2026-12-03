@@ -1,11 +1,11 @@
 use super::{
-    content::wire_content,
     controls::{modes, options, wire_setting},
     tools::patch,
 };
 use agent_client_protocol_schema::v1 as wire;
 use nocterm_ai::model::{
     auth::{PermissionChoice, PermissionEffect, PermissionOutcome, ProviderPermission},
+    content::Content,
     diagnostic::ModelError,
     ids::{PermissionOptionId, SessionId},
     session::*,
@@ -35,11 +35,31 @@ pub(crate) fn servers(values: Vec<ExternalToolEndpoint>) -> Vec<wire::McpServer>
 pub(crate) fn new_session(value: SessionOpen) -> wire::NewSessionRequest {
     wire::NewSessionRequest::new(value.working_directory).mcp_servers(servers(value.endpoints))
 }
-pub(crate) fn prompt(value: PromptRequest) -> wire::PromptRequest {
-    wire::PromptRequest::new(
-        wire_session(&value.session),
-        value.content.into_iter().map(wire_content).collect(),
-    )
+// Neutral blocks serialize to the ACP shape while retaining their shared image bytes.
+#[derive(
+    Clone, Debug, serde::Serialize, serde::Deserialize, agent_client_protocol::JsonRpcRequest,
+)]
+#[request(method = "session/prompt", response = wire::PromptResponse)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct OutgoingPrompt {
+    session_id: wire::SessionId,
+    prompt: Vec<Content>,
+}
+
+impl OutgoingPrompt {
+    pub(crate) fn images(&self) -> impl Iterator<Item = &str> {
+        self.prompt.iter().filter_map(|block| match block {
+            Content::Image(image) => Some(&*image.data),
+            _ => None,
+        })
+    }
+}
+
+pub(crate) fn prompt(value: PromptRequest) -> OutgoingPrompt {
+    OutgoingPrompt {
+        session_id: wire_session(&value.session),
+        prompt: value.content,
+    }
 }
 pub(crate) fn set_mode(value: SetMode) -> wire::SetSessionModeRequest {
     wire::SetSessionModeRequest::new(wire_session(&value.session), value.mode.to_string())

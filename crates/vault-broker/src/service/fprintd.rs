@@ -97,13 +97,6 @@ impl FingerprintBackend for FprintdBackend {
         }
         Err(denied("No enrolled fingerprint reader"))
     }
-
-    async fn client_present(&self, owner: &Owner) -> bool {
-        let Ok(client) = BusName::try_from(owner.connection.as_str()) else {
-            return false;
-        };
-        self.dbus.get_connection_unix_user(client).await.is_ok()
-    }
 }
 
 pub(super) struct FprintdDevice {

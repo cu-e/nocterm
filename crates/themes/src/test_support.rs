@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     path::PathBuf,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -109,7 +109,7 @@ impl ThemeLibrary for InMemoryThemes {
             .insert(info.id.clone(), (info.clone(), bytes));
         Ok(ThemeChange {
             operation: ThemeMutation::Install(info.id.clone()),
-            catalog: catalog(&state),
+            catalog: Arc::new(catalog(&state)),
             removed: Vec::new(),
         })
     }
@@ -125,7 +125,7 @@ impl ThemeLibrary for InMemoryThemes {
             .collect();
         Ok(ThemeChange {
             operation: ThemeMutation::Uninstall(id.into()),
-            catalog: catalog(&state),
+            catalog: Arc::new(catalog(&state)),
             removed,
         })
     }

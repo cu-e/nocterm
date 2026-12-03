@@ -143,7 +143,7 @@ impl ThemesHandle {
             cx.update(|cx| {
                 handle.0.update(cx, |state, cx| {
                     if let Ok(change) = &result {
-                        state.catalog = Arc::new(change.catalog.clone());
+                        state.catalog = change.catalog.clone();
                         state.epoch += 1;
                     }
                     if let Err(error) = &result {

@@ -14,7 +14,7 @@ pub use feed::ReplicationFeedError;
 mod status;
 
 use crate::ConnectionStore;
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _, future::Shared};
 use gpui::{Context, Entity, EventEmitter, Subscription, Task};
 use nocterm_connections_model::{
     profiles::ProfileId,
@@ -28,6 +28,7 @@ pub use status::{ReplicationEvent, ReplicationFailure, ReplicationStatus};
 
 /// Pending writes of the agreed-state document; its edits are coalesced snapshots.
 const STATE_WRITES: usize = 8;
+type ClearReceipt = Shared<Task<Result<(), ReplicationFailure>>>;
 
 /// A standing refusal that has been reported.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,6 +47,7 @@ pub struct ProfileReplication {
     run: Option<Task<()>>,
     rerun: bool,
     watcher: Option<Task<()>>,
+    clearing: Option<ClearReceipt>,
     /// Refusals already reported and still standing: a remote change the local document
     /// refused (the cursor stays behind it) and a local profile the replica refused and
     /// never agreed to. Each pass meets them again but says so once.
@@ -73,6 +75,7 @@ impl ProfileReplication {
             run: None,
             rerun: false,
             watcher: None,
+            clearing: None,
             refused: HashSet::new(),
             _publications: subscription,
         }
@@ -91,6 +94,17 @@ impl ProfileReplication {
     /// The agreed state is kept: a restart continues with the same replica.
     pub fn attach(&mut self, replica: Arc<dyn ProfileReplica>, cx: &mut Context<Self>) {
         self.stop(cx);
+        self.replica = Some(replica);
+        if self.clearing.is_none() {
+            self.watch(cx);
+        }
+        self.start(cx);
+    }
+
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        let Some(replica) = &self.replica else {
+            return;
+        };
         let mut changes = replica.watch();
         self.watcher = Some(cx.spawn(async move |this, cx| {
             while changes.next().await.is_some() {
@@ -99,8 +113,6 @@ impl ProfileReplication {
                 }
             }
         }));
-        self.replica = Some(replica);
-        self.start(cx);
     }
 
     /// Stops synchronizing, forgets what was agreed with that replica and empties the store:
@@ -109,35 +121,27 @@ impl ProfileReplication {
     /// mean nothing to another replica either.
     pub fn detach(&mut self, cx: &mut Context<Self>) {
         self.stop(cx);
-        self.clear_mirror(cx);
-        self.state.update(cx, |state, cx| {
-            if let Err(error) = state.update_latest(|state| *state = ReplicaState::default(), cx) {
-                tracing::error!(%error, "could not reset the profile replica state");
-            }
+        self.refused.clear();
+        let removal = self
+            .store
+            .update(cx, |store, cx| store.clear_replica_profiles(cx));
+        let reset = self.state.update(cx, |state, cx| {
+            state
+                .update_latest(|state| *state = ReplicaState::default(), cx)
+                .map(|_| ())
+                .map_err(ReplicationFailure::State)
         });
-        self.set_status(ReplicationStatus::Detached, cx);
-    }
-
-    /// Removes every profile from the store. With no replica attached nothing is sent.
-    fn clear_mirror(&mut self, cx: &mut Context<Self>) {
-        let removals: Vec<_> = self.store.update(cx, |store, cx| {
-            let ids: Vec<ProfileId> = store
-                .profiles(cx)
-                .iter()
-                .map(|profile| profile.id)
-                .collect();
-            ids.into_iter()
-                .map(|id| store.delete_profile(id, cx))
-                .collect()
-        });
-        cx.spawn(async move |_, _| {
-            for removal in removals {
-                if let Err(error) = removal.await {
-                    tracing::error!(%error, "could not clear a profile of the mirror");
+        self.clearing = Some(
+            cx.spawn(async move |_, _| {
+                let result = removal.await.map_err(ReplicationFailure::Local).and(reset);
+                if let Err(error) = &result {
+                    tracing::error!(%error, "could not clear the profile mirror");
                 }
-            }
-        })
-        .detach();
+                result
+            })
+            .shared(),
+        );
+        self.set_status(ReplicationStatus::Detached, cx);
     }
 
     pub fn status(&self) -> &ReplicationStatus {
@@ -173,8 +177,27 @@ impl ProfileReplication {
             self.state.clone(),
             cx.weak_entity(),
         );
+        let clearing = self.clearing.clone();
         self.set_status(ReplicationStatus::Syncing, cx);
         self.run = Some(cx.spawn(async move |this, cx| {
+            if let Some(clearing) = clearing {
+                let result = clearing.await;
+                let ready = this.update(cx, |this, cx| match result {
+                    Ok(()) => {
+                        this.clearing = None;
+                        this.watch(cx);
+                        true
+                    }
+                    Err(failure) => {
+                        this.stop(cx);
+                        this.finish(Outcome::Failed(failure), cx);
+                        false
+                    }
+                });
+                if !matches!(ready, Ok(true)) {
+                    return;
+                }
+            }
             let outcome = round.run(cx).await;
             if let Some(outcome) = outcome {
                 this.update(cx, |this, cx| this.finish(outcome, cx)).ok();

@@ -28,6 +28,52 @@ fn many_servers(f: &Fixture, cx: &mut TestAppContext) -> Rc<Directory> {
 
 const ROW: &str = "attach-connection-server-10";
 
+#[gpui_kit::test]
+fn attachment_picker_only_requests_images_for_visible_servers(cx: &mut TestAppContext) {
+    let f = fixture_with_width(cx, 18., workspace_resolver(), image_deps());
+    let directory = many_servers(&f, cx);
+    let icons = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let flags = Rc::new(std::cell::RefCell::new(Vec::new()));
+    for (index, server) in directory.0.borrow_mut().iter_mut().enumerate() {
+        for (image, requests) in [(&mut server.icon, &icons), (&mut server.flag, &flags)] {
+            let requests = requests.clone();
+            *image = Some(gpui_kit::ImageSource::from(
+                move |_: &mut Window, _: &mut App| {
+                    requests.borrow_mut().push(index);
+                    None
+                },
+            ));
+        }
+    }
+
+    new_chat(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("agent-attach-context", cx);
+        window.render_frame(cx);
+        for initial in [icons.take(), flags.take()] {
+            assert!(initial.contains(&0));
+            assert!(!initial.contains(&10));
+        }
+
+        window.scroll(
+            "agent-picker",
+            ScrollDelta::Pixels(point(px(0.), px(-240.))),
+            cx,
+        );
+        icons.take();
+        flags.take();
+        window.refresh();
+        window.render_frame(cx);
+        for scrolled in [icons.take(), flags.take()] {
+            assert!(scrolled.contains(&10));
+            assert!(!scrolled.contains(&0));
+            assert!(!scrolled.contains(&34));
+        }
+    })
+    .unwrap();
+}
+
 fn scrolled_picker(f: &Fixture, cx: &mut TestAppContext) -> Bounds<Pixels> {
     cx.update_window(f.handle, |_, window, cx| {
         window.render_frame(cx);

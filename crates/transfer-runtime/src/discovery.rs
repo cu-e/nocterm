@@ -3,9 +3,9 @@ use crate::{
     scheduler::{FileJob, QueuedJob, UploadJob, Work},
 };
 use nocterm_session::{
-    EntryKind, FileMetadata,
+    EntryKind,
     fs::path,
-    local_fs::{LocalCursor, LocalDirectory, LocalFsError},
+    local_fs::{LocalCursor, LocalDirectory, LocalFsError, LocalSource},
 };
 use nocterm_transfers::{
     DiscoveryBudget, Request, TransferCause, TransferEvent, TransferIssue, TransferOperation,
@@ -84,6 +84,11 @@ struct LocalNode {
     remote: String,
     depth: usize,
 }
+enum LocalEntry {
+    File(Box<dyn LocalSource>, Option<u64>),
+    Directory,
+    Skip,
+}
 struct UploadDiscovery {
     work: Work,
     sender: mpsc::Sender<QueuedJob>,
@@ -120,16 +125,15 @@ impl UploadDiscovery {
             .await?;
         let name_text = name.to_str().ok_or(TransferCause::InvalidName)?;
         let remote = path::join(&destination, name_text);
-        self.node(LocalNode {
+        self.node(&mut LocalNode {
             directory,
             name,
             remote,
             depth: 0,
         })
         .await?;
-        while let Some(node) = self.next().await? {
-            let display = node.directory.location().join(&node.name);
-            if let Err(cause) = self.node(node).await {
+        while let Some(mut node) = self.next().await? {
+            if let Err(cause) = self.node(&mut node).await {
                 if matches!(
                     cause,
                     TransferCause::Limit(nocterm_transfers::LimitKind::Visited)
@@ -138,7 +142,9 @@ impl UploadDiscovery {
                     return Err(cause);
                 }
                 self.work.fail(
-                    Some(TransferPath::Local(display)),
+                    Some(TransferPath::Local(
+                        node.directory.location().join(&node.name),
+                    )),
                     TransferOperation::Discover,
                     cause,
                 );
@@ -146,7 +152,7 @@ impl UploadDiscovery {
         }
         Ok(())
     }
-    async fn node(&mut self, node: LocalNode) -> Result<(), TransferCause> {
+    async fn node(&mut self, node: &mut LocalNode) -> Result<(), TransferCause> {
         self.work.check()?;
         self.budget.visit(node.depth)?;
         let text = node.name.to_str().ok_or(TransferCause::InvalidName)?;
@@ -155,72 +161,78 @@ impl UploadDiscovery {
         }
         let parent = node.directory.clone();
         let name = node.name.clone();
-        let metadata = self
+        let cancel = self.work.cancel();
+        let entry = self
             .work
             .state()
             .blocking()
-            .call(self.work.cancel(), move || parent.metadata(&name))
-            .await?
-            .ok_or_else(|| {
-                TransferCause::Local(LocalFsError::NotFound(
+            .call(cancel.clone(), move || {
+                let metadata = parent
+                    .metadata(&name)?
+                    .ok_or_else(|| LocalFsError::NotFound(parent.location().join(&name)))?;
+                match (metadata.kind, metadata.is_symlink) {
+                    (_, true) | (EntryKind::Other, false) => Ok(LocalEntry::Skip),
+                    (EntryKind::Directory, false) => Ok(LocalEntry::Directory),
+                    (EntryKind::File, false) => {
+                        cancel.check()?;
+                        Ok(LocalEntry::File(parent.open_source(&name)?, metadata.size))
+                    }
+                }
+            })
+            .await?;
+        match entry {
+            LocalEntry::Skip => {
+                self.skip(TransferPath::Local(
                     node.directory.location().join(&node.name),
-                ))
-            })?;
-        if special(&metadata) {
-            self.skip(TransferPath::Local(
-                node.directory.location().join(&node.name),
-            ));
-            return Ok(());
-        }
-        match metadata.kind {
-            EntryKind::File => self.file(node, metadata).await,
-            EntryKind::Directory => self.directory(node).await,
-            EntryKind::Other => Ok(()),
+                ));
+                Ok(())
+            }
+            LocalEntry::Directory => self.directory(node).await,
+            LocalEntry::File(source, expected) => {
+                self.file(std::mem::take(&mut node.remote), source, expected)
+                    .await
+            }
         }
     }
-    async fn file(&mut self, node: LocalNode, metadata: FileMetadata) -> Result<(), TransferCause> {
-        let directory = node.directory;
-        let name = node.name;
-        let source = self
-            .work
-            .state()
-            .blocking()
-            .call(self.work.cancel(), move || directory.open_source(&name))
-            .await?;
+    async fn file(
+        &mut self,
+        remote: String,
+        source: Box<dyn LocalSource>,
+        expected: Option<u64>,
+    ) -> Result<(), TransferCause> {
         self.work.batch().event(TransferEvent::DiscoveredFile {
-            bytes: metadata.size.unwrap_or(0),
+            bytes: expected.unwrap_or(0),
         });
         send(
             &self.work,
             &self.sender,
-            FileJob::Upload(UploadJob::new(source, node.remote, metadata.size)),
+            FileJob::Upload(UploadJob::new(source, remote, expected)),
         )
         .await
     }
-    async fn directory(&mut self, node: LocalNode) -> Result<(), TransferCause> {
+    async fn directory(&mut self, node: &mut LocalNode) -> Result<(), TransferCause> {
         self.work
             .remote(self.work.batch().request().fs().create_dir(&node.remote))
             .await?;
         self.work.batch().event(TransferEvent::DirectoryPrepared);
-        let parent = node.directory;
-        let name = node.name;
-        let directory = self
+        let parent = node.directory.clone();
+        let name = node.name.clone();
+        let cancel = self.work.cancel();
+        let (directory, cursor) = self
             .work
             .state()
             .blocking()
-            .call(self.work.cancel(), move || parent.child(&name))
-            .await?;
-        let for_cursor = directory.clone();
-        let cursor = self
-            .work
-            .state()
-            .blocking()
-            .call(self.work.cancel(), move || for_cursor.entries())
+            .call(cancel.clone(), move || {
+                let directory = parent.child(&name)?;
+                cancel.check()?;
+                let cursor = directory.entries()?;
+                Ok((directory, cursor))
+            })
             .await?;
         self.stack.push(LocalFrame {
             directory,
             cursor,
-            remote: node.remote,
+            remote: std::mem::take(&mut node.remote),
             depth: node.depth + 1,
         });
         Ok(())
@@ -272,9 +284,6 @@ impl UploadDiscovery {
     fn skip(&self, path: TransferPath) {
         skip(&self.work, path);
     }
-}
-fn special(metadata: &FileMetadata) -> bool {
-    metadata.is_symlink || metadata.kind == EntryKind::Other
 }
 pub(crate) fn skip(work: &Work, path: TransferPath) {
     work.batch()

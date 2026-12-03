@@ -49,6 +49,11 @@ fn injected_country_and_flag_are_published_and_memory_flag_is_reused(cx: &mut Te
         })
     });
     let repeated = cx.read(|cx| scene.installed.flag("de", cx).unwrap());
+    let (gpui_kit::ImageSource::Custom(first), gpui_kit::ImageSource::Custom(repeated)) =
+        (first, repeated)
+    else {
+        panic!("expected scoped flag sources");
+    };
     assert!(Arc::ptr_eq(&first, &repeated));
     assert_eq!(
         scene

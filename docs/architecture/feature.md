@@ -76,11 +76,15 @@ retain the original source; account equality in AI workspace capabilities applie
 to program tabs as well. A program whose host has no session stays ThisComputer.
 
 `nocterm-terminal` owns the terminal model/view and observes session
-and settings changes. Private model owners separate session/prompt lifecycle,
+and typed terminal settings changes (unrelated published settings revisions do not reapply emulator options). Private model owners separate session/prompt lifecycle,
 transport input and live leases, screen/search presentation, credential candidates
 and output recording. The view keeps independent frame-cache, keyboard/composition,
 cursor-clock and pointer owners. Selection and scrolling use named model actions;
 consumers only receive immutable emulator and painted-frame projections. See [ADR 0038](../adr/0038-private-terminal-state-owners.md).
+The input owner holds a bounded order of pending clipboard reads and later user
+input for the same connection. Program replies proceed independently. Prompt
+and connection transitions cancel pending clipboard input
+([ADR 0174](../adr/0174-terminal-paste-waits-without-blocking-the-window.md)).
 `open_attached` opens a tab on an `AttachedSession`, a session reached through its own transport
 (no feature uses it at present):
 `Event::Restore` repaints a fresh emulator without recording the picture, a repeated `Connected`
@@ -90,20 +94,36 @@ output with semantic roles for timestamps, validated IP addresses, versions,
 process/user identifiers and important messages. ANSI colors and program styles,
 selection, search results and block cursors take precedence. This presentation
 never enters clipboard text, recordings or terminal transport. A per-view cache
-uses output generation, viewport size, scroll offset and screen identity; blink
-and selection repaint reuse roles, while palette colors resolve at paint time.
+uses the emulator's paint generation, viewport size, scroll offset and screen
+identity. Protocol traffic updates input state and sends replies independently of
+screen invalidation. Recording publishes file path and error changes separately
+from the grid, while the append handle exposes physical write progress. Scrolls
+reuse decorated logical lines that overlap the previous viewport, identified by
+their absolute grid row and visible wrap boundaries. Blink and selection repaint
+reuse roles, and palette colors resolve at paint time.
 Only visible rows are examined, joining soft wraps on either screen. Matches
 touching a clipped soft-wrap boundary are skipped without reading off-screen
 text; complete fields elsewhere in that visible group still receive decoration. Work is
 bounded to 64 KiB of text and 65536 examined cells per frame, 4 KiB per logical
 group, 512 field matches per group and 4096 retained compact spans. Oversized
-groups are left undecorated. Disabling `terminal.semantic_highlighting` releases
-the cache and skips parsing; the Terminal settings switch is enabled by default.
+groups are left undecorated. The overlap cache holds at most 512 visible groups.
+After output changes, a group's exact visible text and wrap boundaries can reuse
+the recognized roles. The view projects those roles against the current cell
+positions and styles. Retained text and byte roles together use up to 128 KiB
+per viewport. The cache drops groups that leave the viewport and clears on resize
+or screen switch. Disabling `terminal.semantic_highlighting` releases the cache
+and skips parsing. The Terminal settings switch is enabled by default.
 Theme ANSI colors are used only when their normal or bright variant meets 4.5:1
 contrast against the terminal background, otherwise the original foreground is
 kept. Built-in field captures follow the bounded line decoration approach used
 by [iTerm2 triggers](https://iterm2.com/triggers.html) and the semantic log fields
 in [lnav formats](https://docs.lnav.org/en/latest/formats.html).
+
+The pointer owns selection and accumulates fractional lines for edge scrolling
+on GPUI's window frame clock. The edge speed depends on pointer position and
+elapsed time. Releasing, changing input ownership or reaching a scroll boundary
+ends the frame loop. Dragging within the same selection endpoint asks for no
+new terminal snapshot.
 
 Typed session options inherit global TERM, charset, proxy and output-recording
 defaults, with explicit profile/quick-connect overrides. A shared options form in
@@ -165,15 +185,19 @@ and checked transitions belong to `nocterm-connections-model`; the app supplies
 preloaded documents and repository writers. Editor, reload and quick-connect
 use injected identifiers/defaults retained by `Installed`; recent-use intents
 receive their timestamp from the service's injected clock. `Installed` retains the
-actual `FactsService` entity. `FactsPresentation` projects immutable bounded flag
-bytes to one cached GPUI image per country, with embedded fallback after a terminal
-negative result. Raw fact persistence, detection admission and native job reservations
+actual `FactsService` entity. `FactsPresentation` projects immutable flag bytes to
+one cached thumbnail per country, with embedded fallback after a terminal negative
+result. The largest side of a flag raster is capped at 128 device pixels.
+Raw fact persistence, detection admission and native job reservations
 belong to the GPUI-only service. `ObservationDeps` arrives explicitly from bootstrap;
 no view performs native acquisition. Weak rotating source projections supply original
 Item/session receipts and retry refused work by re-reading live capabilities after
-capacity events, without retaining a waiting request/FS payload. Icons and flags
-reach other features only as images in `ConnectionSummary`. The empty workspace
-projects its six most recent saved profiles through
+capacity events, without retaining a waiting request/FS payload. Workspace event bursts share a deferred projection, retaining their admission opportunities until the sources settle. `FactsPresentation`
+shares generated system icons between the sidebar, editor and connection summaries.
+The last reference to a source releases its decoded raster and atlas entries.
+Icons and flags reach other features as renderable metadata in `ConnectionSummary`.
+The Agent attachment menu requests system icons and flags within its visible scroll region.
+The empty workspace projects its six most recent saved profiles through
 `ConnectionDirectory`, using current names and the same icon and country policy as
 the sidebar. Quick destinations and deleted profiles are excluded. Selecting a
 recent server defers opening through the normal authentication path until the
@@ -202,7 +226,8 @@ and comments on retained keys round-trip through the existing atomic writer.
 `nocterm-settings-ui`
 contributes a single settings Item with a page list. The app supplies a checked ordered catalog with
 explicit eager/lazy registration and a required default; validation invokes no factories. Each Item
-constructs eager pages in order, reuses lazy pages and closes only constructed pages. The ordinary
+constructs eager pages in order, reuses lazy pages and closes only constructed pages. The host follows
+shared document diagnostics and save feedback; independent pages observe their own inputs. The ordinary
 and startup catalogs retain separate application policies
 ([ADR0057](../adr/0057-checked-settings-catalog.md)). Every control saves itself:
 switches and choices at once, text when typing pauses, on Enter and on blur.
@@ -240,9 +265,22 @@ composition retains `Installed` and supplies it to each workspace. Transfers and
 its status widget retain the supplied TransferService port, so Show Transfers also works before
 Explorer is opened. The coordinator handles transfer intents and queue snapshots;
 pane entities own their views and emit typed intents without mutating siblings.
+The workspace's panel visibility gates automatic home discovery, new directory
+listings and deferred refreshes. Hidden panes track the current source and
+finished transfers. First presentation loads the current source, and reopening
+refreshes an affected directory once. Navigation already in progress can finish
+while the panel is hidden.
 Local home discovery, listing, completion, statistics and mutations run through
 `LocalFs`/`LocalMutations` on background executors. `ListingState` exposes the
 presentation of navigation through a public query, rather than exposing pane state.
+The local pane requests names, kinds and link flags and retains the accepted listing's
+native directory and leaf names.
+Visible rows derive display names and action paths from that listing, and
+actions retain the owned paths when accepted.
+The remote pane shares its accepted root listing with recursive statistics.
+Display order comes from a compact index, and the walk counts entries in server
+order. Descendant listings use the traversal projection described in
+[ADR 0175](../adr/0175-remote-walks-skip-link-target-metadata.md).
 Configured local program dispatch uses the injected `ProgramOpener`; the local adapter
 owns process spawning and child reaping.
 
@@ -323,7 +361,7 @@ and control ownership from [ADR0050](../adr/0050-retained-snippet-installation.m
 ## Monitor
 
 `nocterm-monitor-ui` consumes the workspace's dedicated `MonitorSource` projection.
-The selected inner workspace session takes precedence; missing or unsupported
+Selected-source queries read only the focused command capability (or the active central terminal), not all tab titles and locations. Full tab snapshots and large pane projections build transient address maps from the native tree; full terminal lists read only bottom placement and each original title. The shell frame reads the single-group identity directly, without projecting all tab IDs. Burst workspace events share one deferred selected-source refresh; settings observation follows the monitor section. The selected inner workspace session takes precedence; missing or unsupported
 workspace authority never falls back to the unrelated outer session or local runner.
 Ordinary local contexts retain the injected local policy. Cache identity includes
 the original surface and checked resource; watch generations reject stale detection
@@ -375,8 +413,15 @@ disconnected or stale remote terminals refuse creation instead of falling back t
 local capabilities. Container rows preserve full engine/ID selection independently
 of truncated names, image labels and status summaries.
 An independent `ContainerPicker` owns captured inventory discovery, filtering and
-exact selection. Search matches names, full IDs, images and engine without I/O or
-changing a filtered-out selection. The fixed shared header retains the original
+exact selection. Discovery starts when the Connection step shows Existing
+container or the Custom image's Local images tab. Its task is canceled when
+neither view needs it or the dialog closes. A completed discovery is shared by
+both views for the lifetime of the wizard, with explicit Refresh in Existing
+container. Search matches names, full IDs, images and engine without I/O or
+changing a filtered-out selection. A successful host discovery prepares the image
+index once. The container picker lays out only rows near the scroll viewport.
+The local image picker shares the discovered snapshot and retains up to 25
+matches for its current query. The fixed shared header retains the original
 server. Image sources use a single full-width bounded result viewport.
 
 Projects retains Workspace for outer ProjectView admission, Panel/action
@@ -432,6 +477,9 @@ every window on one host connection shares one watch
 through `Workspace::open_program`; the terminal runs them with
 `ProgramTransport` over `HostExec::terminal`, so no feature opens a
 connection of its own and the tab follows as the same host.
+The panel prepares ordered rows when the host model or a fold changes. The list
+measures and paints only its viewport and overdraw, retaining the top row by
+identity where possible.
 Destructive confirmation captures the host executor, engine, object IDs and
 connection epoch when the dialog opens. Switching hosts or reconnecting
 invalidates that confirmation; completion asks only its original context's watch to
@@ -454,6 +502,13 @@ application-wide, so the palette and a terminal's sign-in prompt can unlock the
 vault in a small dialog without opening Settings and without depending on the
 vault feature. The credential list describes a key record by its fingerprint and never shows
 or saves the secret.
+
+The Credentials tab owns the most recent credential metadata and prepares name
+and server search terms when the service supplies a list. It uses a bounded
+Settings viewport ([ADR 0166](../adr/0166-settings-pages-can-own-a-bounded-scroll-viewport.md))
+to build rows near the scroll position. Search and actions operate on the
+current records, with edits addressed by credential ID. Closing the page or
+locking the vault clears the metadata, search terms, and drafts.
 
 In a hub window the connection editor also shows Agent access of a saved server, through the
 `ServerAgentAccess` port the application supplies with `EditorInputs::with_agent_access`; the
@@ -638,22 +693,50 @@ shows as a neutral turn notice and keeps the composer waiting until it ends
 ([ADR 0148](../adr/0148-hub-chats-run-on-the-hub-and-use-the-agent-chat-ui.md)).
 MessageList reuses one ImagePipeline for
 preview cache generations and remeasures rows only for accepted delivery. Its 32-entry,
-64 MiB preview budget retains full immutable source identities and charges image/source
-allocations; one installation shares four physical image jobs across attachments and previews.
+64 MiB preview cache reserves each identity with a weak reference to the source allocation.
+Loading accounts for the bytes held by the task and reserves bounded display output.
+Ready entries retain their display pixels and the small allocation identity. When a pending
+decode is using the space needed by another, admission waits for completion before evicting
+a ready preview. One installation shares four physical image slots across attachments, queue edits
+and previews. Waiting selections and queue edits receive newly available slots before
+queued previews. At most four new selections wait per installation, with one preparation
+per composer. Closing or switching composers cancels their pending preparation. An active
+decoder retains its slot until the physical work finishes.
+Preview jobs move native RGBA8 pixels into a GPUI frame after converting them to
+BGRA in place. Encoded projections still use the bounded PNG decoder. The preview
+cache owns the render image and releases its atlas entry after its last preview is
+evicted or on clear. Workers reuse an image with the same dimensions and BGRA bytes.
+The composer, queue and transcript reuse a preview when they share the same encoded
+image allocation. Raw source bytes are charged during composer preview work. A loading
+preview records which chat regions are waiting and remeasures only its waiting transcript
+rows on delivery. Attachment preparation refreshes the footer. Preview delivery refreshes
+the regions that requested it, that must retry after the loading limit clears, or that may
+still display an evicted preview.
 Counts and remaining bytes are admitted before file acquisition or base64/decoder allocation.
+When inspection supplies decoded pixels for the final file of a selection or a single
+pasted image, the composer admits the originals first and transfers that decoder result
+with its existing work permit to the preview task. The source lives only for in-flight work
+([ADR 0177](../adr/0177-attachment-batches-reuse-one-inspection-decode.md)).
 Literal tool input and output keep their scroll offset in GPUI's keyed element state.
 Their axis masks consume wheel input before the transcript's mask; vertical input
 chains to the transcript at a text boundary or when the text fits, and horizontal
 input stays in the text viewport. MessageList keeps
 each agent message's and expanded reasoning's parsed Markdown per row, so a row
-scrolled back into view keeps its parse and streamed text parses only what was
-appended. PanelLayout keeps the panel's regions as cached views: the transcript, the
+scrolled back into view keeps its parse. The chat document's transcript generation
+marks replacements. Within one generation, stream updates and reveal ticks let the
+row sanitize and parse just the appended text, unless an image marker crosses the
+chunk boundary. PanelLayout keeps the panel's regions as cached views: the transcript, the
 history and the footer (approvals, status, queue, commands and composer), which is
 cached to its content and keeps its last height while reused. Any panel notify
 redraws every region; a change of the open
 chat redraws the transcript only when its rows or what they show changed, typing
 redraws the footer, and the coalesced redraw of other chats redraws the history only
-when a listed row changed. Attachment
+when a listed row changed. The history view retains filtered chat order and a
+GPUI virtual list. Scrolling builds the rows in view, while the search field and
+side selector stay in place. The viewport keeps a focused rename field alive and
+anchors scrolled history to the same chat across reorderings. Transcript selection
+uses the shared window frame loop for edge scrolling in its ancestor viewport.
+Attachment
 preparation preserves chat/lifecycle/composer revision checks and admits a complete
 validated candidate collection atomically. The feature never decodes image data. Live ACP transcript admission checks its 20,000-row
 and 64 MiB resident budgets before mutation, including mixed text/tool/control updates.
@@ -712,6 +795,8 @@ unsubscribe during callback destruction. UI owners retain the installation itsel
 
 
 The keymap page receives its actual KeymapHandle from the root's lazy page factory.
+It retains the current revision's search terms and matching row indices. Its search
+and column headings stay above the virtualized table inside a page-owned viewport.
 Its private search, recording and per-view message remain window-local; a retained
 weak observation subscription refreshes shared desired bindings and typed native
 save errors across windows. Deactivating a page releases interception; closing also releases
@@ -744,7 +829,7 @@ behavior. Settings consumers retain their supplied service handles. See
 [ADR0053](../adr/0053-retained-settings-ui-installation.md) and
 [ADR0054](../adr/0054-checked-settings-text-receipts.md).
 Explorer panes and its settings page retain their original installation's settings
-owner. Indexing reads policy at the existing scan request phase, and a local pane
+owner. The settings page uses a bounded variable-height viewport over rule indices, retains its input owners and measures visible rows; it reads shared typed settings snapshots and observes only the Explorer section. Indexing reads policy at the existing scan request phase, and a local pane
 captures initial configured cwd before resolving home while retaining the original
 navigation guard. Opening a context menu snapshots its label; selecting its file
 open action reads the latest published policy from that same installation during

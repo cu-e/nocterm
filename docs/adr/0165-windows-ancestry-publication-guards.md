@@ -1,6 +1,8 @@
-# 0162. Windows holds directory ancestry and guards atomic publication
+# 0165. Windows holds directory ancestry and guards atomic publication
 
-Status: accepted. Extends the Windows implementation of [ADR 0017](0017-local-filesystem-capabilities.md).
+Status: accepted. Supersedes the Windows acquisition and publication guarantees in
+[ADR 0162](0162-windows-holds-directory-handles-for-strict-local-capabilities.md)
+and extends [ADR 0017](0017-local-filesystem-capabilities.md).
 
 ## Context
 

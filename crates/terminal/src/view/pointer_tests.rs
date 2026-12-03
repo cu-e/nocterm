@@ -120,10 +120,15 @@ fn wheel(
     .unwrap();
     cx.run_until_parked();
 }
-fn tick(cx: &mut TestAppContext) {
-    // Advance in steps: a recurring timer must run while the pointer is stationary.
-    for _ in 0..8 {
-        cx.executor().advance_clock(Duration::from_millis(25));
+fn tick(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+    // Feed the frame clock while the pointer is stationary.
+    for _ in 0..24 {
+        cx.executor().advance_clock(Duration::from_millis(8));
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_next_frame(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
         cx.run_until_parked();
     }
 }
@@ -158,7 +163,7 @@ fn stationary_edge_drag_scrolls_history_reverses_and_release_outside_stops(
     motion(handle, at(g, 2.2, -2.0), Some(MouseButton::Left), false, cx);
     let initial = offset(&view, cx);
     let text = selection(&view, cx).unwrap();
-    tick(cx);
+    tick(handle, cx);
     let scrolled = offset(&view, cx);
     assert!(
         scrolled > initial,
@@ -176,7 +181,7 @@ fn stationary_edge_drag_scrolls_history_reverses_and_release_outside_stops(
         false,
         cx,
     );
-    tick(cx);
+    tick(handle, cx);
     assert!(
         offset(&view, cx) < scrolled,
         "lower edge must reverse scrolling"
@@ -184,7 +189,7 @@ fn stationary_edge_drag_scrolls_history_reverses_and_release_outside_stops(
     up(handle, at(g, -10.0, -2.0), MouseButton::Left, cx);
     let ended = offset(&view, cx);
     let final_text = selection(&view, cx);
-    tick(cx);
+    tick(handle, cx);
     assert_eq!(offset(&view, cx), ended);
     assert_eq!(selection(&view, cx), final_text);
 }
@@ -209,7 +214,7 @@ fn missing_held_button_and_focus_loss_cancel_selection_drag(cx: &mut TestAppCont
         let before = selection(&view, cx);
         let before_offset = offset(&view, cx);
         motion(handle, at(g, 10.2, 8.5), Some(MouseButton::Left), false, cx);
-        tick(cx);
+        tick(handle, cx);
         assert_eq!(
             selection(&view, cx),
             before,

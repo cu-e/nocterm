@@ -12,9 +12,11 @@ use nocterm_ai::model::{
     tools::{ToolChanges, ToolPatch},
 };
 use nocterm_ai::{AgentEvent, PermissionResponder};
+use nocterm_hub_client::{ClientError, StatusCode};
 use nocterm_hub_proto::v2;
 
-use super::connector::{Inner, fresh};
+use super::connector::{CallFailure, Inner, fresh};
+use super::history::{HISTORY_PAGE, smaller_page};
 use super::options::ChatOptions;
 use super::state::{ChatState, Output};
 
@@ -71,15 +73,35 @@ impl Follow {
                     if running {
                         self.notice(SessionUpdate::Turn(TurnActivity::Started {
                             prompt: Vec::new(),
-                        }));
+                        }))
+                        .await;
                     }
-                    self.perform(opening);
+                    self.perform(opening).await;
                 }
+                let mut reload = false;
                 while let Ok(Some(event)) = stream.message().await {
-                    match self.event(event) {
+                    match self.event(event).await {
                         Next::Continue => {}
                         Next::Reopen => break,
+                        Next::Reload => {
+                            reload = true;
+                            break;
+                        }
                         Next::End => return,
+                    }
+                }
+                drop(stream);
+                if reload {
+                    match self.recover_history().await {
+                        Ok(true) => continue,
+                        Err(CallFailure::Client(ClientError::Status {
+                            code: StatusCode::NotFound,
+                            ..
+                        })) => {
+                            self.deleted();
+                            return;
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -87,38 +109,105 @@ impl Follow {
         }
     }
 
-    fn event(&self, event: v2::WatchEvent) -> Next {
+    async fn event(&self, event: v2::WatchEvent) -> Next {
         use v2::watch_event::Event;
         let outputs = match event.event {
-            Some(Event::Item(event)) if event.chat_id == self.chat => match &event.item {
+            Some(Event::Item(event)) if event.chat_id == self.chat => match event.item {
                 Some(item) => self.state().item(item),
                 None => Vec::new(),
             },
-            Some(Event::Draft(draft)) if draft.chat_id == self.chat => self.state().draft(&draft),
+            Some(Event::Draft(draft)) if draft.chat_id == self.chat => {
+                let update = self.state().draft(draft);
+                if let Some(update) = update {
+                    self.notice(update).await;
+                }
+                return Next::Continue;
+            }
             Some(Event::Chat(chat)) if chat.id == self.chat => self.settings(&chat),
             Some(Event::ChatDeleted(id)) if id == self.chat => {
-                if let Some(done) = self.state().abandon() {
-                    let _ = done.send(Err(nocterm_ai::AgentError::Io(
-                        "The chat was deleted.".into(),
-                    )));
-                }
+                self.deleted();
                 return Next::End;
             }
             Some(Event::Account(changed))
                 if changed.list == i32::from(v2::AccountList::Servers) =>
             {
-                self.servers_changed();
-                Vec::new()
+                self.servers_changed().await;
+                return Next::Continue;
             }
+            Some(Event::Resync(resync)) if resync.chat_id == self.chat => return Next::Reload,
             Some(Event::Resync(_)) => return Next::Reopen,
             _ => Vec::new(),
         };
-        self.perform(outputs);
+        self.perform(outputs).await;
         Next::Continue
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, ChatState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn deleted(&self) {
+        if let Some(done) = self.state().abandon() {
+            let _ = done.send(Err(nocterm_ai::AgentError::Io(
+                "The chat was deleted.".into(),
+            )));
+        }
+    }
+
+    /// A chat-specific resync means Watch cannot replay this much history. Read bounded
+    /// ascending windows using History's exclusive upper cursor and a fixed high-water mark.
+    async fn recover_history(&self) -> Result<bool, CallFailure> {
+        let Some(captured) = self.inner.upgrade().map(|inner| inner.captured.clone()) else {
+            return Ok(false);
+        };
+        let client = fresh(&captured).await?;
+        let mut chats = client.chats();
+        let last = captured
+            .observed
+            .during(chats.get_chat(v2::IdRequest {
+                id: self.chat.clone(),
+            }))
+            .await??
+            .into_inner()
+            .last_seq;
+        let start = self.state().last_seq();
+        let mut after = start;
+        let mut limit = HISTORY_PAGE;
+        while after < last {
+            let count = u64::from(limit).min(last - after) as u32;
+            let end = after + u64::from(count);
+            let before_seq = end
+                .checked_add(1)
+                .ok_or_else(|| CallFailure::Refused("Invalid Hub history position.".into()))?;
+            let page = captured
+                .observed
+                .during(chats.history(v2::HistoryRequest {
+                    chat_id: self.chat.clone(),
+                    before_seq,
+                    limit: count,
+                }))
+                .await?;
+            let items = match page {
+                Ok(page) => page.into_inner().items,
+                Err(status) => {
+                    let Some(smaller) = smaller_page(count, &status) else {
+                        return Err(status.into());
+                    };
+                    limit = smaller;
+                    continue;
+                }
+            };
+            // Check the entire window before publishing, so a gap cannot advance Watch.
+            if !items.iter().map(|item| item.seq).eq(after + 1..=end) {
+                return Err(CallFailure::Refused("Incomplete Hub chat history.".into()));
+            }
+            for item in items {
+                let outputs = self.state().item(item);
+                self.perform(outputs).await;
+            }
+            after = end;
+        }
+        Ok(after > start)
     }
 
     /// A changed title, model or set of servers of the chat, told as metadata and options.
@@ -145,35 +234,26 @@ impl Follow {
     }
 
     /// The account's servers changed: they are listed again and the chat shows them.
-    fn servers_changed(&self) {
+    async fn servers_changed(&self) {
         let Some(inner) = self.inner.upgrade() else {
             return;
         };
-        let options = self.options.clone();
-        let chat = self.chat.clone();
-        let weak = self.inner.clone();
-        inner.handle.spawn(async move {
-            let Some(inner) = weak.upgrade() else {
-                return;
-            };
-            if !inner.list_servers().await {
-                return;
-            }
-            let shown = inner.config(&options.lock().unwrap_or_else(PoisonError::into_inner));
-            let notice = SessionNotice::new(chat, SessionUpdate::ConfigOptionUpdate(shown));
-            let _ = inner.events.try_send(AgentEvent::Session(notice));
-        });
+        if inner.list_servers().await {
+            let shown = inner.config(&self.options.lock().unwrap_or_else(PoisonError::into_inner));
+            drop(inner);
+            self.notice(SessionUpdate::ConfigOptionUpdate(shown)).await;
+        }
     }
 
-    fn perform(&self, outputs: Vec<Output>) {
+    async fn perform(&self, outputs: Vec<Output>) {
         for output in outputs {
             match output {
-                Output::Notice(update) => self.notice(*update),
+                Output::Notice(update) => self.notice(*update).await,
                 Output::Permission {
                     approval,
                     call,
                     title,
-                } => self.ask(approval, call, title),
+                } => self.ask(approval, call, title).await,
                 Output::Resolve(done, result) => {
                     let _ = done.send(result);
                 }
@@ -181,19 +261,30 @@ impl Follow {
         }
     }
 
-    fn notice(&self, update: SessionUpdate) {
-        if let Some(inner) = self.inner.upgrade() {
-            let notice = SessionNotice::new(self.chat.clone(), update);
-            let _ = inner.events.try_send(AgentEvent::Session(notice));
-        }
+    async fn notice(&self, update: SessionUpdate) {
+        let notice = SessionNotice::new(self.chat.clone(), update);
+        self.send(AgentEvent::Session(notice)).await;
+    }
+
+    async fn send(&self, event: AgentEvent) -> bool {
+        let (sender, observed, event) = {
+            let Some(inner) = self.inner.upgrade() else {
+                return false;
+            };
+            match inner.events.try_send(event) {
+                Ok(()) => return true,
+                Err(async_channel::TrySendError::Closed(_)) => return false,
+                Err(async_channel::TrySendError::Full(event)) => {
+                    (inner.events.clone(), inner.captured.observed.clone(), event)
+                }
+            }
+        };
+        matches!(observed.during(sender.send(event)).await, Ok(Ok(())))
     }
 
     /// Asks the person about a tool call and sends the answer to the hub. Any device may answer
     /// first; a later answer here changes nothing.
-    fn ask(&self, approval: String, call: String, title: String) {
-        let Some(inner) = self.inner.upgrade() else {
-            return;
-        };
+    async fn ask(&self, approval: String, call: String, title: String) {
         let (respond, answer) = PermissionResponder::channel();
         let request = ProviderPermission::new(
             self.chat.clone(),
@@ -208,13 +299,12 @@ impl Follow {
                 PermissionChoice::new(DENY, "Deny", PermissionEffect::DenyOnce),
             ],
         );
-        if inner
-            .events
-            .try_send(AgentEvent::Permission { request, respond })
-            .is_err()
-        {
+        if !self.send(AgentEvent::Permission { request, respond }).await {
             return;
         }
+        let Some(inner) = self.inner.upgrade() else {
+            return;
+        };
         let chat = self.chat.clone();
         let captured = inner.captured.clone();
         inner.handle.spawn(async move {
@@ -244,5 +334,6 @@ impl Follow {
 enum Next {
     Continue,
     Reopen,
+    Reload,
     End,
 }

@@ -1,7 +1,7 @@
 //! The look shared by settings pages: titled sections of rows on the
 //! terminal's background, without cards or outlines.
 use gpui_kit::{
-    AnyElement, App, SharedString,
+    AnyElement, App, Pixels, Rems, SharedString,
     component::{ActiveTheme as _, Sizable as _, StyledExt as _, h_flex, v_flex},
     div,
     prelude::*,
@@ -15,6 +15,35 @@ mod fold;
 pub use controls::choices;
 pub use fields::{short_field, text_field};
 pub use fold::{fade, fold_button, fold_list};
+
+/// Wheel behavior for a bounded virtual form: preserve ordinary overflow
+/// line height and horizontal fallback, leaving precise vertical input to List.
+pub fn list_wheel_overlay(scroll: gpui_kit::ListState) -> impl IntoElement {
+    use gpui_kit::{DispatchPhase, HitboxBehavior, IsZero, ScrollWheelEvent, canvas};
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            let line_height = window.line_height();
+            let view = window.current_view();
+            window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                if phase != DispatchPhase::Bubble || !hitbox.should_handle_scroll(window) {
+                    return;
+                }
+                let delta = event.delta.pixel_delta(line_height);
+                if event.delta.precise() && !delta.y.is_zero() {
+                    return;
+                }
+                let vertical = if delta.y.is_zero() { delta.x } else { delta.y };
+                if scroll.scroll_wheel_pixels(vertical) {
+                    cx.notify(view);
+                    cx.stop_propagation();
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
 
 /// The width a settings form keeps to on wide windows.
 pub fn page_width(cx: &App) -> gpui_kit::Rems {
@@ -72,22 +101,32 @@ pub fn page_header(
         .into_any_element()
 }
 
+pub(crate) const SECTION_DIVIDER: Pixels = px(1.);
+pub(crate) const NOTE_FONT_SIZE: Rems = rems(0.875);
+pub(crate) const NOTE_PADDING: Rems = rems(0.5);
+
+pub(crate) fn section_row(row: AnyElement, divided: bool, cx: &App) -> AnyElement {
+    div()
+        .w_full()
+        .when(divided, |row| {
+            row.border_t_1()
+                .border_color(cx.theme().border.opacity(0.5))
+        })
+        .child(row)
+        .into_any_element()
+}
+
 /// A group of rows under a heading; rows are separated by hairlines.
 pub fn section(
     title: impl Into<SharedString>,
     rows: impl IntoIterator<Item = AnyElement>,
     cx: &App,
 ) -> AnyElement {
-    let divider = cx.theme().border.opacity(0.5);
-    let mut list = v_flex().w_full();
-    for (index, row) in rows.into_iter().enumerate() {
-        list = list.child(
-            div()
-                .w_full()
-                .when(index > 0, |row| row.border_t_1().border_color(divider))
-                .child(row),
-        );
-    }
+    let list = v_flex().w_full().children(
+        rows.into_iter()
+            .enumerate()
+            .map(|(index, row)| section_row(row, index > 0, cx)),
+    );
     v_flex()
         .w_full()
         .pt_4()
@@ -151,8 +190,8 @@ pub fn error_text(error: impl Into<SharedString>, cx: &App) -> AnyElement {
 /// A muted note, for status lines and empty states.
 pub fn note(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     div()
-        .py_2()
-        .text_sm()
+        .py(NOTE_PADDING)
+        .text_size(NOTE_FONT_SIZE)
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
         .into_any_element()

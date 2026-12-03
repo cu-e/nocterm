@@ -47,24 +47,22 @@ impl ThemeLibrary for LocalThemeLibrary {
         archive::install_archive(&self.dirs.installed, extension, &bytes)?;
         Ok(ThemeChange {
             operation: ThemeMutation::Install(extension.id.clone()),
-            catalog: discovery::scan(&self.dirs),
+            catalog: Arc::new(discovery::scan(&self.dirs)),
             removed: Vec::new(),
         })
     }
     fn uninstall(&self, id: &str) -> Result<ThemeChange, ThemeOperationError> {
         let _guard = self.mutation.lock().unwrap_or_else(|e| e.into_inner());
-        let before = discovery::scan(&self.dirs);
-        archive::uninstall(&self.dirs.installed, id)?;
-        let catalog = discovery::scan(&self.dirs);
-        let removed = before
+        let removed = discovery::scan(&self.dirs)
             .entries()
             .iter()
             .filter(|e| matches!(&e.source,ThemeSource::Installed{id:pack,..} if pack == id))
             .map(|e| (e.name.clone(), e.appearance))
             .collect();
+        archive::uninstall(&self.dirs.installed, id)?;
         Ok(ThemeChange {
             operation: ThemeMutation::Uninstall(id.into()),
-            catalog,
+            catalog: Arc::new(discovery::scan(&self.dirs)),
             removed,
         })
     }

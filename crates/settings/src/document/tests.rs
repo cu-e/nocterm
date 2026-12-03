@@ -76,3 +76,120 @@ fn documents_compare_by_their_sections() {
     left.update::<Monitor>(|monitor| monitor.interval_secs = 3);
     assert_ne!(left, copy);
 }
+
+#[test]
+fn copies_read_original_tables_and_edit_their_own_sections() {
+    let mut original = document("[terminal]\nfont_szie = 12\n[monitor]\ninterval_secs = 7\n");
+    original.register::<Terminal>();
+    let mut edited = original.clone();
+    edited.update::<Terminal>(|terminal| terminal.copy_on_select = true);
+    edited.update::<Monitor>(|monitor| monitor.interval_secs += 1);
+
+    assert_eq!(edited.get::<Monitor>().interval_secs, 8);
+    assert!(edited.get::<Terminal>().copy_on_select);
+    assert!(edited.errors().is_empty());
+    original.register::<Monitor>();
+    assert_eq!(original.get::<Monitor>().interval_secs, 7);
+    assert!(!original.get::<Terminal>().copy_on_select);
+    assert_eq!(original.errors()[0].key, "terminal");
+    assert_eq!(
+        original.to_table()["terminal"]["font_szie"],
+        toml::Value::Integer(12)
+    );
+}
+
+#[test]
+fn replacing_and_editing_a_registered_nested_section_keeps_retained_snapshots_independent() {
+    use crate::fixtures::{Agent, Agents};
+    let mut original =
+        document("[ai.agents.one]\ncommand = '/one'\n[ai.agents.two]\ncommand = '/two'\n");
+    original.register::<Agents>();
+    let mut first = original.clone();
+    assert!(first.update::<Agents>(
+        |agents| agents.agents.get_mut("one").unwrap().command = Some("/new".into())
+    ));
+    let retained = first.clone();
+    assert!(first.set(Agents {
+        agents: [("three".into(), Agent::default())].into()
+    }));
+    assert_eq!(
+        original.get::<Agents>().agents["one"].command.as_deref(),
+        Some("/one")
+    );
+    assert_eq!(
+        retained.get::<Agents>().agents["one"].command.as_deref(),
+        Some("/new")
+    );
+    assert_eq!(
+        retained.get::<Agents>().agents["two"].command.as_deref(),
+        Some("/two")
+    );
+    assert_eq!(
+        first.get::<Agents>().agents.keys().collect::<Vec<_>>(),
+        ["three"]
+    );
+    assert!(!first.set(first.get::<Agents>().clone()));
+}
+
+#[test]
+fn snapshot_equality_uses_section_values_even_for_nonreflexive_values() {
+    #[derive(
+        Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+    )]
+    struct UnsanitizedFloat {
+        value: f32,
+    }
+    impl SettingsSection for UnsanitizedFloat {
+        const KEY: &'static str = "float";
+    }
+    let mut document = SettingsDocument::default();
+    document.set(UnsanitizedFloat { value: f32::NAN });
+    let copy = document.clone();
+    assert_ne!(document, copy);
+    assert!(document.get::<UnsanitizedFloat>().value.is_nan());
+    assert!(copy.get::<UnsanitizedFloat>().value.is_nan());
+}
+
+#[test]
+fn diagnostics_are_shared_across_value_edits_and_detached_on_repair() {
+    let mut original = document(
+        "[terminal]\nfont_szie = 1\n[monitor]\ninterval_secs = 7\n[foreign]\nflag = true\n",
+    );
+    original.register::<Terminal>();
+    original.register::<Monitor>();
+    let initial = original.error_snapshot();
+    assert_eq!(
+        initial
+            .iter()
+            .map(|error| error.key.as_str())
+            .collect::<Vec<_>>(),
+        ["foreign", "terminal"]
+    );
+
+    let mut edited = original.clone();
+    edited.update::<Monitor>(|monitor| monitor.interval_secs = 8);
+    assert!(Arc::ptr_eq(&initial, &edited.error_snapshot()));
+    edited.update::<Terminal>(|terminal| terminal.font_size = Some(18.));
+    let repaired = edited.error_snapshot();
+    assert_eq!(repaired.len(), 1);
+    assert_eq!(repaired[0].key, "foreign");
+    assert_eq!(edited.errors(), repaired.as_ref());
+    assert_eq!(original.errors(), initial.as_ref());
+    assert!(Arc::ptr_eq(&initial, &original.error_snapshot()));
+}
+
+#[test]
+fn registration_detaches_even_an_unread_diagnostic_projection() {
+    let raw = document("[monitor]\ninterval_secs = 7\n[foreign]\nflag = true\n");
+    let mut first = raw.clone();
+    let mut second = raw;
+    first.register::<Terminal>();
+    second.register::<Monitor>();
+    let first_errors = first.error_snapshot();
+    let second_errors = second.error_snapshot();
+    assert_eq!(first_errors.len(), 2);
+    assert_eq!(second_errors.len(), 1);
+    assert_eq!(second_errors[0].key, "foreign");
+    assert!(first_errors[0].error.contains("`terminal`"));
+    assert!(second_errors[0].error.contains("`monitor`"));
+}

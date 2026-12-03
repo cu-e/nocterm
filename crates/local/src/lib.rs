@@ -6,11 +6,13 @@
 //! recording::OutputLogFactory, nocterm_core::clock::WallClock (`SystemClock`). Output-log
 //! operations run only on their caller executor.
 //! Settings section: local options are composed by the app. Globals: none.
-//! Linux PTY reads wait for descriptor readiness, owner closure or the owned leader's pidfd;
+//! Linux PTY reads and writes wait for readiness, owner closure or the owned leader's pidfd;
 //! kernels denying pidfds and other platforms retain bounded process-status polling.
 //! Invariants: PTY/exec cancellation owns process cleanup; external editors instead
 //! retain a bounded independent wait owner and survive receipt/application exit.
 
+#[cfg(not(target_os = "linux"))]
+use std::time::Duration;
 use std::{
     io::{Read, Write},
     path::Path,
@@ -19,7 +21,6 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     thread,
-    time::Duration,
 };
 
 use futures::{FutureExt, executor::block_on, select};
@@ -289,6 +290,10 @@ fn start(
         let _ = child.wait();
         return Err(error.into());
     }
+    #[cfg(target_os = "linux")]
+    let readiness = Arc::new(readiness);
+    #[cfg(target_os = "linux")]
+    let write_readiness = readiness.clone();
     let (done_tx, done_rx) = async_channel::bounded::<()>(1);
     let command_driver = driver.clone();
     let closed_by_user = Arc::new(AtomicBool::new(false));
@@ -315,6 +320,14 @@ fn start(
         }
     });
     thread::spawn(move || {
+        #[cfg(target_os = "linux")]
+        let wait_writable =
+            || write_readiness.wait_writable(command_driver.source().is_restricted());
+        #[cfg(not(target_os = "linux"))]
+        let wait_writable = || {
+            thread::sleep(Duration::from_millis(10));
+            Ok(())
+        };
         loop {
             let (finished, next) = block_on(async {
                 select! {
@@ -327,8 +340,14 @@ fn start(
             }
             match next {
                 Some(Command::Input(bytes)) => {
-                    if write_input(writer.as_mut(), &bytes, &command_driver, &done_rx).is_err() {
-                        if !done_rx.is_closed() {
+                    if let Err(error) = write_input(
+                        writer.as_mut(),
+                        &bytes,
+                        &command_driver,
+                        &done_rx,
+                        wait_writable,
+                    ) {
+                        if error.kind() != std::io::ErrorKind::Interrupted && !done_rx.is_closed() {
                             kill_process(killer.as_mut(), &command_master, shell_group);
                         }
                         break;
@@ -376,7 +395,7 @@ fn start(
                     break;
                 }
                 #[cfg(target_os = "linux")]
-                if let Err(error) = readiness.wait() {
+                if let Err(error) = readiness.wait_readable() {
                     read_failure = Some(error);
                     let mut failed_killer = child.clone_killer();
                     kill_process(failed_killer.as_mut(), &master, shell_group);
@@ -441,6 +460,7 @@ fn write_input(
     bytes: &[u8],
     driver: &nocterm_session::SessionDriver,
     done: &async_channel::Receiver<()>,
+    wait_writable: impl Fn() -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     let mut offset = 0;
     while offset < bytes.len() {
@@ -455,7 +475,7 @@ fn write_input(
             Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
             Ok(count) => offset += count,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(10))
+                wait_writable()?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             Err(error) => return Err(error),
@@ -471,7 +491,7 @@ fn write_input(
         driver.source().check().map_err(std::io::Error::other)?;
         match writer.flush() {
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(10))
+                wait_writable()?;
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
             result => return result,

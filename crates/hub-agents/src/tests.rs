@@ -56,7 +56,7 @@ fn a_tracked_hub_offers_its_agents_as_agents_a_chat_can_start(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_change_of_the_hubs_chats_is_told_to_the_views(cx: &mut TestAppContext) {
+fn a_hub_chat_change_and_a_cache_publication_are_distinct_view_events(cx: &mut TestAppContext) {
     let fake = FakeHubAgents::new();
     let installed = cx.update(|cx| install(deps(&fake), cx));
     let agents = installed.agents().clone();
@@ -71,12 +71,17 @@ fn a_change_of_the_hubs_chats_is_told_to_the_views(cx: &mut TestAppContext) {
     });
     agents.update(cx, |agents, cx| agents.track(&hub(), cx));
     cx.run_until_parked();
+    seen.lock().unwrap().clear();
     fake.changed(HubChange::Chats);
     cx.run_until_parked();
-    assert!(
-        seen.lock()
-            .unwrap()
-            .contains(&HubAgentsEvent::ChatsChanged(hub()))
+    fake.changed(HubChange::ChatCatalogPublished);
+    cx.run_until_parked();
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        &[
+            HubAgentsEvent::ChatsChanged(hub()),
+            HubAgentsEvent::ChatCatalogPublished(hub())
+        ]
     );
 }
 
@@ -145,6 +150,50 @@ fn granting_access_writes_the_agent_key_line_and_records_the_server(cx: &mut Tes
             .expect("the server is recorded");
         assert_eq!(server.host_key_fingerprint, "ssh-ed25519 AAAAfakehostkey");
     });
+}
+
+#[gpui::test]
+fn an_in_flight_listing_cannot_hide_a_newly_granted_server(cx: &mut TestAppContext) {
+    let (fake, hosts) = (FakeHubAgents::new(), FakeAgentHosts::default());
+    hosts.connect(
+        "web",
+        "deploy",
+        "web.example",
+        FakeAuthorizedKeys::with_text(""),
+    );
+    let agents = cx
+        .update(|cx| install(deps_over(&fake, &hosts), cx))
+        .agents()
+        .clone();
+    let hub = hub();
+    let release = fake.pause_next_agent_listing();
+    agents.update(cx, |agents, cx| agents.track(&hub, cx));
+    cx.run_until_parked();
+    let granted = agents.update(cx, |agents, cx| agents.grant_access(&hub, web(), cx));
+    assert!(cx.foreground_executor().block_test(granted).is_ok());
+    let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        let hub = hub.clone();
+        let observed = observed.clone();
+        cx.subscribe(&agents, move |agents, _: &HubAgentsEvent, cx| {
+            observed
+                .lock()
+                .unwrap()
+                .push(agents.read(cx).servers(&hub).len());
+        })
+    });
+
+    release.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(observed.lock().unwrap().iter().all(|&len| len == 1));
+    agents.read_with(cx, |agents, _| assert_eq!(agents.servers(&hub).len(), 1));
+    assert_eq!(
+        fake.calls()
+            .iter()
+            .filter(|call| *call == "servers")
+            .count(),
+        2
+    );
 }
 
 #[gpui::test]
@@ -218,5 +267,130 @@ fn a_server_connected_on_another_device_is_listed_after_its_hint(cx: &mut TestAp
     cx.run_until_parked();
     agents.read_with(cx, |agents, _| {
         assert_eq!(agents.servers(&hub())[0].name, "prod");
+    });
+}
+
+#[gpui::test]
+fn a_burst_of_listing_hints_refreshes_once_and_publishes_only_the_new_list(
+    cx: &mut TestAppContext,
+) {
+    let hub = hub();
+    let fake = FakeHubAgents::new()
+        .with_provider(&hub, "Models", &["m1"])
+        .with_agent(&hub, "Original", "m1");
+    let agents = cx.update(|cx| install(deps(&fake), cx)).agents().clone();
+    agents.update(cx, |agents, cx| agents.track(&hub, cx));
+    cx.run_until_parked();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let _subscription = cx.update(|cx| {
+        let seen = seen.clone();
+        cx.subscribe(&agents, move |_, event: &HubAgentsEvent, _| {
+            seen.lock().unwrap().push(event.clone());
+        })
+    });
+    fake.clone().with_agent(&hub, "New", "m1");
+    let before = fake.calls().len();
+    for _ in 0..100 {
+        fake.changed(HubChange::Agents);
+        fake.changed(HubChange::Servers);
+    }
+    cx.run_until_parked();
+    let first_calls = fake.calls().len() - before;
+    for _ in 0..100 {
+        fake.changed(HubChange::Agents);
+    }
+    cx.run_until_parked();
+    let second_calls = fake.calls().len() - before - first_calls;
+
+    agents.read_with(cx, |agents, _| {
+        assert_eq!(agents.agents(&hub).last().unwrap().name, "New");
+    });
+    let received = seen.lock().unwrap();
+    assert_eq!(first_calls, 2, "calls during the changed burst");
+    assert_eq!(second_calls, 2, "calls during the unchanged burst");
+    assert_eq!(received.as_slice(), &[HubAgentsEvent::Changed(hub)]);
+}
+
+#[gpui::test]
+fn hints_during_a_listing_request_one_follow_up_with_the_latest_data(cx: &mut TestAppContext) {
+    let hub = hub();
+    let fake = FakeHubAgents::new()
+        .with_provider(&hub, "Models", &["m1"])
+        .with_agent(&hub, "Original", "m1");
+    let agents = cx.update(|cx| install(deps(&fake), cx)).agents().clone();
+    agents.update(cx, |agents, cx| agents.track(&hub, cx));
+    cx.run_until_parked();
+
+    let release = fake.pause_next_agent_listing();
+    let before = fake.calls().len();
+    fake.changed(HubChange::Agents);
+    cx.run_until_parked();
+    for _ in 0..100 {
+        fake.changed(HubChange::Servers);
+    }
+    fake.clone().with_agent(&hub, "Latest", "m1");
+    cx.run_until_parked();
+    assert_eq!(
+        &fake.calls()[before..],
+        ["agents", "servers", "create_agent"]
+    );
+
+    release.send(()).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        &fake.calls()[before..],
+        ["agents", "servers", "create_agent", "agents", "servers"]
+    );
+    agents.read_with(cx, |agents, _| {
+        assert_eq!(agents.agents(&hub).last().unwrap().name, "Latest");
+    });
+}
+
+#[gpui::test]
+fn untracking_cancels_listing_work_even_when_the_hub_is_tracked_again(cx: &mut TestAppContext) {
+    let hub = hub();
+    let fake = FakeHubAgents::new().with_provider(&hub, "Models", &["m1"]);
+    let agents = cx.update(|cx| install(deps(&fake), cx)).agents().clone();
+    let release = fake.pause_next_agent_listing();
+    agents.update(cx, |agents, cx| agents.track(&hub, cx));
+    cx.run_until_parked();
+    fake.changed(HubChange::Agents);
+    cx.run_until_parked();
+    agents.update(cx, |agents, cx| {
+        agents.untrack(&hub, cx);
+        agents.track(&hub, cx);
+    });
+    fake.clone().with_agent(&hub, "Current", "m1");
+    cx.run_until_parked();
+    assert!(release.send(()).is_err());
+    assert_eq!(
+        fake.calls().iter().filter(|call| *call == "agents").count(),
+        2
+    );
+    agents.read_with(cx, |agents, _| {
+        assert_eq!(agents.agents(&hub)[0].name, "Current");
+    });
+}
+
+#[gpui::test]
+fn reconnecting_reads_the_changes_missed_between_watches(cx: &mut TestAppContext) {
+    let hub = hub();
+    let fake = FakeHubAgents::new().with_provider(&hub, "Models", &["m1"]);
+    let agents = cx.update(|cx| install(deps(&fake), cx)).agents().clone();
+    agents.update(cx, |agents, cx| agents.track(&hub, cx));
+    cx.run_until_parked();
+    fake.close_watches();
+    cx.run_until_parked();
+    fake.clone().with_agent(&hub, "While disconnected", "m1");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(2));
+    cx.run_until_parked();
+
+    assert_eq!(
+        fake.calls().iter().filter(|call| *call == "agents").count(),
+        2
+    );
+    agents.read_with(cx, |agents, _| {
+        assert_eq!(agents.agents(&hub)[0].name, "While disconnected");
     });
 }

@@ -7,7 +7,7 @@ use nocterm_session::{
 use nocterm_transfers::{
     TransferCause, TransferEvent, TransferIssue, TransferOperation, TransferPath,
 };
-use std::{ffi::OsString, sync::Arc, time::Duration};
+use std::{ffi::OsString, sync::Arc};
 use tokio::sync::mpsc;
 
 pub(crate) enum FileJob {
@@ -146,9 +146,7 @@ impl Work {
         Ok(QueuedJob { job, pending })
     }
     pub(crate) async fn cancelled(&self) {
-        while !self.batch.cancelled() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        self.batch.wait_cancelled().await;
     }
     pub(crate) fn fail(
         &self,

@@ -4,11 +4,11 @@
 mod fixtures;
 
 use fixtures::{
-    Spec, effects_reply, growing, local, plugin_id, recording_runtime, reply, snapshot, spinning,
-    trapping_after_first, view, view_reply,
+    DEFAULT_MEMORY_BYTES, Spec, effects_reply, growing, local, plugin_id, recording_runtime, reply,
+    snapshot, spinning, trapping_after_first, view, view_reply,
 };
 use nocterm_plugin_abi::{
-    Answer, MAX_INPUT_BYTES, MAX_LIVE_INSTANCES, MAX_LOG_LINES, MAX_REPLY_BYTES,
+    Answer, MAX_INPUT_BYTES, MAX_LIVE_INSTANCES, MAX_LOG_LINES, MAX_REPLY_BYTES, encode_event_call,
     names::EXPORT_ALLOC,
 };
 use nocterm_plugin_api::{
@@ -17,7 +17,7 @@ use nocterm_plugin_api::{
     capability::notifications::{NoticeTone, Post},
 };
 
-use crate::{WasmRuntime, cache::ModuleCache, engine::engine};
+use crate::{WasmRuntime, cache::ModuleCache};
 
 fn instance(spec: &Spec) -> (Box<dyn PluginInstance>, WasmRuntime) {
     let (runtime, _) = recording_runtime();
@@ -65,9 +65,84 @@ fn render_returns_the_view_the_guest_replied() {
 }
 
 #[test]
+#[ignore = "manual warm WASM reply latency fixture"]
+fn measure_decoding_guest_render_replies() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+
+    let local = local("face");
+    let snapshot = snapshot();
+    for count in [1, 64, 256] {
+        let mut answer = view(&"Nocterm plugin status. ".repeat(8));
+        answer.nodes.resize(count, answer.nodes[0].clone());
+        let spec = Spec::replying(&reply(Answer::View(answer.clone()), &[]))
+            .ending_at(DEFAULT_MEMORY_BYTES);
+        let (instance, _runtime) = instance(&spec);
+        assert_eq!(instance.render(&local, &snapshot).unwrap(), answer);
+        let mut samples = Vec::with_capacity(2_000);
+        for _ in 0..samples.capacity() {
+            let start = Instant::now();
+            let rendered = instance.render(&local, &snapshot).unwrap();
+            samples.push(start.elapsed().as_nanos());
+            black_box(rendered);
+        }
+        samples.sort_unstable();
+        writeln!(
+            std::io::stdout().lock(),
+            "{count} nodes, {} reply bytes, median={} ns, p95={} ns",
+            spec.reply.len(),
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100]
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn an_event_returns_the_effects_the_guest_replied() {
     let (instance, _runtime) = instance(&Spec::replying(&effects_reply(note())));
     assert_eq!(activate(instance.as_ref()), Ok(note()));
+}
+
+#[test]
+fn an_http_response_that_exceeds_the_call_limit_arrives_as_a_keyed_failure() {
+    let local = local("board");
+    let mut snapshot = snapshot();
+    for item in 0..15 {
+        snapshot
+            .storage
+            .insert(format!("item-{item}"), "x".repeat(4 * 1024));
+    }
+    let failure = Event::Response {
+        key: "download".into(),
+        status: 0,
+        body: "the answer is too large for the plugin".into(),
+    };
+    let encoded = encode_event_call(&local, &failure, &snapshot).unwrap();
+    let reply = effects_reply(note());
+    let (plugin, _runtime) = instance(&Spec::replying(&reply).expecting_input(&encoded));
+
+    // The data would fit by itself, but the plugin needs the snapshot too.
+    let answer = Event::Response {
+        key: "download".into(),
+        status: 200,
+        body: "x".repeat(240 * 1024),
+    };
+    assert_eq!(plugin.on_event(&local, answer, &snapshot), Ok(note()));
+}
+
+#[test]
+fn an_http_response_that_fits_reaches_the_guest_with_its_body() {
+    let local = local("board");
+    let snapshot = snapshot();
+    let event = Event::Response {
+        key: "download".into(),
+        status: 206,
+        body: "aGVsbG8K".repeat(128),
+    };
+    let encoded = encode_event_call(&local, &event, &snapshot).unwrap();
+    let reply = effects_reply(note());
+    let (plugin, _runtime) = instance(&Spec::replying(&reply).expecting_input(&encoded));
+    assert_eq!(plugin.on_event(&local, event, &snapshot), Ok(note()));
 }
 
 #[test]
@@ -196,10 +271,19 @@ fn bytes_that_are_not_a_module_are_refused() {
 }
 
 #[test]
+fn a_reply_can_end_at_the_last_byte_of_guest_memory() {
+    let spec = Spec::replying(&view_reply("edge")).ending_at(DEFAULT_MEMORY_BYTES);
+    let (instance, _runtime) = instance(&spec);
+    assert_eq!(render(instance.as_ref()), Ok(view("edge")));
+}
+
+#[test]
 fn a_reply_outside_the_guest_memory_is_malformed() {
     for spec in [
-        Spec::pointing(1_048_000, 1000),
+        Spec::pointing(DEFAULT_MEMORY_BYTES - 1, 2),
+        Spec::pointing(DEFAULT_MEMORY_BYTES + 1, 0),
         Spec::pointing(0xFFFF_0000, 16),
+        Spec::pointing(u32::MAX, 1),
     ] {
         let (instance, _runtime) = instance(&spec);
         assert_eq!(
@@ -211,8 +295,8 @@ fn a_reply_outside_the_guest_memory_is_malformed() {
 
 #[test]
 fn a_reply_over_the_size_bound_is_malformed() {
-    for len in [MAX_REPLY_BYTES as u32 + 1, u32::MAX] {
-        let (instance, _runtime) = instance(&Spec::pointing(0, len));
+    for (ptr, len) in [(0, MAX_REPLY_BYTES as u32 + 1), (u32::MAX, u32::MAX)] {
+        let (instance, _runtime) = instance(&Spec::pointing(ptr, len));
         assert_eq!(
             render(instance.as_ref()),
             Err(RuntimeError::Malformed(ProtocolError::ReplyTooLarge {
@@ -220,6 +304,15 @@ fn a_reply_over_the_size_bound_is_malformed() {
             }))
         );
     }
+}
+
+#[test]
+fn an_empty_reply_at_the_end_of_memory_reaches_the_decoder() {
+    let (instance, _runtime) = instance(&Spec::pointing(DEFAULT_MEMORY_BYTES, 0));
+    assert!(matches!(
+        render(instance.as_ref()),
+        Err(RuntimeError::Malformed(ProtocolError::Undecodable(_)))
+    ));
 }
 
 #[test]
@@ -305,21 +398,47 @@ fn a_refused_module_does_not_keep_its_place() {
 
 #[test]
 fn a_module_is_compiled_once_per_hash_and_the_cache_is_bounded() {
-    let engine = engine();
     let cache = ModuleCache::default();
     let bytes = Spec::replying(&view_reply("x")).wasm();
     let package = |hash: u8| -> Package { fixtures::package(bytes.clone(), hash) };
-    cache.get_or_compile(&engine, &package(1)).unwrap();
-    cache.get_or_compile(&engine, &package(1)).unwrap();
+    let first = cache.get_or_compile(&package(1)).unwrap();
+    let same = cache.get_or_compile(&package(1)).unwrap();
+    assert!(wasmi::Engine::same(first.engine(), same.engine()));
+    drop(same);
     assert_eq!(cache.len(), 1);
     for hash in 2..40 {
-        cache.get_or_compile(&engine, &package(hash)).unwrap();
+        cache.get_or_compile(&package(hash)).unwrap();
     }
     assert_eq!(cache.len(), 16);
+    let reloaded = cache.get_or_compile(&package(1)).unwrap();
+    assert!(!wasmi::Engine::same(first.engine(), reloaded.engine()));
+    let released = first.engine().weak();
+    drop(first);
+    assert!(
+        released.upgrade().is_none(),
+        "evicted code has no live owner"
+    );
     // A refused module is not cached.
     let broken = fixtures::package(b"\0asm\x01\0\0\0x".to_vec(), 200);
-    assert!(cache.get_or_compile(&engine, &broken).is_err());
+    assert!(cache.get_or_compile(&broken).is_err());
     assert_eq!(cache.len(), 16);
+}
+
+#[test]
+fn an_instance_can_restart_after_its_module_leaves_the_cache() {
+    let (runtime, _) = recording_runtime();
+    let original = trapping_after_first(&view_reply("original"));
+    let running = runtime.instantiate(&original.package(0)).unwrap();
+    assert_eq!(render(running.as_ref()), Ok(view("original")));
+
+    let replacement = Spec::replying(&view_reply("replacement")).wasm();
+    for hash in 1..=16 {
+        let package = fixtures::package(replacement.clone(), hash);
+        assert!(runtime.instantiate(&package).is_ok());
+    }
+
+    assert_eq!(render(running.as_ref()), Err(RuntimeError::Trap));
+    assert_eq!(render(running.as_ref()), Ok(view("original")));
 }
 
 #[test]

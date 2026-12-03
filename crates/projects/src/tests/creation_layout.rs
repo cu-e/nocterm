@@ -99,6 +99,10 @@ fn native_discovery(
     cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         window.click("project-mode-existing", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
         window.render_frame(cx);
         fill(window, "project-container-search", "Podman", cx);
         window.render_frame(cx);

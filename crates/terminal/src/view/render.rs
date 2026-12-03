@@ -12,12 +12,25 @@ impl TerminalView {
             error.to_owned()
         } else if find.query().is_empty() {
             "".into()
-        } else if find.searching() {
+        } else if find.searching() && !find.confirmed() {
             "Searching…".into()
         } else if find.result().count == 0 {
-            "No matches".into()
+            if find.searching() {
+                "No matches · Updating…".into()
+            } else {
+                "No matches".into()
+            }
         } else {
-            format!("{} of {}", find.result().ordinal, find.result().count)
+            let suffix = if find.searching() {
+                " · Updating…"
+            } else {
+                ""
+            };
+            format!(
+                "{} of {}{suffix}",
+                find.result().ordinal,
+                find.result().count
+            )
         };
         let disabled = find.query().is_empty()
             || find.searching()
@@ -367,6 +380,7 @@ impl Render for TerminalView {
         let background = nocterm_ui::hsla(style.background);
 
         let element = self.paint_element(cx.entity(), style, self.focus_handle.is_focused(window));
+        let selected = self.terminal.read(cx).emulator().has_selection_text();
 
         let grid = div()
             .id("terminal-drop-target")
@@ -391,7 +405,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::reconnect))
             .on_action(cx.listener(Self::toggle_recording))
             .child(
-                self.on_edit_commands(div(), cx)
+                self.on_edit_commands(div(), selected, cx)
                     .key_context(SCREEN_KEY_CONTEXT)
                     .track_focus(&self.focus_handle)
                     .on_action(cx.listener(Self::copy))
@@ -409,7 +423,7 @@ impl Render for TerminalView {
         let path = recording
             .and_then(|recording| recording.path())
             .map(|path| path.to_string_lossy().into_owned());
-        self.on_commands(v_flex(), cx)
+        self.on_commands(v_flex(), selected, cx)
             .size_full()
             .min_h_0()
             .children(self.render_find(cx))

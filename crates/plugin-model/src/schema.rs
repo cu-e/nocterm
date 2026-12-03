@@ -19,8 +19,8 @@ mod validate;
 mod values;
 
 pub use edit::{FieldError, apply, bounded, toggle_choice};
-pub use resolve::{FieldIssue, resolve};
-pub use text::sanitize_text;
+pub use resolve::{FieldIssue, resolve, resolve_visible};
+pub use text::{sanitize_text, sanitized_text_chars};
 pub use validate::{
     MAX_FIELDS, MAX_GROUPS, MAX_HELP, MAX_KEY, MAX_LABEL, MAX_OPTIONS, MAX_TEXT_LEN, SchemaError,
     SchemaLimit,

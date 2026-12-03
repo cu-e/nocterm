@@ -46,14 +46,12 @@ impl Reader {
 
 struct ScriptedBackend {
     reader: Reader,
-    client_present: AtomicBool,
 }
 
 impl ScriptedBackend {
     fn new(reader: &Reader) -> Self {
         Self {
             reader: reader.clone(),
-            client_present: AtomicBool::new(true),
         }
     }
 }
@@ -63,10 +61,6 @@ impl FingerprintBackend for ScriptedBackend {
 
     async fn device(&self, _owner: &Owner) -> fdo::Result<Reader> {
         Ok(self.reader.clone())
-    }
-
-    async fn client_present(&self, _owner: &Owner) -> bool {
-        self.client_present.load(Ordering::SeqCst)
     }
 }
 
@@ -118,7 +112,7 @@ impl VerifyStatuses for VecDeque<(&'static str, bool)> {
 struct Fixture {
     store: Mutex<Store>,
     scanner: Mutex<()>,
-    cancel: AtomicBool,
+    cancel: watch::Sender<bool>,
     owner: Owner,
     binding: String,
     token: String,
@@ -143,7 +137,7 @@ impl Fixture {
         Self {
             store: Mutex::new(store),
             scanner: Mutex::new(()),
-            cancel: AtomicBool::new(false),
+            cancel: watch::Sender::new(false),
             owner,
             binding,
             token,
@@ -151,7 +145,7 @@ impl Fixture {
         }
     }
 
-    fn request(&self) -> Request<'_> {
+    fn request<'a>(&'a self, cancel: &'a watch::Receiver<bool>) -> Request<'a> {
         Request {
             attempts: Attempts {
                 store: &self.store,
@@ -160,13 +154,14 @@ impl Fixture {
                 token: &self.token,
             },
             scanner: &self.scanner,
-            cancel: &self.cancel,
+            cancel,
             scan_timeout: self.scan_timeout,
+            progress: None,
         }
     }
 
     async fn verify(&self, backend: &ScriptedBackend) -> fdo::Result<()> {
-        verify(backend, &self.request()).await
+        verify(backend, &self.request(&self.cancel.subscribe())).await
     }
 
     async fn remaining(&self) -> u8 {
@@ -272,20 +267,10 @@ async fn cancelling_during_a_scan_ends_it() {
     let backend = ScriptedBackend::new(&reader);
     let cancel = async {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        fixture.cancel.store(true, Ordering::SeqCst);
+        fixture.cancel.send_replace(true);
     };
     let (result, ()) = tokio::join!(fixture.verify(&backend), cancel);
     assert!(message(result).contains("Authentication cancelled"));
-    assert_eq!(reader.log(), ["claim", "start", "stop", "release"]);
-}
-
-#[tokio::test]
-async fn a_departed_client_ends_the_scan() {
-    let reader = Reader::new(vec![vec![]]);
-    let fixture = Fixture::new();
-    let backend = ScriptedBackend::new(&reader);
-    backend.client_present.store(false, Ordering::SeqCst);
-    assert!(message(fixture.verify(&backend).await).contains("Client disconnected"));
     assert_eq!(reader.log(), ["claim", "start", "stop", "release"]);
 }
 
@@ -321,7 +306,7 @@ async fn a_second_verification_finds_the_reader_busy() {
     let second = async {
         tokio::time::sleep(Duration::from_millis(20)).await;
         let result = fixture.verify(&backend).await;
-        fixture.cancel.store(true, Ordering::SeqCst);
+        fixture.cancel.send_replace(true);
         result
     };
     let (first, second) = tokio::join!(fixture.verify(&backend), second);

@@ -449,7 +449,7 @@ impl AgentThread {
                 archive::LoadOutcome::Stale => return,
                 archive::LoadOutcome::Failed(error) => {
                     tracing::warn!(error = %nocterm_ai::redact::redact(&format!("{error:?}")), "could not load saved chat");
-                    self.notice.present(super::notice::load_failure(&error));
+                    self.notice.present(super::save_failure::load_failure(&error));
                     self.notice.mark_error();
                 }
                 archive::LoadOutcome::Hydrate {

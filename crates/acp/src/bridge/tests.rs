@@ -488,3 +488,27 @@ fn unauthenticated_connections_still_expire() {
     let mut reader = BufReader::new(socket);
     assert!(bounded_line(&mut reader, 4096).unwrap().is_none());
 }
+
+#[test]
+fn fragmented_crlf_at_the_limit_keeps_the_next_relay_message() {
+    let mut reader = BufReader::with_capacity(2, io::Cursor::new(b"abc\r\nnext\n"));
+    assert_eq!(
+        bounded_line(&mut reader, 4).unwrap().as_deref(),
+        Some("abc")
+    );
+    assert_eq!(
+        bounded_line(&mut reader, 4).unwrap().as_deref(),
+        Some("next")
+    );
+
+    let mut reader = BufReader::with_capacity(2, io::Cursor::new(b"abcd\r\n"));
+    let error = bounded_line(&mut reader, 4).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}
+
+#[test]
+fn over_limit_relay_message_fails_even_without_a_newline() {
+    let mut reader = io::Cursor::new(b"abcde");
+    let error = bounded_line(&mut reader, 4).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+}

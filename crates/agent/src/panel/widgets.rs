@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use gpui_kit::component::clipboard::Clipboard;
 use gpui_kit::{
-    App, IntoElement, SharedString, TestSupportExt as _,
+    AnyElement, App, DefiniteLength, ImageSource, IntoElement, ObjectFit, SharedString, Size,
+    TestSupportExt as _,
     component::{
         ActiveTheme as _, Sizable as _,
         button::{Button, ButtonCustomVariant, ButtonVariants as _},
@@ -15,7 +16,7 @@ use gpui_kit::{
     },
     div,
     prelude::*,
-    px, rems,
+    px, rems, size,
 };
 use nocterm_ai::thread::Entry;
 use nocterm_ui::IconName;
@@ -24,8 +25,32 @@ use crate::thread::Attachment;
 
 // Inline Markdown image URLs never trigger a resource request. Images travel
 // through explicit ACP image blocks and the same bounded validation as attachments.
+const MARKDOWN_IMAGE: &str = "![";
+const HTML_IMAGE: &str = "<img";
+
 pub(super) fn safe_markdown(text: &str) -> String {
-    text.replace("![", "[").replace("<img", "&lt;img")
+    match (text.contains(MARKDOWN_IMAGE), text.contains(HTML_IMAGE)) {
+        (false, false) => text.to_owned(),
+        (true, false) => text.replace(MARKDOWN_IMAGE, "["),
+        (false, true) => text.replace(HTML_IMAGE, "&lt;img"),
+        (true, true) => text
+            .replace(MARKDOWN_IMAGE, "[")
+            .replace(HTML_IMAGE, "&lt;img"),
+    }
+}
+
+/// A marker completed by a new chunk may change the previously sanitized text.
+pub(super) fn safe_markdown_extension(text: &str, previous: usize) -> Option<String> {
+    let tail = text.get(previous..)?;
+    let prefix = &text[..previous];
+    for marker in [MARKDOWN_IMAGE, HTML_IMAGE] {
+        if (1..marker.len())
+            .any(|split| prefix.ends_with(&marker[..split]) && tail.starts_with(&marker[split..]))
+        {
+            return None;
+        }
+    }
+    Some(safe_markdown(tail))
 }
 
 /// A compact visible label; the original text remains available in tooltips and data.
@@ -114,19 +139,60 @@ pub(super) fn attachment_icon(attachment: &Attachment) -> IconName {
     }
 }
 /// A saved server's system icon, the size of a menu icon.
-pub(super) fn server_image(icon: std::sync::Arc<gpui_kit::Image>) -> gpui_kit::AnyElement {
-    gpui_kit::img(icon)
-        .size_4()
-        .flex_shrink_0()
-        .into_any_element()
-}
-pub(super) fn flag_image(flag: std::sync::Arc<gpui_kit::Image>) -> impl IntoElement {
-    div().flex_shrink_0().rounded_xs().overflow_hidden().child(
-        gpui_kit::img(flag)
-            .w(px(16.))
-            .h(px(11.))
-            .object_fit(gpui_kit::ObjectFit::Cover),
+pub(super) fn server_image(icon: ImageSource) -> AnyElement {
+    visible_server_raster(
+        icon,
+        ObjectFit::Contain,
+        size(rems(1.).into(), rems(1.).into()),
     )
+}
+
+pub(super) fn flag_image(flag: ImageSource) -> impl IntoElement {
+    div()
+        .flex_shrink_0()
+        .rounded_xs()
+        .overflow_hidden()
+        .child(visible_server_raster(
+            flag,
+            ObjectFit::Cover,
+            size(px(16.).into(), px(11.).into()),
+        ))
+}
+
+fn visible_server_raster(
+    image: ImageSource,
+    fit: ObjectFit,
+    dimensions: Size<DefiniteLength>,
+) -> AnyElement {
+    let ImageSource::Custom(load) = image else {
+        return gpui_kit::img(image)
+            .w(dimensions.width)
+            .h(dimensions.height)
+            .flex_shrink_0()
+            .object_fit(fit)
+            .into_any_element();
+    };
+    // The menu lays out every server. Only visible artwork needs a raster.
+    gpui_kit::canvas(
+        |_, _, _| (),
+        move |bounds, (), window, cx| {
+            if bounds.intersects(&window.content_mask().bounds)
+                && let Some(Ok(image)) = load(window, cx)
+                && image.frame_count() > 0
+            {
+                let image_bounds = fit.get_bounds(bounds, image.size(0));
+                if let Err(error) =
+                    window.paint_image(bounds, image_bounds, Default::default(), image, 0, false)
+                {
+                    tracing::warn!(%error, "could not paint saved server image");
+                }
+            }
+        },
+    )
+    .w(dimensions.width)
+    .h(dimensions.height)
+    .flex_shrink_0()
+    .into_any_element()
 }
 pub(super) fn running_dot(cx: &App) -> impl IntoElement {
     div()

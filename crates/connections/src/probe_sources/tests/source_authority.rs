@@ -378,3 +378,33 @@ fn profile_association_changes_preserve_same_capability_once_marker(cx: &mut Tes
     cx.run_until_parked();
     assert_eq!(scene.os.calls(), 1);
 }
+
+#[gpui_kit::test]
+fn only_canonical_saved_profile_associations_admit_session_observations(cx: &mut TestAppContext) {
+    let scene = Scene::new(false, cx);
+    let item = scene.add(
+        scene.window,
+        &scene.workspace,
+        Arc::new(InMemoryFs::default()),
+        cx,
+    );
+    let canonical = scene.profile.id.to_string();
+    assert_ne!(canonical, canonical.to_uppercase());
+    for text in [
+        canonical.to_uppercase(),
+        canonical.replace('-', ""),
+        format!("{{{canonical}}}"),
+        format!("urn:uuid:{canonical}"),
+        ProfileId::from_bytes([42; 16]).to_string(),
+    ] {
+        item.update(cx, |item, cx| item.associate_profile(Some(text.into()), cx));
+        scene.scan(cx);
+        cx.run_until_parked();
+        assert_eq!(scene.os.calls(), 0);
+    }
+    item.update(cx, |item, cx| {
+        item.associate_profile(Some(canonical.into()), cx);
+    });
+    scene.scan(cx);
+    until(cx, |cx| scene.os.calls() == 1 && scene.slots(cx) == 32);
+}

@@ -17,6 +17,7 @@ mod creation;
 mod creation_layout;
 mod environment;
 mod image_selection;
+mod inventory_discovery;
 mod library;
 mod lifecycle;
 mod plugin;

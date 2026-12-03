@@ -182,6 +182,9 @@ impl HistoryColumn {
     pub(super) fn query(&self, cx: &App) -> String {
         self.input.read(cx).value().trim().to_lowercase()
     }
+    pub(super) fn query_revision(&self, cx: &App) -> u64 {
+        self.input.read(cx).document_revision()
+    }
     pub(super) fn query_input(&self) -> Input {
         Input::new(&self.input).id("agent-history-search").small()
     }
@@ -296,6 +299,10 @@ impl HistoryColumn {
     }
     pub(super) fn renaming(&self) -> bool {
         self.rename.is_some()
+    }
+    pub(super) fn rename_focus(&self, cx: &App) -> Option<(EntityId, gpui_kit::FocusHandle)> {
+        let rename = self.rename.as_ref()?;
+        Some((rename.chat, rename.input.read(cx).focus_handle(cx)))
     }
     pub(super) fn rename_input(&self, chat: EntityId) -> Option<Input> {
         self.rename

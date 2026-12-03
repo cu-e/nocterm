@@ -2,7 +2,7 @@
 
 use alloc::{string::String, vec::Vec};
 
-use nocterm_plugin_abi::MAX_LOG_LINES;
+use nocterm_plugin_abi::{BorrowedStorage, MAX_LOG_LINES};
 use nocterm_plugin_api::{EffectOutcome, LocalId, Snapshot};
 use nocterm_plugin_model::SettingValue;
 
@@ -10,17 +10,49 @@ use crate::observe::{Observable, ObserveError};
 
 /// The context of one `render` or `on_event` call: the contribution it is for, the snapshot the
 /// host assembled, and the log lines the reply will carry.
-pub struct Cx<'a> {
+#[doc(hidden)]
+pub struct CallContext<'a, S> {
     local: &'a LocalId,
     snapshot: &'a Snapshot,
+    storage: S,
     log: Vec<String>,
 }
 
+/// Guest context providing access to the full snapshot.
+pub type Cx<'a> = CallContext<'a, ()>;
+
+/// Guest context for plugins that read individual values from storage.
+pub type TypedCx<'a> = CallContext<'a, BorrowedStorage<'a>>;
+
 impl<'a> Cx<'a> {
     pub(crate) fn new(local: &'a LocalId, snapshot: &'a Snapshot) -> Self {
+        Self::with_storage(local, snapshot, ())
+    }
+
+    /// The whole snapshot, for what the typed reads do not cover.
+    pub fn snapshot(&self) -> &Snapshot {
+        self.snapshot
+    }
+
+    /// A value the plugin stored with `storage.set`.
+    pub fn stored(&self, key: &str) -> Option<&str> {
+        self.snapshot.storage.get(key).map(String::as_str)
+    }
+}
+
+impl TypedCx<'_> {
+    /// A value the plugin stored with `storage.set`.
+    pub fn stored(&self, key: &str) -> Option<&str> {
+        self.storage.get(key)
+    }
+}
+
+impl<'a, S> CallContext<'a, S> {
+    pub(crate) fn with_storage(local: &'a LocalId, snapshot: &'a Snapshot, storage: S) -> Self {
         Self {
             local,
             snapshot,
+            storage,
             log: Vec::new(),
         }
     }
@@ -47,11 +79,6 @@ impl<'a> Cx<'a> {
             && self.snapshot.context.zone != crate::api::Zone::Center
     }
 
-    /// The whole snapshot, for what the typed reads do not cover.
-    pub fn snapshot(&self) -> &Snapshot {
-        self.snapshot
-    }
-
     /// The observation of a capability the manifest declares.
     ///
     /// `Missing` means the manifest does not declare it; `Host` carries the refusal for an
@@ -67,11 +94,6 @@ impl<'a> Cx<'a> {
     /// The current value of one of the plugin's settings, resolved against its schema.
     pub fn setting(&self, key: &str) -> Option<&SettingValue> {
         self.snapshot.settings.get(key)
-    }
-
-    /// A value the plugin stored with `storage.set`.
-    pub fn stored(&self, key: &str) -> Option<&str> {
-        self.snapshot.storage.get(key).map(String::as_str)
     }
 
     /// What happened to the effects of the previous call.

@@ -5,7 +5,7 @@ use gpui::AppContext as _;
 use nocterm_ai::{
     execution_origin::ChatKey,
     history::{ChatSummary, ContextId, SavedChat, SharedChat},
-    local_environment::ChatScope,
+    local_environment::{ChatScope, LocalEnvironmentAccess},
     storage::AgentStorageError,
 };
 use nocterm_store::{KeyedPersisted, KeyedRetention, StoreError};
@@ -381,6 +381,7 @@ impl ChatStore {
         generation: u64,
         rows: Result<Vec<ChatSummary>, AgentStorageError>,
         allocation: crate::catalog::CatalogAllocation,
+        cx: &mut Context<Runtime>,
     ) {
         let rows = rows.map(|mut rows| {
             rows.retain(|row| {
@@ -391,7 +392,8 @@ impl ChatStore {
             });
             rows
         });
-        self.catalog.complete(scope, generation, rows, allocation)
+        self.catalog
+            .complete(scope, generation, rows, allocation, cx)
     }
     pub(super) fn ensure(
         &mut self,
@@ -406,6 +408,15 @@ impl ChatStore {
         cx: &mut Context<Runtime>,
     ) -> Result<(), crate::CatalogLoadError> {
         self.catalog.reload(scope, cx)
+    }
+    pub(super) fn history_changed(
+        &mut self,
+        scope: ChatScope,
+        source: LocalEnvironmentAccess,
+        read: crate::catalog::CatalogRead,
+        cx: &mut Context<Runtime>,
+    ) -> Result<(), CatalogLoadError> {
+        self.catalog.history_changed(scope, source, read, cx)
     }
     pub(super) fn claim_residency(
         &self,

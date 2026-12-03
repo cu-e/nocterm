@@ -9,9 +9,9 @@ use alacritty_terminal::{
     Term,
     event::{Event, EventListener, WindowSize},
     grid::{Dimensions, Scroll as GridScroll},
-    index::{Column, Line, Point, Side as GridSide},
-    selection::{Selection, SelectionType},
-    term::{Config, TermMode, cell::Flags, color::COUNT as COLOR_SLOTS, viewport_to_point},
+    index::{Column, Line, Point},
+    selection::Selection,
+    term::{Config, TermMode, cell::Flags, color::COUNT as COLOR_SLOTS},
     vte::ansi::{
         Color as AnsiColor, CursorShape as AnsiCursorShape, CursorStyle, NamedColor, Processor,
         Rgb as AnsiRgb,
@@ -300,6 +300,9 @@ pub struct Frame {
     pub alt_screen: bool,
     /// Whether a visible physical row soft-wraps into the next row, on either screen.
     pub wraps: Vec<bool>,
+    /// Which visible rows contain cells modified since initialization or reset.
+    /// Untouched rows carry only blank cells and may still have background colors.
+    pub occupied_rows: Vec<bool>,
     /// The first visible row continues a soft-wrapped row above the viewport.
     pub starts_with_continuation: bool,
     /// Combining characters stacked on a cell, as `(cell index, characters)`
@@ -357,6 +360,9 @@ pub struct Emulator {
     palette: Palette,
     options: EmulatorOptions,
     generation: u64,
+    paint_generation: u64,
+    search_generation: u64,
+    history_layout: u64,
     mouse_tracking_epoch: u64,
     search_match: Option<(u64, crate::SearchMatch)>,
 }
@@ -383,6 +389,9 @@ impl Emulator {
             palette: Palette::default(),
             options,
             generation: 0,
+            paint_generation: 0,
+            search_generation: 0,
+            history_layout: 0,
             mouse_tracking_epoch: 0,
             search_match: None,
         }
@@ -405,6 +414,9 @@ impl Emulator {
         self.osc_guard = crate::osc_guard::OscGuard::default();
         self.events = events;
         self.generation = self.generation.wrapping_add(1);
+        self.paint_generation = self.paint_generation.wrapping_add(1);
+        self.search_generation = self.search_generation.wrapping_add(1);
+        self.history_layout = self.history_layout.wrapping_add(1);
         self.mouse_tracking_epoch = self.mouse_tracking_epoch.wrapping_add(1);
         self.search_match = None;
     }
@@ -425,9 +437,11 @@ impl Emulator {
             self.generation = self.generation.wrapping_add(1);
         }
         let queued_events = self.queued_events();
+        let paint = self.paint_state();
         self.term.set_output_timestamp_ms(timestamp_ms);
         self.osc_guard
             .advance(bytes, |bytes| self.parser.advance(&mut self.term, bytes));
+        self.observe_paint_change(paint);
         self.take_effects(queued_events)
     }
 
@@ -444,8 +458,18 @@ impl Emulator {
     pub fn finish_sync(&mut self) -> Vec<Effect> {
         self.generation = self.generation.wrapping_add(1);
         let queued_events = self.queued_events();
+        let paint = self.paint_state();
         self.parser.stop_sync(&mut self.term);
+        self.observe_paint_change(paint);
         self.take_effects(queued_events)
+    }
+
+    fn observe_grid_change(&mut self) -> bool {
+        let changed = self.term.take_grid_changed();
+        if changed {
+            self.search_generation = self.search_generation.wrapping_add(1);
+        }
+        changed
     }
 
     /// Highest allocated logical output line, independent of scrollback trimming.
@@ -460,18 +484,27 @@ impl Emulator {
     pub fn resize(&mut self, size: TermSize) {
         if size != self.size {
             self.generation = self.generation.wrapping_add(1);
+            self.paint_generation = self.paint_generation.wrapping_add(1);
+            if (size.cols, size.rows) != (self.size.cols, self.size.rows) {
+                self.history_layout = self.history_layout.wrapping_add(1);
+            }
             self.size = size;
             self.term.resize(size);
+            self.observe_grid_change();
         }
     }
 
-    pub fn set_options(&mut self, options: EmulatorOptions) {
+    /// Returns whether the accepted options changed.
+    pub fn set_options(&mut self, options: EmulatorOptions) -> bool {
         if self.options == options {
-            return;
+            return false;
         }
         self.options = options;
         self.generation = self.generation.wrapping_add(1);
+        self.paint_generation = self.paint_generation.wrapping_add(1);
         self.term.set_options(options.to_config());
+        self.observe_grid_change();
+        true
     }
 
     /// Tells the emulator which colours the host draws with.
@@ -479,42 +512,37 @@ impl Emulator {
         self.palette = palette;
     }
 
-    /// Begins a selection at a cell of the viewport, replacing any other.
-    pub fn start_selection(&mut self, kind: SelectionKind, at: CellPoint, side: Side) {
-        let kind = match kind {
-            SelectionKind::Cells => SelectionType::Simple,
-            SelectionKind::Words => SelectionType::Semantic,
-            SelectionKind::Lines => SelectionType::Lines,
-        };
-        let point = self.grid_point(at);
-        self.term.selection = Some(Selection::new(kind, point, grid_side(side)));
-    }
-
-    /// Extends the selection to a cell of the viewport.
-    pub fn update_selection(&mut self, at: CellPoint, side: Side) {
-        let point = self.grid_point(at);
-        if let Some(selection) = &mut self.term.selection {
-            selection.update(point, grid_side(side));
-        }
-    }
-
-    /// Selects retained history and the screen without touching search state.
-    pub fn select_all(&mut self) {
-        let grid = self.term.grid();
-        let mut selection = Selection::new(
-            SelectionType::Simple,
-            Point::new(grid.topmost_line(), Column(0)),
-            GridSide::Left,
-        );
-        selection.update(
-            Point::new(grid.bottommost_line(), Column(grid.columns() - 1)),
-            GridSide::Right,
-        );
-        self.term.selection = Some(selection);
-    }
-
+    /// Output activity stamp used to detect an idle session.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// Version of the searchable grid and match positions.
+    pub fn search_generation(&self) -> u64 {
+        self.search_generation
+    }
+
+    /// Remembers a search position on this emulator across retained-history scrolling.
+    pub fn search_anchor(&self, point: crate::SearchPoint) -> crate::SearchAnchor {
+        crate::SearchAnchor::new(
+            point,
+            self.history_layout,
+            self.term.grid().history_scroll(),
+        )
+    }
+
+    /// Maps a saved position to current coordinates. Evicted or reflowed history expires.
+    pub fn resolve_search_anchor(&self, anchor: crate::SearchAnchor) -> Option<crate::SearchPoint> {
+        let grid = self.term.grid();
+        anchor.resolve(
+            self.history_layout,
+            grid.history_scroll(),
+            grid.topmost_line().0,
+        )
+    }
+
+    pub(crate) fn search_history_epoch(&self) -> Option<u64> {
+        (!self.term.mode().contains(TermMode::ALT_SCREEN)).then_some(self.history_layout)
     }
 
     pub(crate) fn search_grid(
@@ -539,7 +567,7 @@ impl Emulator {
         direction: crate::SearchDirection,
         anchor: Option<crate::SearchPoint>,
     ) -> Result<crate::SearchScan, crate::SearchError> {
-        crate::SearchScan::new(self, query, options, direction, anchor)
+        crate::SearchScan::new(self, query, options, direction, anchor, None)
     }
 
     pub fn selection_start(&self) -> Option<crate::SearchPoint> {
@@ -566,7 +594,7 @@ impl Emulator {
         {
             return;
         }
-        self.search_match = Some((self.generation, result));
+        self.search_match = Some((self.search_generation, result));
         let row = result.start.line + self.term.grid().display_offset() as i32;
         if row < 0 || row >= i32::from(self.size.rows) {
             let offset = (-result.start.line).max(0) as usize;
@@ -575,57 +603,23 @@ impl Emulator {
         }
     }
 
+    /// Whether the active selection can provide nonempty clipboard text.
+    pub fn has_selection_text(&self) -> bool {
+        self.term.selection_has_text()
+    }
+
+    /// A query from the active selection, including one scalar for overflow detection.
+    pub fn selected_search_query(&self) -> Option<String> {
+        self.term
+            .selection_text_prefix(crate::MAX_SEARCH_QUERY + 1)
+            .filter(|text| !text.is_empty())
+    }
+
     /// The selected text, if anything is selected.
     pub fn selection_text(&self) -> Option<String> {
         self.term
             .selection_to_string()
             .filter(|text| !text.is_empty())
-    }
-
-    fn grid_point(&self, at: CellPoint) -> Point {
-        let row = at.row.min(self.size.rows - 1);
-        let col = at.col.min(self.size.cols - 1);
-        viewport_to_point(
-            self.term.grid().display_offset(),
-            Point::new(usize::from(row), Column(usize::from(col))),
-        )
-    }
-
-    /// Maps a cell colour to the palette slot or the exact colour to draw.
-    fn resolve(&self, color: AnsiColor) -> Color {
-        match color {
-            AnsiColor::Spec(rgb) => Color::Rgb(from_ansi_rgb(rgb)),
-            AnsiColor::Indexed(index) => self.resolve_indexed(usize::from(index)),
-            AnsiColor::Named(named) => match named {
-                NamedColor::Background => self.resolve_indexed(NamedColor::Background as usize),
-                NamedColor::Foreground
-                | NamedColor::BrightForeground
-                | NamedColor::DimForeground
-                | NamedColor::Cursor => self.resolve_indexed(NamedColor::Foreground as usize),
-                NamedColor::DimBlack => Color::Ansi(0),
-                NamedColor::DimRed => Color::Ansi(1),
-                NamedColor::DimGreen => Color::Ansi(2),
-                NamedColor::DimYellow => Color::Ansi(3),
-                NamedColor::DimBlue => Color::Ansi(4),
-                NamedColor::DimMagenta => Color::Ansi(5),
-                NamedColor::DimCyan => Color::Ansi(6),
-                NamedColor::DimWhite => Color::Ansi(7),
-                ansi => self.resolve_indexed(ansi as usize),
-            },
-        }
-    }
-
-    fn resolve_indexed(&self, index: usize) -> Color {
-        // A program may have redefined the slot (`OSC 4`, `OSC 10`, `OSC 11`).
-        if let Some(rgb) = self.term.colors()[index] {
-            return Color::Rgb(from_ansi_rgb(rgb));
-        }
-        match index {
-            0..=15 => Color::Ansi(index as u8),
-            16..=255 => Color::Rgb(indexed_color(index as u8)),
-            index if index == NamedColor::Background as usize => Color::Background,
-            _ => Color::Foreground,
-        }
     }
 
     /// The colour a program is told a slot has when it asks.
@@ -704,13 +698,6 @@ impl Emulator {
     }
 }
 
-fn grid_side(side: Side) -> GridSide {
-    match side {
-        Side::Left => GridSide::Left,
-        Side::Right => GridSide::Right,
-    }
-}
-
 fn from_ansi_rgb(rgb: AnsiRgb) -> Rgb {
     Rgb::new(rgb.r, rgb.g, rgb.b)
 }
@@ -752,6 +739,8 @@ fn indexed_color(index: u8) -> Rgb {
 
 #[cfg(test)]
 mod pointer_tests;
+#[cfg(test)]
+mod reflow_tests;
 mod snapshot;
 #[cfg(test)]
 mod tests;

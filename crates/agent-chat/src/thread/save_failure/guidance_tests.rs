@@ -1,3 +1,4 @@
+use super::message as persistence_failure;
 use super::*;
 use nocterm_ai::{history::ContextId, local_environment::LocalEnvironment};
 use nocterm_session::local_fs::LocalFsError;

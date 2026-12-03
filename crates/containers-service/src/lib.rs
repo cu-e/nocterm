@@ -4,7 +4,8 @@
 //! connection the same [`HostContainers`]; the engine found there, its last listings and
 //! where listing stands; the one event stream followed per connection; and the rules for
 //! when to list again: only for events that change a listing, only the listing they change,
-//! once per burst, and every [`RETRY`] where there is no event stream.
+//! once per burst. A broken stream can reopen immediately once. Repeated short streams
+//! and failed listings retry every [`RETRY`].
 //! Does not own: command lines, listing and event formats (`nocterm-containers`), host
 //! execution or connections (`HostExec`), which host a window looks at, actions and views
 //! (`nocterm-containers-ui`).

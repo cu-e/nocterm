@@ -126,9 +126,19 @@ impl FactsService {
         &mut self,
         cx: &mut Context<Self>,
     ) -> (ProfilePublication, CountryPolicySnapshot) {
+        self.synchronize_admission(true, cx)
+    }
+    fn synchronize_admission(
+        &mut self,
+        prune_decisions: bool,
+        cx: &mut Context<Self>,
+    ) -> (ProfilePublication, CountryPolicySnapshot) {
         let (publication, forgotten, changed) = self.authority.synchronize(cx);
         let policy = self.policy.read(cx);
-        self.probes.prune(&publication, cx);
+        if prune_decisions {
+            self.probes.prune_decisions(cx);
+        }
+        self.probes.prune_slots(&publication, cx);
         self.locations
             .prune(&publication, policy, &mut self.probes, cx);
         if changed && !self.closing(cx) {
@@ -144,25 +154,59 @@ impl FactsService {
                     cx,
                 )
             });
-        }
-        for (_, row) in publication.iter() {
-            if let Some(code) = row
-                .country
-                .as_deref()
-                .and_then(|code| CountryCode::new(code).ok())
-            {
-                self.flags
-                    .request(code, self.observations.network_enabled());
-            }
+            self.request_manual_flags(&publication);
         }
         (publication, policy)
+    }
+    fn request_manual_flags(&mut self, publication: &ProfilePublication) {
+        let network = self.observations.network_enabled();
+        let countries = publication
+            .iter()
+            .filter_map(|(_, row)| CountryCode::new(row.country.as_deref()?).ok());
+        for code in countries {
+            self.flags.request(code, network);
+        }
     }
     pub fn request_probe(
         &mut self,
         request: ProbeRequest,
         cx: &mut Context<Self>,
     ) -> Result<ProbeOutcome, FactsAdmissionError> {
-        let (publication, policy) = self.synchronize(cx);
+        self.request_probe_inner(request, true, cx)
+    }
+    /// A single foreground admission turn, stopping at the first admitted
+    /// request or refusal that requires the caller to stop or retry.
+    pub fn request_probe_turn(
+        &mut self,
+        requests: impl IntoIterator<Item = ProbeRequest>,
+        cx: &mut Context<Self>,
+    ) -> Option<(usize, Result<ProbeOutcome, FactsAdmissionError>)> {
+        let mut stop = None;
+        for (index, request) in requests.into_iter().enumerate() {
+            let outcome = self.request_probe_inner(request, index == 0, cx);
+            match outcome {
+                Ok(ProbeOutcome::Settled)
+                | Err(
+                    FactsAdmissionError::MissingProfile
+                    | FactsAdmissionError::EndpointMismatch
+                    | FactsAdmissionError::StaleSource,
+                ) => {}
+                _ => {
+                    stop = Some((index, outcome));
+                    break;
+                }
+            }
+        }
+        self.probes.prune_decisions(cx);
+        stop
+    }
+    fn request_probe_inner(
+        &mut self,
+        request: ProbeRequest,
+        prune_decisions: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<ProbeOutcome, FactsAdmissionError> {
+        let (publication, policy) = self.synchronize_admission(prune_decisions, cx);
         if self.closing(cx) {
             return Err(FactsAdmissionError::Closing);
         }

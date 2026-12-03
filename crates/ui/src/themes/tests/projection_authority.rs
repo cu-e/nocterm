@@ -23,6 +23,24 @@ fn install_projection(cx: &mut gpui_kit::App) -> ThemeUi {
     ThemeUi::install(ready.settings().clone(), service, base, cx)
 }
 
+#[gpui_kit::test]
+async fn terminal_settings_leave_the_published_application_theme_in_place(cx: &mut TestAppContext) {
+    let projection = cx.update(install_projection);
+    let before = cx.update(|cx| Theme::global(cx).dark_theme.clone());
+
+    cx.update(|cx| {
+        projection
+            .settings()
+            .update::<TerminalSettings>(cx, |settings| settings.show_line_numbers = true)
+    })
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(Rc::ptr_eq(&Theme::global(cx).dark_theme, &before));
+    });
+}
+
 fn unrelated_projection_window(cx: &mut App) -> (nocterm_store::SettingsHandle, AnyWindowHandle) {
     let other = nocterm_store::SettingsConfig::in_memory(Default::default())
         .with(AppearanceSettings {

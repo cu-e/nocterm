@@ -10,6 +10,7 @@
 //! Ports used: `KeymapHandle`; provided: UI `SettingsPageSpec`.
 //! Settings section: none (bindings use the keymap file). Globals: none.
 //! Invariants: edits go through the keymap owner; the page does not rewrite other bindings.
+mod listing;
 mod rows;
 mod view;
 
@@ -24,6 +25,7 @@ pub fn settings_page(keymap: nocterm_keymap::KeymapHandle) -> SettingsPageSpec {
         cx.new(|cx| KeymapView::new(keymap.clone(), window, cx))
     })
     .with_icon(nocterm_ui::IconName::Keyboard)
+    .with_viewport()
 }
 
 #[cfg(test)]

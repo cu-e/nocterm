@@ -1,7 +1,7 @@
 [package]
 name = "nocterm"
 description = "A fast, extensible SSH client."
-version = "3.1.0"
+version = "4.2.1"
 edition.workspace = true
 license-file.workspace = true
 publish = false
@@ -156,6 +156,7 @@ openssh-clients = "*"
 winresource = "0.1"
 
 [dev-dependencies]
+nocterm-plugin-host = { workspace = true, features = ["test-support"] }
 nocterm-plugin-ports = { workspace = true, features = ["test-support"] }
 nocterm-connections-store = { workspace = true, features = ["test-support"] }
 async-io.workspace = true
@@ -185,17 +186,23 @@ gpui-kit = { workspace = true, features = ["test-support"] }
 
 [workspace]
 members = ["crates/*", "xtask"]
-exclude = ["vendor/alacritty_terminal", "vendor/gpui-component", "vendor/gpui-base", "vendor/gpui-pre", "vendor/gpui-pre-windows", "vendor/gpui-pre-wgpu", "vendor/tid-rs", "examples/plugins/focus-timer"]
+exclude = ["vendor/alacritty_terminal", "vendor/gpui-component", "vendor/gpui-base", "vendor/gpui-pre", "vendor/gpui-pre-scheduler", "vendor/gpui-pre-zlog", "vendor/gpui-pre-linux", "vendor/gpui-pre-windows", "vendor/gpui-pre-wgpu", "vendor/markdown", "vendor/tid-rs", "vendor/toml_parser", "vendor/russh-util", "examples/plugins/focus-timer"]
 resolver = "3"
 
 [patch.crates-io]
+markdown = { path = "vendor/markdown" }
 alacritty_terminal = { path = "vendor/alacritty_terminal" }
 gpui-component = { path = "vendor/gpui-component" }
 gpui-base = { path = "vendor/gpui-base" }
 gpui-pre = { path = "vendor/gpui-pre" }
+gpui-pre-scheduler = { path = "vendor/gpui-pre-scheduler" }
+gpui-pre-zlog = { path = "vendor/gpui-pre-zlog" }
+gpui-pre-linux = { path = "vendor/gpui-pre-linux" }
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 gpui-pre-wgpu = { path = "vendor/gpui-pre-wgpu" }
 tid-rs = { path = "vendor/tid-rs" }
+toml_parser = { path = "vendor/toml_parser" }
+russh-util = { path = "vendor/russh-util" }
 
 [workspace.package]
 edition = "2024"
@@ -314,6 +321,7 @@ anyhow = "1"
 async-channel = "2"
 directories = "6"
 futures = "0.3"
+memchr = "2"
 sha2 = "0.10.9"
 gpui-kit = "0.7"
 # GPUI alone, for crates that must not reach the component library.
@@ -325,8 +333,8 @@ regex = "1"
 # Zed's reqwest fork, already in the tree through GPUI.
 reqwest = { package = "gpui-pre-reqwest", version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 regex-syntax = "0.8"
-russh = { version = "0.63", default-features = false, features = ["ring", "flate2", "rsa"] }
-russh-sftp = "3"
+russh = { version = "0.65.1", default-features = false, features = ["ring", "flate2", "rsa"] }
+russh-sftp = "4"
 # Pinned to the version `russh` resolves, so key text round-trips between the two (ADR 0102).
 ssh-key = { version = "=0.7.0-rc.11", default-features = false, features = ["ed25519", "p256", "p384", "p521", "rsa", "encryption"] }
 schemars = "1"

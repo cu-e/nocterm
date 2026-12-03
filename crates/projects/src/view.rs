@@ -41,11 +41,7 @@ impl ProjectPresentation {
             parent_item,
         }
     }
-    fn caption(
-        &self,
-        icon: Option<std::sync::Arc<gpui_kit::Image>>,
-        cx: &App,
-    ) -> impl IntoElement + use<> {
+    fn caption(&self, icon: Option<gpui_kit::ImageSource>, cx: &App) -> impl IntoElement + use<> {
         let theme = cx.theme();
         h_flex()
             .gap_2()

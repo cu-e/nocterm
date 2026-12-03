@@ -34,6 +34,15 @@ impl Scene {
         script: Arc<ScriptedObservations>,
         cx: &mut TestAppContext,
     ) -> Self {
+        Self::with_catalog(network, known, script, 0, cx)
+    }
+    fn with_catalog(
+        network: bool,
+        known: Known,
+        script: Arc<ScriptedObservations>,
+        decoys: usize,
+        cx: &mut TestAppContext,
+    ) -> Self {
         let (window, workspace, _, original) = crate::test_support::workspace(cx);
         let profile = Profile {
             id: nocterm_connections_model::test_support::profile_id_for("source"),
@@ -51,6 +60,13 @@ impl Scene {
             jump_hosts: Vec::new(),
         };
         let mut profiles = Profiles::default();
+        for index in 0..decoys {
+            let mut row = profile.clone();
+            row.id =
+                nocterm_connections_model::test_support::profile_id_for(&format!("decoy-{index}"));
+            row.name = format!("decoy-{index}");
+            profiles.upsert(row);
+        }
         profiles.upsert(profile.clone());
         let os = Arc::new(ScriptedOsDetector::default());
         cx.executor().allow_parking();
@@ -141,6 +157,59 @@ impl Scene {
             .facts()
             .read_with(cx, |facts, _| facts.available_jobs())
     }
+}
+#[gpui_kit::test]
+#[ignore = "release profile of settled session reprojection across a saved catalog"]
+fn measure_saved_session_reprojection(cx: &mut TestAppContext) {
+    use std::io::Write as _;
+    let profiles = std::env::var("NOCTERM_PROFILE_CATALOG_COUNT")
+        .map_or(Ok(4096), |count| count.parse::<usize>())
+        .unwrap();
+    let sessions = std::env::var("NOCTERM_PROFILE_SESSION_COUNT")
+        .map_or(Ok(16), |count| count.parse::<usize>())
+        .unwrap();
+    assert!(profiles > 0 && sessions > 0);
+    let scene = Scene::with_catalog(
+        false,
+        Known::default(),
+        Arc::new(ScriptedObservations::default()),
+        profiles - 1,
+        cx,
+    );
+    for _ in 0..sessions {
+        scene.add(
+            scene.window,
+            &scene.workspace,
+            Arc::new(InMemoryFs::default()),
+            cx,
+        );
+    }
+    scene.scan(cx);
+    until(cx, |cx| {
+        scene.os.calls() == sessions && scene.slots(cx) == 32
+    });
+    let mut samples = std::array::from_fn::<_, 25, _>(|_| {
+        let started = Instant::now();
+        scene.scan(cx);
+        started.elapsed()
+    });
+    samples.sort_unstable();
+    assert_eq!(scene.os.calls(), sessions);
+    assert_eq!(scene.slots(cx), 32);
+    assert_eq!(
+        scene
+            .installed
+            .facts()
+            .read_with(cx, |facts, _| facts.workload().retained_sources()),
+        sessions,
+    );
+    writeln!(
+        std::io::stdout().lock(),
+        "profiles={profiles} sessions={sessions} scan_p50={:?} scan_max={:?}",
+        samples[12],
+        samples[24],
+    )
+    .unwrap();
 }
 fn until(cx: &mut TestAppContext, mut condition: impl FnMut(&TestAppContext) -> bool) {
     let deadline = Instant::now() + Duration::from_secs(5);

@@ -7,7 +7,7 @@ pub(crate) struct Browser {
     path: Option<String>,
     /// The session's home directory, once a listing resolved it.
     home: Option<String>,
-    entries: Vec<DirEntry>,
+    rows: RemoteRows,
     loading: bool,
     error: Option<FsError>,
 }
@@ -25,8 +25,20 @@ impl Browser {
     pub(crate) fn home(&self) -> Option<&str> {
         self.home.as_deref()
     }
-    pub(crate) fn entries(&self) -> &[DirEntry] {
-        &self.entries
+    pub(crate) fn entries(&self) -> impl ExactSizeIterator<Item = &DirEntry> {
+        self.rows
+            .display
+            .iter()
+            .map(|&index| &self.rows.server[index as usize])
+    }
+    pub(crate) fn entry(&self, index: usize) -> Option<&DirEntry> {
+        self.rows
+            .display
+            .get(index)
+            .map(|&index| &self.rows.server[index as usize])
+    }
+    pub(crate) fn scan_entries(&self) -> Arc<Vec<DirEntry>> {
+        self.rows.server.clone()
     }
     pub(crate) fn loading(&self) -> bool {
         self.loading
@@ -49,23 +61,23 @@ impl Browser {
         self.begin();
         self.path = None;
         self.home = None;
-        self.entries.clear();
+        self.rows = RemoteRows::default();
         self.loading = false;
     }
 
     pub(crate) fn finish(
         &mut self,
         generation: u64,
-        result: Result<(String, Vec<DirEntry>), FsError>,
+        result: Result<(String, RemoteRows), FsError>,
     ) -> bool {
         if generation != self.generation {
             return false;
         }
         self.loading = false;
         match result {
-            Ok((path, entries)) => {
+            Ok((path, rows)) => {
                 self.path = Some(path);
-                self.entries = entries;
+                self.rows = rows;
                 self.error = None;
             }
             Err(error) => self.error = Some(error),
@@ -74,10 +86,17 @@ impl Browser {
     }
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct RemoteRows {
+    server: Arc<Vec<DirEntry>>,
+    // The browse order must not affect the recursive scan's entry limit.
+    display: Vec<u32>,
+}
+
 pub(crate) async fn listing(
     fs: Arc<dyn RemoteFs>,
     directory: Option<String>,
-) -> Result<(String, Vec<DirEntry>), FsError> {
+) -> Result<(String, RemoteRows), FsError> {
     let directory = match directory {
         Some(directory) => directory,
         None => fs.home().await?,
@@ -93,12 +112,20 @@ pub(crate) async fn listing(
         ));
     }
     entries.retain(|entry| entry.name != "." && entry.name != "..");
-    entries.sort_by_cached_key(|entry| {
+    let mut display: Vec<_> = (0..entries.len() as u32).collect();
+    display.sort_by_cached_key(|&index| {
+        let entry = &entries[index as usize];
         (
             entry.kind != EntryKind::Directory,
             entry.name.to_lowercase(),
-            entry.name.clone(),
+            entry.name.as_str(),
         )
     });
-    Ok((directory, entries))
+    Ok((
+        directory,
+        RemoteRows {
+            server: Arc::new(entries),
+            display,
+        },
+    ))
 }

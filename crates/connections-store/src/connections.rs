@@ -2,7 +2,9 @@ use gpui::{App, AppContext as _, Context, Entity, Task};
 use nocterm_session::CredentialId;
 
 use nocterm_connections_model::credential_scope::CredentialScope;
-use nocterm_connections_model::profiles::{Profile, ProfileId, Profiles, Recent, Recents};
+use nocterm_connections_model::profiles::{
+    CheckedProfile, Profile, ProfileError, ProfileId, Profiles, Recent, Recents,
+};
 
 use crate::{error::ConnectionsError, publication};
 use nocterm_connections_model::recents::RecentUse;
@@ -114,6 +116,29 @@ impl ConnectionStore {
         if let Err(error) = mutation.validate() {
             return Task::ready(Err(error.into()));
         }
+        self.edit_profiles(
+            move |snapshot, consumed, load_error| snapshot.apply(&mutation, consumed, load_error),
+            cx,
+        )
+    }
+
+    pub(crate) fn clear_replica_profiles(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), ConnectionsError>> {
+        self.edit_profiles(publication::ProfileSnapshot::clear_profiles, cx)
+    }
+
+    fn edit_profiles(
+        &mut self,
+        edit: impl FnOnce(
+            &mut publication::ProfileSnapshot,
+            u64,
+            Option<&Arc<ConnectionStorageError>>,
+        ) -> Result<(), ConnectionsError>
+        + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), ConnectionsError>> {
         let newly_installed = self.state.installed().is_none();
         self.state.install(cx);
         if newly_installed {
@@ -123,8 +148,7 @@ impl ConnectionStore {
         let consumed = installed.consumed();
         let load_error = self.load_error.clone();
         let edit = move |snapshot: &mut publication::ProfileSnapshot| {
-            snapshot
-                .apply(&mutation, consumed.get(), load_error.as_ref())
+            edit(snapshot, consumed.get(), load_error.as_ref())
                 .map_err(nocterm_store::StoreError::edit)
         };
         if installed.memory_only() {
@@ -174,6 +198,36 @@ impl ConnectionStore {
             },
             cx,
         )
+    }
+
+    pub(crate) fn is_memory_only(&self) -> bool {
+        self.state
+            .installed()
+            .is_some_and(publication::InstalledPublication::memory_only)
+    }
+
+    /// Publish one group of checked creations in the in-memory mirror.
+    pub(crate) fn save_missing_profiles<'a>(
+        &mut self,
+        profiles: impl Iterator<Item = &'a CheckedProfile>,
+        cx: &mut Context<Self>,
+    ) -> Result<Vec<Result<(), ProfileError>>, ConnectionsError> {
+        let installed = self.state.install(cx);
+        assert!(installed.memory_only());
+        let consumed = installed.consumed().get();
+        let mut outcomes = Vec::new();
+        installed.profiles().update(cx, |state, cx| {
+            state.update_immediate_checked(
+                |snapshot| {
+                    outcomes = snapshot
+                        .apply_creates(profiles, consumed)
+                        .map_err(nocterm_store::StoreError::edit)?;
+                    Ok(())
+                },
+                cx,
+            )
+        })?;
+        Ok(outcomes)
     }
     pub fn move_profile(
         &mut self,

@@ -2,25 +2,23 @@
 //! attempt accounting, scanner exclusivity, claim with bounded cleanup and
 //! the scan loop under one deadline.
 use super::{
-    denied,
+    Progress, denied,
     fingerprint::{
         FingerprintBackend, FingerprintDevice, ScanStatus, VerifyStatuses, verification_status,
     },
 };
 use crate::store::{MAX_ATTEMPTS, Owner, Store};
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
+use std::time::Duration;
+use tokio::{
+    sync::{Mutex, watch},
+    time::Instant,
 };
-use tokio::{sync::Mutex, time::Instant};
 use zbus::fdo;
 
 /// Bounds discovery, claim and scanning together, whatever the scan deadline.
 const SERVICE_LIMIT: Duration = Duration::from_secs(35);
 /// Bounds each cleanup call, so a hung reader cannot keep the broker waiting.
 pub(super) const CLEANUP_LIMIT: Duration = Duration::from_secs(1);
-/// How often a scan checks for cancellation and a departed client.
-const WATCHDOG: Duration = Duration::from_millis(50);
 const LOCKED: &str = "Fingerprint unlock is locked after 3 failed attempts";
 
 /// The registration whose attempts a verification spends.
@@ -44,14 +42,14 @@ impl Attempts<'_> {
     }
 
     /// Persists the outcome of a completed scan before anything else happens.
-    async fn record(&self, matched: bool) -> fdo::Result<Next> {
+    async fn record(&self, matched: bool) -> fdo::Result<(u8, Next)> {
         let mut store = self.store.lock().await;
         let entry = store
             .entry(self.owner, self.binding, self.token)
             .map_err(denied)?;
         let (remaining, next) = after_scan(entry.attempts_remaining, matched);
         entry.attempts_remaining = remaining;
-        Ok(next)
+        Ok((remaining, next))
     }
 }
 
@@ -78,14 +76,15 @@ pub(super) struct Request<'a> {
     pub attempts: Attempts<'a>,
     /// Held for the whole verification: one reader serves one request.
     pub scanner: &'a Mutex<()>,
-    pub cancel: &'a AtomicBool,
+    pub cancel: &'a watch::Receiver<bool>,
     /// Covers every scan and the setup between them.
     pub scan_timeout: Duration,
+    pub progress: Option<&'a Progress<'a>>,
 }
 
 impl Request<'_> {
     fn ensure_active(&self) -> fdo::Result<()> {
-        if self.cancel.load(Ordering::SeqCst) {
+        if *self.cancel.borrow() {
             return Err(denied("Authentication cancelled"));
         }
         Ok(())
@@ -97,6 +96,7 @@ pub(super) async fn verify<B: FingerprintBackend>(
     backend: &B,
     request: &Request<'_>,
 ) -> fdo::Result<()> {
+    request.ensure_active()?;
     request.attempts.ensure_unlocked().await?;
     let _scanner = request
         .scanner
@@ -104,7 +104,7 @@ pub(super) async fn verify<B: FingerprintBackend>(
         .map_err(|_| fdo::Error::Failed("Fingerprint reader is busy".into()))?;
     let service = Instant::now() + SERVICE_LIMIT;
     let device = within(service, backend.device(request.attempts.owner)).await?;
-    with_claim(&device, service, scan(backend, &device, request)).await
+    with_claim(&device, service, scan(&device, request)).await
 }
 
 async fn within<T>(
@@ -145,13 +145,9 @@ pub(super) async fn with_claim<D: FingerprintDevice>(
     claimed.result
 }
 
-async fn scan<B: FingerprintBackend>(
-    backend: &B,
-    device: &B::Device,
-    request: &Request<'_>,
-) -> Claimed {
+async fn scan<D: FingerprintDevice>(device: &D, request: &Request<'_>) -> Claimed {
     let mut reader_gone = false;
-    let result = scan_until_decided(backend, device, request, &mut reader_gone).await;
+    let result = scan_until_decided(device, request, &mut reader_gone).await;
     Claimed {
         result,
         reader_gone,
@@ -159,9 +155,8 @@ async fn scan<B: FingerprintBackend>(
 }
 
 /// Scans until a match, lockout, fault or the deadline.
-async fn scan_until_decided<B: FingerprintBackend>(
-    backend: &B,
-    device: &B::Device,
+async fn scan_until_decided<D: FingerprintDevice>(
+    device: &D,
     request: &Request<'_>,
     reader_gone: &mut bool,
 ) -> fdo::Result<()> {
@@ -173,9 +168,13 @@ async fn scan_until_decided<B: FingerprintBackend>(
     loop {
         let matched = tokio::select! {
             () = &mut deadline => return Err(timed_out()),
-            result = scan_once(backend, device, request, reader_gone) => result?,
+            result = scan_once(device, request, reader_gone) => result?,
         };
-        match request.attempts.record(matched).await? {
+        let (remaining, next) = request.attempts.record(matched).await?;
+        if !matched && let Some(progress) = request.progress {
+            progress.send(remaining).await;
+        }
+        match next {
             Next::Accept => return Ok(()),
             Next::Locked => return Err(denied(LOCKED)),
             Next::Retry => {}
@@ -190,21 +189,18 @@ async fn scan_until_decided<B: FingerprintBackend>(
 }
 
 /// One scan: whether the finger matched.
-async fn scan_once<B: FingerprintBackend>(
-    backend: &B,
-    device: &B::Device,
+async fn scan_once<D: FingerprintDevice>(
+    device: &D,
     request: &Request<'_>,
     reader_gone: &mut bool,
 ) -> fdo::Result<bool> {
     request.ensure_active()?;
     let mut statuses = device.verify_start().await?;
+    let mut cancel = request.cancel.clone();
     loop {
         tokio::select! {
-            () = tokio::time::sleep(WATCHDOG) => {
-                request.ensure_active()?;
-                if !backend.client_present(request.attempts.owner).await {
-                    return Err(denied("Client disconnected"));
-                }
+            _ = cancel.wait_for(|cancelled| *cancelled) => {
+                return Err(denied("Authentication cancelled"));
             }
             status = statuses.next() => {
                 let (status, done) = status?;

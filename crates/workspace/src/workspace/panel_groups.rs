@@ -354,11 +354,18 @@ impl PanelGroups {
         let member = *self.group(key).members().get(ix)?;
         let slot = self.slot(Some(member)).filter(|slot| slot.offered())?;
         let focus = slot.panel.as_ref()?.focus_handle(cx);
-        let revealed = self.group_mut(key).select(member);
-        Some(PanelTransition::new(
-            revealed.then_some(key),
-            PanelFocus::Panel(focus),
-        ))
+        Some(self.select(key, member, PanelFocus::Panel(focus)))
+    }
+
+    fn select(&mut self, key: GroupKey, member: PanelKey, focus: PanelFocus) -> PanelTransition {
+        let group = self.group_mut(key);
+        let previous = group.shown_member();
+        let revealed = group.select(member);
+        if !revealed && previous != Some(member) {
+            PanelTransition::new_selection(focus)
+        } else {
+            PanelTransition::new(revealed.then_some(key), focus)
+        }
     }
 
     /// Shows a hidden group or hides a shown one.
@@ -571,11 +578,7 @@ impl PanelGroups {
                 Some(ix) if self.group(key).showing(ix) => {}
                 Some(ix) => {
                     if let Some(member) = self.group(key).members().get(ix).copied() {
-                        let revealed = self.group_mut(key).select(member);
-                        transitions.push(PanelTransition::new(
-                            revealed.then_some(key),
-                            PanelFocus::Preserve,
-                        ));
+                        transitions.push(self.select(key, member, PanelFocus::Preserve));
                     }
                 }
                 None if self.group(key).is_shown() => {
@@ -596,6 +599,7 @@ impl PanelGroups {
         window: &Window,
         cx: &mut App,
     ) -> Vec<PanelTransition> {
+        let shown_before: Vec<_> = self.groups.iter().map(PanelGroup::shown_member).collect();
         self.adopt(layout);
         let mut transitions = open
             .map(|open| self.set_open(open, window, cx))
@@ -608,17 +612,23 @@ impl PanelGroups {
         for id in stray {
             transitions.extend(self.toggle_panel(&id, window, cx));
         }
+        // Adoption can implicitly replace a group member without a focus transition.
+        if !transitions
+            .iter()
+            .any(|change| change.visibility_changed().is_some() || change.selection_changed())
+            && self.groups.iter().any(|group| {
+                shown_before.get(group.key().index()).copied().flatten() != group.shown_member()
+            })
+        {
+            transitions.push(PanelTransition::new_selection(PanelFocus::Preserve));
+        }
         transitions
     }
     /// Shows one panel without taking focus; used while a window composes its panels.
     pub(super) fn reveal_panel(&mut self, id: &ContributionId) -> Option<PanelTransition> {
         let (key, panel, _) = self.position_of(id)?;
         self.slot(Some(panel)).filter(|slot| slot.offered())?;
-        let revealed = self.group_mut(key).select(panel);
-        Some(PanelTransition::new(
-            revealed.then_some(key),
-            PanelFocus::Preserve,
-        ))
+        Some(self.select(key, panel, PanelFocus::Preserve))
     }
     pub(super) fn set_panel_available(
         &mut self,

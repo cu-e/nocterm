@@ -21,8 +21,7 @@ impl Directory {
             .connections()
             .read(cx)
             .profiles(cx)
-            .iter()
-            .find(|profile| profile.id.to_string() == id)
+            .get_by_canonical_id(id)
             .cloned()
     }
 }
@@ -88,10 +87,10 @@ fn summary(profile: &Profile, installed: &Installed, cx: &App) -> ConnectionSumm
         group: profile.group.clone().map(Into::into),
         description: profile.description.clone().into(),
         target: profile.target.clone(),
-        icon: installed.icon(profile, cx),
+        icon: installed.directory_icon(profile, cx),
         flag: installed
             .shown_country(profile, cx)
-            .and_then(|code| installed.flag(&code, cx)),
+            .and_then(|code| installed.directory_flag(&code, cx)),
     }
 }
 

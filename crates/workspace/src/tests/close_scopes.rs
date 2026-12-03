@@ -1,5 +1,6 @@
 //! Close scopes follow the clicked native pane and visual order.
 use super::*;
+use std::io::Write as _;
 
 #[gpui_kit::test]
 fn close_scopes_follow_reordered_pane_tabs_and_do_not_close_other_panes(cx: &mut TestAppContext) {
@@ -56,4 +57,82 @@ fn close_scopes_follow_reordered_pane_tabs_and_do_not_close_other_panes(cx: &mut
         4,
         "native deferred removal must not close twice"
     );
+}
+
+#[gpui_kit::test]
+fn closing_other_tabs_preserves_the_neighboring_pane_and_focused_tab(cx: &mut TestAppContext) {
+    close_other_tabs_in_split(cx, 4);
+}
+
+#[gpui_kit::test]
+#[ignore = "release profile for Close Others beside a second populated pane"]
+fn measure_close_others_in_two_dense_panes(cx: &mut TestAppContext) {
+    let count = std::env::var("NOCTERM_PROFILE_TAB_COUNT")
+        .map_or(Ok(96), |count| count.parse::<usize>())
+        .unwrap();
+    assert!(count >= 2);
+    let mut samples = std::array::from_fn::<_, 5, _>(|_| close_other_tabs_in_split(cx, count));
+    samples.sort_unstable();
+    writeln!(
+        std::io::stdout().lock(),
+        "tabs_per_pane={count} close_others_p50={:?} close_others_max={:?}",
+        samples[2],
+        samples[4],
+    )
+    .unwrap();
+}
+
+fn close_other_tabs_in_split(cx: &mut TestAppContext, count: usize) -> std::time::Duration {
+    let (window, workspace) = fixture(cx);
+    let closes = Rc::new(Cell::new(0));
+    let (keep, neighbor_ids) = cx
+        .update_window(window, |_, window, cx| {
+            let left: Vec<_> = (0..count).map(|_| probe(cx, closes.clone())).collect();
+            let right: Vec<_> = (0..count).map(|_| probe(cx, closes.clone())).collect();
+            let keep = left[0].clone();
+            let neighbor_ids: Vec<_> = right.iter().map(Entity::entity_id).collect();
+            workspace.update(cx, |workspace, cx| {
+                for tab in left.into_iter().chain(right) {
+                    let split = tab.entity_id() == neighbor_ids[0];
+                    workspace.add_item(tab, window, cx);
+                    if split {
+                        workspace.split_active(Placement::Right, window, cx);
+                    }
+                }
+                assert!(workspace.activate_item_by_id(keep.entity_id(), window, cx));
+            });
+            window.render_frame(cx);
+            (keep, neighbor_ids)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        let panes = workspace.read(cx).tab_panes(DockPlacement::Center, cx);
+        assert_eq!(panes[0].items().len(), count);
+        assert_eq!(panes[1].items(), neighbor_ids);
+        assert!(keep.read(cx).focus_handle(cx).is_focused(window));
+    })
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            workspace.close_tabs(keep.entity_id(), crate::TabCloseScope::Others, window, cx);
+        });
+    })
+    .unwrap();
+    let elapsed = started.elapsed();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let panes = workspace.read(cx).tab_panes(DockPlacement::Center, cx);
+        assert_eq!(panes.len(), 2);
+        assert_eq!(panes[0].items(), [keep.entity_id()]);
+        assert_eq!(panes[1].items(), neighbor_ids);
+        assert!(keep.read(cx).focus_handle(cx).is_focused(window));
+        window.remove_window();
+    })
+    .unwrap();
+    assert_eq!(closes.get(), count - 1);
+    elapsed
 }

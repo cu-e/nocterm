@@ -1,78 +1,83 @@
 //! Bounded provider envelope removal; the entire Hermes fence must be complete.
 use serde_json::Value;
+use std::borrow::Cow;
 
 const MAX_DECODE_BYTES: usize = 512 * 1024;
 const MAX_WRAPPER_DEPTH: usize = 8;
 
 #[derive(PartialEq)]
-pub(super) enum Part {
-    Payload(Value),
+pub(super) enum Part<'a> {
+    Payload(Cow<'a, Value>),
     Error(String),
 }
 
-pub(super) fn normalized(tool: Option<&str>, value: &Value, depth: usize) -> Option<Vec<Part>> {
+pub(super) fn normalized<'a>(
+    tool: Option<&str>,
+    value: &'a Value,
+    depth: usize,
+) -> Option<Vec<Part<'a>>> {
     if nocterm_ai::history::json_size(value).ok()? > MAX_DECODE_BYTES {
         return None;
     }
     let mut parts = Vec::new();
-    descend(tool, value, depth, false, &mut parts)?;
+    descend(tool, Cow::Borrowed(value), depth, false, &mut parts)?;
     Some(parts)
 }
 
-fn descend(
+fn descend<'a>(
     tool: Option<&str>,
-    value: &Value,
+    value: Cow<'a, Value>,
     depth: usize,
     error: bool,
-    parts: &mut Vec<Part>,
+    parts: &mut Vec<Part<'a>>,
 ) -> Option<()> {
     if depth >= MAX_WRAPPER_DEPTH {
         return None;
     }
     if let Some(text) = value.as_str() {
         if let Some(result) = fenced(text) {
-            return descend(tool, &Value::String(result.into()), depth + 1, error, parts);
+            return descend(
+                tool,
+                Cow::Owned(Value::String(result.into())),
+                depth + 1,
+                error,
+                parts,
+            );
         }
         if text.len() <= MAX_DECODE_BYTES
             && let Ok(next) = serde_json::from_str::<Value>(text)
         {
-            return descend(tool, &next, depth + 1, error, parts);
+            return descend(tool, Cow::Owned(next), depth + 1, error, parts);
         }
     }
-    if let Some(values) = value.as_array() {
-        for value in values {
-            descend(tool, value, depth + 1, error, parts)?;
-        }
-        return Some(());
+    if value.is_array() {
+        return descend_array(tool, value, depth + 1, error, parts);
     }
     if let Some(object) = value.as_object()
-        && !tool.is_some_and(|tool| super::payload::recognizes(tool, value))
+        && !tool.is_some_and(|tool| super::payload::recognizes(tool, value.as_ref()))
     {
         let error = error
             || object
                 .get("isError")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-        if let Some(message) = provider_error(value) {
+        if let Some(message) = provider_error(value.as_ref()) {
             parts.push(Part::Error(message));
             return Some(());
         }
-        if let Some(result) = object.get("result") {
-            return descend(tool, result, depth + 1, error, parts);
+        if object.contains_key("result") {
+            return descend(tool, child(value, "result")?, depth + 1, error, parts);
         }
         if let Some(content) = object.get("content").and_then(Value::as_array) {
             if content.is_empty() && error {
                 parts.push(Part::Error("Tool request failed".into()));
             }
-            for block in content {
-                descend(tool, block, depth + 1, error, parts)?;
-            }
-            return Some(());
+            return descend_array(tool, child(value, "content")?, depth + 1, error, parts);
         }
         if object.get("type").and_then(Value::as_str) == Some("text")
-            && let Some(text) = object.get("text").and_then(Value::as_str)
+            && object.get("text").is_some_and(Value::is_string)
         {
-            return descend(tool, &Value::String(text.into()), depth + 1, error, parts);
+            return descend(tool, child(value, "text")?, depth + 1, error, parts);
         }
         if object.get("isError").and_then(Value::as_bool) == Some(true) {
             parts.push(Part::Error("Tool request failed".into()));
@@ -80,10 +85,42 @@ fn descend(
         }
     }
     parts.push(if error {
-        Part::Error(super::readable(value))
+        Part::Error(super::readable(value.as_ref()))
     } else {
-        Part::Payload(value.clone())
+        Part::Payload(value)
     });
+    Some(())
+}
+
+/// Preserve ownership while traversing a wrapper: retained children are
+/// borrowed and children of newly parsed objects are moved out.
+fn child<'a>(value: Cow<'a, Value>, key: &str) -> Option<Cow<'a, Value>> {
+    match value {
+        Cow::Borrowed(value) => value.get(key).map(Cow::Borrowed),
+        Cow::Owned(mut value) => value.as_object_mut()?.remove(key).map(Cow::Owned),
+    }
+}
+
+fn descend_array<'a>(
+    tool: Option<&str>,
+    value: Cow<'a, Value>,
+    depth: usize,
+    error: bool,
+    parts: &mut Vec<Part<'a>>,
+) -> Option<()> {
+    match value {
+        Cow::Borrowed(value) => {
+            for value in value.as_array()? {
+                descend(tool, Cow::Borrowed(value), depth, error, parts)?;
+            }
+        }
+        Cow::Owned(Value::Array(values)) => {
+            for value in values {
+                descend(tool, Cow::Owned(value), depth, error, parts)?;
+            }
+        }
+        _ => return None,
+    }
     Some(())
 }
 

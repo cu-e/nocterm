@@ -11,6 +11,91 @@ fn snapshot(text: &str, cols: u16, rows: u16) -> (Emulator, Frame, Highlights) {
     (emulator, frame, highlights)
 }
 
+#[test]
+fn scrolling_and_new_output_keep_the_same_highlights_as_a_fresh_viewport() {
+    let text = (0..50)
+        .map(|row| {
+            if row % 3 == 0 {
+                "WARN request failed while connecting to 192.0.2.20\r\n"
+            } else {
+                "INFO request ok\r\n"
+            }
+        })
+        .collect::<String>();
+    let (mut emulator, mut frame, mut retained) = snapshot(&text, 24, 12);
+    for (scroll, output) in [
+        (1, ""),
+        (4, ""),
+        (-2, ""),
+        (0, "ERROR another result\r\n"),
+        (-9, ""),
+    ] {
+        emulator.scroll(Scroll::Lines(scroll));
+        emulator.advance(output.as_bytes());
+        emulator.snapshot(&mut frame);
+        retained.update(&frame, emulator.generation(), true);
+        let mut fresh = Highlights::default();
+        fresh.update(&frame, emulator.generation(), true);
+        for (index, cell) in frame.cells.iter().enumerate() {
+            assert_eq!(retained.role_at(index, cell), fresh.role_at(index, cell));
+        }
+    }
+}
+
+#[test]
+fn restyling_unchanged_text_reprojects_semantic_roles() {
+    let (mut emulator, mut frame, mut highlights) = snapshot("🌙 ERROR 192.0.2.1", 32, 3);
+    for (output, expected) in [
+        ("", Some(Role::Error)),
+        ("\x1b[1;5H\x1b[31mR\x1b[0m", None),
+        ("\x1b[1;5HR", Some(Role::Error)),
+    ] {
+        emulator.advance(output.as_bytes());
+        emulator.snapshot(&mut frame);
+        highlights.update(&frame, emulator.paint_generation(), true);
+        assert_eq!(frame.row_text(0), "🌙 ERROR 192.0.2.1");
+        assert_eq!(highlights.role_at(3, &frame.cells[3]), Some(Role::Error));
+        assert_eq!(highlights.role_at(4, &frame.cells[4]), expected);
+        assert_eq!(highlights.role_at(5, &frame.cells[5]), Some(Role::Error));
+        assert_eq!(highlights.role_at(9, &frame.cells[9]), Some(Role::Address));
+    }
+}
+
+#[test]
+#[ignore = "run in release mode on a quiet host"]
+fn measure_semantic_highlighting_on_changing_log_viewports() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+
+    let initial: String = (1..=75)
+        .map(|row| {
+            format!("\x1b[{row};1H2026-12-01T04:20:03 WARN pid={row} connection closed 192.0.2.1")
+        })
+        .collect();
+    for updated_rows in [1, 75] {
+        let (mut emulator, mut frame, mut highlights) = snapshot(&initial, 247, 75);
+        let mut samples = [0; 240];
+        for (index, sample) in samples.iter_mut().enumerate() {
+            let output: String = (1..=updated_rows)
+                .map(|row| format!("\x1b[{row};1H2026-12-01T04:21:02 ERROR pid={index:06} connection closed 192.0.2.1"))
+                .collect();
+            emulator.advance(output.as_bytes());
+            emulator.snapshot(&mut frame);
+            let start = Instant::now();
+            black_box(&mut highlights).update(black_box(&frame), emulator.paint_generation(), true);
+            *sample = start.elapsed().as_nanos();
+        }
+        assert_eq!(highlights.role_at(20, &frame.cells[20]), Some(Role::Error));
+        samples.sort_unstable();
+        writeln!(
+            std::io::stdout().lock(),
+            "{updated_rows} changed rows, highlighting p50/p95 {} / {} ns",
+            samples[120],
+            samples[228],
+        )
+        .unwrap();
+    }
+}
+
 fn role(text: &str, needle: &str) -> Option<Role> {
     let (_, frame, highlights) = snapshot(text, 250, 2);
     let index = text[..text.find(needle).unwrap()].chars().count();

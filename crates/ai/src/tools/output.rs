@@ -1,17 +1,28 @@
 //! Agent-facing observations are display data, never execution capabilities.
 use nocterm_session::command_jobs::CommandSnapshot;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// A bounded terminal snapshot; overlapping line numbers replace earlier text.
 #[derive(Serialize, Deserialize)]
-pub struct TerminalReport {
-    pub text: String,
+pub struct TerminalReport<Text = String> {
+    pub text: Text,
     pub first_line: u64,
     pub next_line: u64,
-    pub cursor_semantics: String,
+    pub cursor_semantics: Text,
     pub truncated: bool,
     pub alt_screen: bool,
 }
+impl<Text> TerminalReport<Text> {
+    /// Decode a report directly from a retained wire value.
+    pub fn decode<'a>(value: &'a Value) -> Result<Self, serde_json::Error>
+    where
+        Text: Deserialize<'a>,
+    {
+        Self::deserialize(value)
+    }
+}
+
 impl TerminalReport {
     pub const CURSOR_SEMANTICS: &str = "inclusive snapshot; replace overlapping lines";
 
@@ -44,26 +55,46 @@ impl TerminalReport {
 }
 
 #[derive(Serialize, Deserialize)]
-pub struct ObservationReport {
+pub struct ObservationReport<Text = String> {
     #[serde(flatten)]
-    pub terminal: TerminalReport,
-    pub completion: String,
+    pub terminal: TerminalReport<Text>,
+    pub completion: Text,
     pub completed: bool,
     pub exit_status: Option<u32>,
 }
 
+impl<Text> ObservationReport<Text> {
+    /// Decode a report directly from a retained wire value.
+    pub fn decode<'a>(value: &'a Value) -> Result<Self, serde_json::Error>
+    where
+        Text: Deserialize<'a>,
+    {
+        Self::deserialize(value)
+    }
+}
+
 /// A snapshot of an admitted command. Its identifier carries no control authority.
 #[derive(Serialize, Deserialize)]
-pub struct CommandReport {
-    pub command_id: String,
-    pub state: String,
-    pub stdout: String,
-    pub stderr: String,
+pub struct CommandReport<Text = String> {
+    pub command_id: Text,
+    pub state: Text,
+    pub stdout: Text,
+    pub stderr: Text,
     pub exit_status: Option<u32>,
     pub total_bytes: u64,
     pub truncated: bool,
-    pub error: Option<String>,
+    pub error: Option<Text>,
 }
+impl<Text> CommandReport<Text> {
+    /// Decode a report directly from a retained wire value.
+    pub fn decode<'a>(value: &'a Value) -> Result<Self, serde_json::Error>
+    where
+        Text: Deserialize<'a>,
+    {
+        Self::deserialize(value)
+    }
+}
+
 impl CommandReport {
     pub fn new(id: &str, snapshot: &CommandSnapshot, redact: bool) -> Self {
         let text = |value: String| {

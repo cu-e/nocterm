@@ -6,7 +6,7 @@ Follow [CONTRIBUTING.md](CONTRIBUTING.md) for Git, PR and vendor rules.
 
 - Record the target (`master` release / `dev` integration); branch from it using
   `<type>/<slug>`. Never commit directly to `master` or `dev`.
-- Commit, push and open PRs only when the user asks; use Conventional Commits.
+- Create local Conventional Commits autonomously after coherent changes pass the applicable checks. Keep commits focused; do not include unrelated user changes. Push and open PRs only when the user asks.
 - Never edit `CHANGELOG.md`, `version.txt`, `.release-please-manifest.json` or
   create tags: releases are automated. Never bypass hooks or weaken checks.
 - Rust files stay at or under 800 lines, tests included. This is a ceiling, not
@@ -82,14 +82,17 @@ Use [port-design](.claude/skills/port-design/SKILL.md) for contracts and
 
 ## Performance
 
-For changed hot paths, assess frequency × work per event and retained memory.
+Before committing every coherent runtime-code change, apply the post-change
+review in [performance](.claude/skills/performance/SKILL.md) as part of design
+review. Fix blocking performance findings and recheck affected behavior. For
+changed hot paths, assess frequency × work per event and retained memory.
 Keep blocking I/O and expensive computation off render/input callbacks. Remove
 redundant work, repeated parsing/scans and unchanged-state notifications; use bounded,
 coalesced background work with cancellation. Check the affected visible behavior.
 Cache worthwhile repeated work with an explicit owner, complete key, invalidation,
 memory bound and teardown; never use a cache as authorization or a second source
-of truth. Follow [performance](.claude/skills/performance/SKILL.md) for rendering,
-cache and cost evidence. Measure representative before/after cases for optimization
+of truth. Use the performance procedure for rendering, cache and cost
+evidence. Measure representative before/after cases for optimization
 claims; describe unmeasured expectations honestly. Routine edits need no benchmark suite.
 
 ## Tests
@@ -134,4 +137,4 @@ After review fixes, finish the [completion matrix and applicable fixtures](.clau
 Broad shared changes, uncertain workspace impact or an explicit full-verification
 request require the full suite there. Required CI and limits remain unchanged.
 Report actual commands/results, scope and omitted checks with reasons; a scoped
-pass is not a workspace pass. Commit, push and PR still require the user's request.
+pass is not a workspace pass. Commit verified task changes locally without asking; push and PR still require the user's request.

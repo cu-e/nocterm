@@ -150,7 +150,7 @@ impl MonitorPage {
         ];
         let weak = cx.weak_entity();
         let window_handle = window.window_handle();
-        let observed = settings.observe(cx, move |cx| {
+        let observed = settings.observe_section::<MonitorSettings>(cx, move |cx| {
             let _ = window_handle.update(cx, |_, window, cx| {
                 let _ = weak.update(cx, |page, cx| {
                     for number in &mut page.numbers {

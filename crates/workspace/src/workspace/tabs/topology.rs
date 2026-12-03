@@ -2,6 +2,7 @@
 use super::super::docking::{DockPane, TAB_PLACEMENTS};
 use super::super::*;
 use gpui_kit::component::dock::{DockAreaState, InsertTarget, NodeId};
+use std::collections::{HashMap, HashSet};
 
 pub(in crate::workspace) struct DockTopology {
     dock: Entity<DockArea>,
@@ -47,6 +48,52 @@ impl DockTopology {
             Some((placement, dock.layout(placement)?.find_panel_node(panel)?))
         })
     }
+    /// One transient native placement projection; never retained or used as an
+    /// authority after this synchronous observation.
+    pub(super) fn locations(
+        &self,
+        capacity: usize,
+        cx: &App,
+    ) -> HashMap<PanelId, (DockPlacement, NodeId)> {
+        let mut locations = HashMap::with_capacity(capacity);
+        let dock = self.dock.read(cx);
+        for placement in TAB_PLACEMENTS.into_iter().rev() {
+            if let Some(tree) = dock.layout(placement) {
+                tree.root().walk(&mut |node| {
+                    if let PaneRef::Tabs { panels, .. } = node.kind() {
+                        locations
+                            .extend(panels.iter().map(|panel| (*panel, (placement, node.id()))));
+                    }
+                });
+            }
+        }
+        locations
+    }
+
+    pub(super) fn bottom_panels(&self, cx: &App) -> HashSet<PanelId> {
+        let mut bottom = HashSet::new();
+        if let Some(tree) = self.dock.read(cx).layout(DockPlacement::Bottom) {
+            tree.root().walk(&mut |node| {
+                if let PaneRef::Tabs { panels, .. } = node.kind() {
+                    bottom.extend(panels.iter().copied());
+                }
+            });
+        }
+        bottom
+    }
+
+    pub(super) fn only_group(&self, placement: DockPlacement, cx: &App) -> Option<NodeId> {
+        let tree = self.dock.read(cx).layout(placement)?;
+        let mut only = None;
+        let mut multiple = false;
+        tree.root().walk(&mut |node| {
+            if matches!(node.kind(), PaneRef::Tabs { .. }) {
+                multiple |= only.replace(node.id()).is_some();
+            }
+        });
+        if multiple { None } else { only }
+    }
+
     pub(super) fn pane(
         &self,
         placement: DockPlacement,
@@ -65,15 +112,18 @@ impl DockTopology {
         let Some(tree) = dock.layout(placement) else {
             return vec![];
         };
-        tree.node_ids()
-            .into_iter()
-            .filter_map(|node| {
-                let PaneRef::Tabs { panels, active_ix } = tree.find_node(node)?.kind() else {
-                    return None;
-                };
-                Some(DockPane::new(placement, node, panels.to_vec(), active_ix))
-            })
-            .collect()
+        let mut panes = Vec::new();
+        tree.root().walk(&mut |node| {
+            if let PaneRef::Tabs { panels, active_ix } = node.kind() {
+                panes.push(DockPane::new(
+                    placement,
+                    node.id(),
+                    panels.to_vec(),
+                    active_ix,
+                ));
+            }
+        });
+        panes
     }
     pub(super) fn add(
         &self,

@@ -49,19 +49,17 @@ impl LocalStage for Stage {
         if bytes.len() > 32 * 1024 {
             return Err(LocalFsError::BoundExceeded("stage chunk"));
         }
-        let path = self.directory.path().to_owned();
         self.file_mut()?
             .write_all(bytes)
-            .map_err(|error| LocalFsError::from_io(path, error))?;
+            .map_err(|error| LocalFsError::from_io(self.directory.path(), error))?;
         self.synced = false;
         Ok(())
     }
     fn sync(&mut self) -> LocalResult<()> {
         self.writable()?;
-        let path = self.directory.path().to_owned();
         self.file_mut()?
             .sync_all()
-            .map_err(|error| LocalFsError::from_io(path, error))?;
+            .map_err(|error| LocalFsError::from_io(self.directory.path(), error))?;
         self.synced = true;
         Ok(())
     }

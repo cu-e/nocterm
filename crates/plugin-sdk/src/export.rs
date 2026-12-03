@@ -4,6 +4,7 @@
 ///
 /// `$plugin` is the plugin type; `$manifest` is the path of its `plugin.toml`, as
 /// `include_bytes!` reads it (an expression, so `concat!(env!("CARGO_MANIFEST_DIR"), ..)` works).
+/// Use `export!(MyPlugin, manifest, typed)` to export a [`TypedPlugin`](crate::TypedPlugin).
 /// The expansion, on `wasm32` only:
 ///
 /// - puts the manifest into the custom section `nocterm.manifest`, which is what makes the
@@ -28,8 +29,14 @@
 #[macro_export]
 macro_rules! export {
     ($plugin:ty, $manifest:expr $(,)?) => {
+        $crate::export!(@implementation $plugin, $manifest, Plugin, dispatch);
+    };
+    ($plugin:ty, $manifest:expr, typed $(,)?) => {
+        $crate::export!(@implementation $plugin, $manifest, TypedPlugin, dispatch_typed);
+    };
+    (@implementation $plugin:ty, $manifest:expr, $trait:ident, $dispatch:ident) => {
         const _: () = {
-            const fn __assert_plugin<P: $crate::Plugin>() {}
+            const fn __assert_plugin<P: $crate::$trait>() {}
             __assert_plugin::<$plugin>();
 
             #[cfg(not(target_arch = "wasm32"))]
@@ -114,7 +121,7 @@ macro_rules! export {
                 let plugin = slot
                     .plugin
                     .get_or_insert_with(<$plugin as ::core::default::Default>::default);
-                match $crate::__private::dispatch(plugin, &slot.input[..len]) {
+                match $crate::__private::$dispatch(plugin, &slot.input[..len]) {
                     ::core::result::Result::Ok(reply) => {
                         slot.reply = reply;
                         $crate::__private::pack(slot.reply.as_ptr() as u32, slot.reply.len() as u32)

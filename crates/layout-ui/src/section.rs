@@ -1,6 +1,6 @@
 //! The editor entity: which layout and item are shown, the writes it sends and what they led to.
 
-use std::{rc::Rc, sync::Arc};
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use gpui_kit::{
     App, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -86,9 +86,16 @@ impl LayoutEditorSection {
         settings.register::<PluginEnablement>(cx);
         let history = History::new(settings.setting::<LayoutSettings>(cx).presets.clone());
         let weak = cx.weak_entity();
-        let changed = settings.observe(cx, move |cx| {
-            let _ = weak.update(cx, |section, cx| section.stored_changed(cx));
-        });
+        let seen_revision = Rc::new(Cell::new(settings.revision(cx)));
+        let observed_settings = settings.clone();
+        let changed = move |cx: &mut App| {
+            let revision = observed_settings.revision(cx);
+            if seen_revision.replace(revision) != revision {
+                let _ = weak.update(cx, |section, cx| section.stored_changed(cx));
+            }
+        };
+        let layouts = settings.observe_section::<LayoutSettings>(cx, changed.clone());
+        let enablement = settings.observe_section::<PluginEnablement>(cx, changed);
         let catalog = source.current(cx);
         let weak = cx.weak_entity();
         let plugins = source.observe(
@@ -115,7 +122,7 @@ impl LayoutEditorSection {
             focus: cx.focus_handle(),
             fit: Fit::default(),
             snapshots: Snapshots::default(),
-            _subscriptions: vec![changed, plugins],
+            _subscriptions: vec![layouts, enablement, plugins],
             observed,
         }
     }
@@ -124,16 +131,14 @@ impl LayoutEditorSection {
     /// the plugins and the layout picked.
     pub(crate) fn snapshot(&mut self, cx: &App) -> Rc<Snapshot> {
         let (settings, catalog, shown) = (&self.settings, &self.catalog, self.selection.shown());
-        self.snapshots
-            .get(settings.revision(cx), catalog, shown, || {
-                Snapshot::new(
-                    settings.setting::<LayoutSettings>(cx),
-                    settings.setting::<PluginEnablement>(cx),
-                    self.legacy_swapped,
-                    shown,
-                    catalog,
-                )
-            })
+        let document = settings.document(cx);
+        self.snapshots.get(
+            document.section_snapshot::<LayoutSettings>(),
+            document.section_snapshot::<PluginEnablement>(),
+            catalog,
+            shown,
+            self.legacy_swapped,
+        )
     }
 
     pub(crate) fn mode(&self) -> &Mode {

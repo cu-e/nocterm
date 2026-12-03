@@ -25,9 +25,8 @@ emit node "$(node --version 2>/dev/null | head -c 256)"
 emit java "$(java -version 2>&1 | head -n 1 | head -c 256)"
 "#;
 
-pub(super) async fn inspect(
+pub(super) async fn observe(
     commands: &dyn EnvironmentCommands,
-    source: &EnvironmentSource,
 ) -> Result<EnvironmentSnapshot, EnvironmentError> {
     let output = commands
         .observation(None)
@@ -41,7 +40,16 @@ pub(super) async fn inspect(
             nocterm_project_providers::ProjectSetupError::TimedOut => EnvironmentError::TimedOut,
             error => EnvironmentError::Probe(Box::new(error)),
         })?;
-    let mut snapshot = decode(&output)?;
+    let snapshot = decode(&output)?;
+    commands.check()?;
+    Ok(snapshot)
+}
+
+pub(super) async fn inspect(
+    commands: &dyn EnvironmentCommands,
+    source: &EnvironmentSource,
+) -> Result<EnvironmentSnapshot, EnvironmentError> {
+    let mut snapshot = observe(commands).await?;
     if let Ok(location) = ContainerLocation::from_target(source.target()) {
         let mut facts = ContainerFacts {
             engine: location.engine(),
@@ -65,10 +73,10 @@ pub(super) async fn inspect(
             {
                 decode_container_metadata(&mut facts, &output);
             }
+            commands.check()?;
         }
         snapshot.container = Some(facts);
     }
-    commands.check()?;
     Ok(snapshot)
 }
 fn decode_container_metadata(facts: &mut ContainerFacts, output: &str) {

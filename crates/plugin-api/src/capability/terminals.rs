@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Capability, sealed};
 use crate::{Edge, LimitError, LocalId, error::key_syntax, sanitize_display};
-use nocterm_plugin_model::sanitize_text;
+use nocterm_plugin_model::sanitized_text_chars;
 
 /// Longest terminal key.
 pub const MAX_TERMINAL_KEY: usize = 32;
@@ -131,16 +131,14 @@ impl Capability for ShowTerminalBar {
 /// clipboard, open a link or answer queries through the screen.
 pub fn terminal_output(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + text.len() / 16);
-    let mut run = String::new();
-    let mut chars = text.chars().peekable();
+    let mut run_start = 0;
+    let mut chars = text.chars();
     while let Some(c) = chars.next() {
         if !c.is_control() {
-            run.push(c);
             continue;
         }
-        // A run of plain text loses invisible and direction characters as view text does.
-        out.push_str(&sanitize_text(&run));
-        run.clear();
+        let end = text.len() - chars.as_str().len() - c.len_utf8();
+        append_text(&mut out, &text[run_start..end]);
         match c {
             '\n' => out.push_str("\r\n"),
             '\t' => out.push('\t'),
@@ -155,47 +153,64 @@ pub fn terminal_output(text: &str) -> String {
             '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => skip_string(&mut chars),
             _ => {}
         }
+        run_start = text.len() - chars.as_str().len();
     }
-    out.push_str(&sanitize_text(&run));
+    append_text(&mut out, &text[run_start..]);
     out
+}
+
+fn append_text(out: &mut String, run: &str) {
+    // Each printable ASCII byte resets the combining-mark count.
+    let ascii = run
+        .bytes()
+        .position(|byte| !matches!(byte, b' '..=b'~'))
+        .unwrap_or(run.len());
+    let (prefix, rest) = run.split_at(ascii);
+    out.push_str(prefix);
+    out.extend(sanitized_text_chars(rest));
+}
+
+/// Like [`terminal_output`], reusing the supplied buffer for printable ASCII and tabs.
+pub fn terminal_output_owned(text: String) -> String {
+    if text.capacity() <= MAX_WRITE && text.bytes().all(|byte| matches!(byte, b' '..=b'~' | b'\t'))
+    {
+        text
+    } else {
+        terminal_output(&text)
+    }
 }
 
 /// Reads a control sequence after its introducer: parameters, intermediates and the final byte.
 /// Returns the parameters and the final byte when it is well formed.
-fn control_sequence(
-    chars: &mut core::iter::Peekable<core::str::Chars<'_>>,
-) -> Option<(String, char)> {
-    let mut params = String::new();
+fn control_sequence<'a>(chars: &mut core::str::Chars<'a>) -> Option<(&'a str, char)> {
+    let source = chars.as_str();
+    let mut count = 0;
     let mut plain = true;
     for next in chars.by_ref() {
         match next {
-            '0'..='9' | ';' if plain => {
-                if params.len() < 32 {
-                    params.push(next);
-                }
-            }
+            '0'..='9' | ';' if plain => count += 1,
             '\u{30}'..='\u{3f}' | '\u{20}'..='\u{2f}' => plain = false,
-            '\u{40}'..='\u{7e}' => return plain.then_some((params, next)),
+            '\u{40}'..='\u{7e}' => return plain.then_some((&source[..count.min(32)], next)),
             _ => return None,
         }
     }
     None
 }
 
-fn keep_colour(chars: &mut core::iter::Peekable<core::str::Chars<'_>>, out: &mut String) {
+fn keep_colour(chars: &mut core::str::Chars<'_>, out: &mut String) {
     if let Some((params, 'm')) = control_sequence(chars) {
         out.push_str("\u{1b}[");
-        out.push_str(&params);
+        out.push_str(params);
         out.push('m');
     }
 }
 
 /// Skips a string sequence (OSC, DCS, APC, PM, SOS) up to its BEL or string terminator.
-fn skip_string(chars: &mut core::iter::Peekable<core::str::Chars<'_>>) {
+fn skip_string(chars: &mut core::str::Chars<'_>) {
     while let Some(next) = chars.next() {
         match next {
             '\u{7}' | '\u{9c}' => return,
-            '\u{1b}' if chars.peek() == Some(&'\\') => {
+            '\u{1b}' if chars.clone().next() == Some('\\') => {
                 chars.next();
                 return;
             }

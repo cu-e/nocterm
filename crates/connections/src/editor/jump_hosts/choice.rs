@@ -1,6 +1,6 @@
 //! How saved connections look where a jump host is chosen or listed: with the
 //! server icon the sidebar shows for them.
-use crate::{Installed, os::Os, panel::server_icon};
+use crate::{Installed, facts_presentation::FactsPresentation, os::Os, panel::server_icon};
 use gpui_kit::{
     AnyElement, App, SharedString, Window,
     component::{ActiveTheme as _, h_flex, select::SelectItem},
@@ -8,11 +8,13 @@ use gpui_kit::{
     prelude::*,
 };
 use nocterm_connections_model::profiles::{Profile, ProfileId};
+use std::rc::Rc;
 
 /// A server's icon as the sidebar draws it: its chosen or detected system in
 /// its colour, or the generic server icon.
 #[derive(Clone, Default)]
 pub(in crate::editor) struct ServerBadge {
+    presentation: Option<Rc<FactsPresentation>>,
     os: Option<&'static Os>,
     color: Option<SharedString>,
 }
@@ -20,17 +22,23 @@ pub(in crate::editor) struct ServerBadge {
 impl ServerBadge {
     pub(super) fn of(profile: &Profile, installed: &Installed, cx: &App) -> Self {
         Self {
+            presentation: Some(installed.presentation().clone()),
             os: installed.shown_os(profile, cx),
-            color: profile
-                .icon_color
-                .as_deref()
-                .filter(|color| crate::os::is_valid_color(color))
-                .map(|color| SharedString::from(color.to_owned())),
+            color: profile.icon_color.clone().map(Into::into),
         }
     }
 
     pub(super) fn render(&self, cx: &App) -> AnyElement {
-        server_icon(self.os, self.color.as_deref(), cx.theme().muted_foreground)
+        let color = self.color.as_deref();
+        let icon = self
+            .os
+            .zip(self.presentation.as_ref())
+            .and_then(|(os, presentation)| presentation.icon_for(os, color));
+        server_icon(
+            icon,
+            color.and_then(crate::os::rgb),
+            cx.theme().muted_foreground,
+        )
     }
 }
 

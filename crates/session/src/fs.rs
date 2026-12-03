@@ -49,6 +49,12 @@ pub trait RemoteFs: Send + Sync + 'static {
     /// The entries of a directory, without `.` and `..`, in no particular order.
     fn read_dir(&self, path: &str) -> FsFuture<Vec<DirEntry>>;
 
+    /// The entries for a recursive walk that skips symbolic links. Link flags
+    /// remain available, and kinds or sizes of link targets may be unresolved.
+    fn read_dir_for_walk(&self, path: &str) -> FsFuture<Vec<DirEntry>> {
+        self.read_dir(path)
+    }
+
     /// Metadata for the path itself, without following its final symlink.
     fn stat(&self, _path: &str) -> FsFuture<Option<DirEntry>> {
         Box::pin(async { Err(FsError::Unsupported("file metadata".into())) })
@@ -210,11 +216,14 @@ pub fn valid_publication_name(name: &str) -> bool {
 pub mod path {
     /// `parent` with `name` appended.
     pub fn join(parent: &str, name: &str) -> String {
-        if parent.ends_with('/') {
-            format!("{parent}{name}")
-        } else {
-            format!("{parent}/{name}")
+        let separator = !parent.ends_with('/');
+        let mut path = String::with_capacity(parent.len() + name.len() + usize::from(separator));
+        path.push_str(parent);
+        if separator {
+            path.push('/');
         }
+        path.push_str(name);
+        path
     }
 
     /// The directory containing `path`; the root is its own parent.
@@ -251,6 +260,9 @@ pub mod path {
             assert_eq!(join("/", "etc"), "/etc");
             assert_eq!(join("/etc", "ssh"), "/etc/ssh");
             assert_eq!(join("/etc/", "ssh"), "/etc/ssh");
+            assert_eq!(join("", "資料"), "/資料");
+            assert_eq!(join("/etc", ""), "/etc/");
+            assert_eq!(join("/data//", "/child"), "/data///child");
         }
 
         #[test]

@@ -63,7 +63,7 @@ impl FrameCache {
         true
     }
     pub(crate) fn publish(&self, emulator: &Emulator, revision: u64) -> bool {
-        let version = (emulator.generation(), revision);
+        let version = (emulator.paint_generation(), revision);
         if !self.dirty.get()
             && self.version.get() == Some(version)
             && self.frame.borrow().size == emulator.size()

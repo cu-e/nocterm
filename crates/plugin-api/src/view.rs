@@ -16,7 +16,13 @@ use alloc::{collections::BTreeSet, string::String, vec, vec::Vec};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::{Glyph, LimitError, error::key_syntax, sanitize::sanitize_code, sanitize_display};
+use crate::{
+    Glyph, LimitError,
+    error::key_syntax,
+    sanitize::{
+        is_sanitized_code, is_sanitized_display, sanitize_code_in_place, sanitize_display_in_place,
+    },
+};
 
 /// Most nodes in one view.
 pub const MAX_NODES: usize = 256;
@@ -239,6 +245,25 @@ pub struct View {
     pub refresh: Option<Refresh>,
 }
 
+/// A sanitized and validated view. Read-only access preserves the validation result.
+#[derive(Debug)]
+pub struct ValidatedView(View);
+
+impl ValidatedView {
+    pub fn nodes(&self) -> &[Node] {
+        &self.0.nodes
+    }
+
+    pub fn refresh(&self) -> Option<Refresh> {
+        self.0.refresh
+    }
+
+    /// Returns the ordinary, editable view.
+    pub fn into_view(self) -> View {
+        self.0
+    }
+}
+
 /// A view the host refuses to draw. The host draws a fixed-width fault chip instead.
 #[derive(Clone, Debug, PartialEq, Eq, Error)]
 pub enum ViewError {
@@ -272,27 +297,27 @@ impl View {
     pub fn sanitize(&mut self) {
         for node in &mut self.nodes {
             match &mut node.kind {
-                NodeKind::Text(text) => *text = sanitize_display(text, MAX_TEXT),
-                NodeKind::Badge(text) => *text = sanitize_display(text, MAX_BADGE),
-                NodeKind::Button(text) => *text = sanitize_display(text, MAX_BUTTON),
-                NodeKind::Code(text) => *text = sanitize_code(text, MAX_CODE),
-                NodeKind::Caption(text) => *text = sanitize_display(text, MAX_TEXT),
+                NodeKind::Text(text) => sanitize_display_in_place(text, MAX_TEXT),
+                NodeKind::Badge(text) => sanitize_display_in_place(text, MAX_BADGE),
+                NodeKind::Button(text) => sanitize_display_in_place(text, MAX_BUTTON),
+                NodeKind::Code(text) => sanitize_code_in_place(text, MAX_CODE),
+                NodeKind::Caption(text) => sanitize_display_in_place(text, MAX_TEXT),
                 NodeKind::Section { title, count, .. } => {
-                    *title = sanitize_display(title, MAX_BUTTON);
+                    sanitize_display_in_place(title, MAX_BUTTON);
                     if let Some(count) = count {
-                        *count = sanitize_display(count, MAX_BADGE);
+                        sanitize_display_in_place(count, MAX_BADGE);
                     }
                 }
                 NodeKind::Item { title, detail, .. } => {
-                    *title = sanitize_display(title, MAX_TEXT);
+                    sanitize_display_in_place(title, MAX_TEXT);
                     if let Some(detail) = detail {
-                        *detail = sanitize_display(detail, MAX_TEXT);
+                        sanitize_display_in_place(detail, MAX_TEXT);
                     }
                 }
-                NodeKind::IconButton { label, .. } => *label = sanitize_display(label, MAX_BUTTON),
+                NodeKind::IconButton { label, .. } => sanitize_display_in_place(label, MAX_BUTTON),
                 NodeKind::Field { label, value } => {
-                    *label = sanitize_display(label, MAX_BUTTON);
-                    *value = sanitize_display(value, MAX_TEXT);
+                    sanitize_display_in_place(label, MAX_BUTTON);
+                    sanitize_display_in_place(value, MAX_TEXT);
                 }
                 _ => {}
             }
@@ -300,10 +325,15 @@ impl View {
     }
 
     /// Sanitizes, then validates.
-    pub fn into_validated(mut self) -> Result<Self, ViewError> {
+    pub fn into_validated(self) -> Result<Self, ViewError> {
+        self.validated().map(ValidatedView::into_view)
+    }
+
+    /// Sanitizes and validates a view for handoff to downstream consumers.
+    pub fn validated(mut self) -> Result<ValidatedView, ViewError> {
         self.sanitize();
         self.validate()?;
-        Ok(self)
+        Ok(ValidatedView(self))
     }
 
     /// Checks the arena: at most 256 nodes, every parent earlier and able to hold children,
@@ -354,7 +384,7 @@ fn check_content(index: usize, kind: &NodeKind) -> Result<(), ViewError> {
         if text.chars().count() > max {
             return Err(limit(LimitError::TooLong { field, max }));
         }
-        if sanitize_display(text, max) != text {
+        if !is_sanitized_display(text) {
             return Err(limit(LimitError::Unsanitized { field }));
         }
         Ok(())
@@ -370,7 +400,7 @@ fn check_content(index: usize, kind: &NodeKind) -> Result<(), ViewError> {
                     max: MAX_CODE,
                 }));
             }
-            if sanitize_code(text, MAX_CODE) != *text {
+            if !is_sanitized_code(text) {
                 return Err(limit(LimitError::Unsanitized { field: "code" }));
             }
             Ok(())

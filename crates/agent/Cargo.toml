@@ -42,14 +42,15 @@ gpui-kit = { workspace = true, features = [
     "tree-sitter-yaml",
 ] }
 futures.workspace = true
-async-channel.workspace = true
 serde_json.workspace = true
 base64.workspace = true
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+image = { version = "0.25", default-features = false }
+jiff = "1.1"
 thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+async-channel.workspace = true
 nocterm-hubs-model = { workspace = true, features = ["test-support"] }
 nocterm-workspace-ports.workspace = true
 nocterm-workspace = { workspace = true, features = ["test-support"] }

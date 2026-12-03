@@ -153,18 +153,14 @@ fn fresh_document<T: Serialize>(path: &Path, value: &T) -> Result<DocumentMut, P
 }
 
 fn merge_document(
-    mut fresh: DocumentMut,
+    fresh: DocumentMut,
     owns: impl Fn(&str) -> bool,
     existing: bool,
     document: &mut DocumentMut,
 ) {
-    if existing {
-        fresh.as_table_mut().retain(|key, _| owns(key));
-        for (key, item) in document.iter().filter(|(key, _)| !owns(key)) {
-            fresh.insert(key, item.clone());
-        }
-    }
-    sync_table(document.as_table_mut(), fresh.as_table());
+    sync_table(document.as_table_mut(), fresh.as_table(), |key| {
+        !existing || owns(key)
+    });
 }
 
 fn read(path: &Path) -> Result<Option<String>, PersistError> {
@@ -188,19 +184,11 @@ fn backup_path(path: &Path) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Makes `target` hold exactly the keys and values of `source` while leaving
-/// the formatting of everything that did not change alone.
-fn sync_table(target: &mut Table, source: &Table) {
-    let stale: Vec<String> = target
-        .iter()
-        .map(|(key, _)| key.to_owned())
-        .filter(|key| !source.contains_key(key))
-        .collect();
-    for key in stale {
-        target.remove(&key);
-    }
+/// Applies the owned keys and values of `source`, preserving their existing formatting.
+fn sync_table(target: &mut Table, source: &Table, owns: impl Fn(&str) -> bool) {
+    target.retain(|key, _| !owns(key) || source.contains_key(key));
 
-    for (key, item) in source.iter() {
+    for (key, item) in source.iter().filter(|(key, _)| owns(key)) {
         // `Table::insert` reformats an existing key, which would drop the
         // comment above it; assign through the existing item instead.
         match target.get_mut(key) {
@@ -214,7 +202,7 @@ fn sync_table(target: &mut Table, source: &Table) {
 
 fn sync_item(existing: &mut Item, item: &Item) {
     if let (Some(existing), Some(table)) = (existing.as_table_mut(), item.as_table()) {
-        sync_table(existing, table);
+        sync_table(existing, table, |_| true);
         return;
     }
     if let (Some(existing), Some(value)) = (existing.as_value_mut(), item.as_value()) {

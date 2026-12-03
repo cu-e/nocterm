@@ -69,15 +69,26 @@ fn a_rust_guest_passes_the_check_and_answers_events_through_the_runtime() {
             utc_offset_seconds: 0,
         })),
     );
+    for index in 0..511 {
+        running
+            .storage
+            .insert(format!("sample-{index:04}"), "x".repeat(110));
+    }
     running.storage.insert("start".into(), "1000".into());
-    let view = instance.render(&bar, &running).expect("the bar renders");
+    let view = instance
+        .render_borrowed(&bar, (&running).into())
+        .expect("the cold bar renders near the storage limit");
     assert!(
         format!("{view:?}").contains("Focus 12m"),
         "the guest read the clock and its stored start: {view:?}"
     );
 
     let effects = instance
-        .on_event(&bar, Event::Activated { key: "open".into() }, &running)
+        .on_event_borrowed(
+            &bar,
+            Event::Activated { key: "open".into() },
+            (&running).into(),
+        )
         .expect("the guest answers the event");
     assert!(
         effects

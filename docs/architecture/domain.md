@@ -61,13 +61,18 @@ preserves typed credential, JSON, launch and session-option causes.
 Profile encoding errors retain original typed TOML serializer causes through
 foundation `SharedError`; clones share the native diagnostic. Checked conflict
 classification and both 64 KiB mutation/profile limits remain domain rules.
+Profile document snapshots share immutable rows until those rows are edited,
+while retaining the same serialized document. An owned checked profile can be
+prepared independently of a snapshot; insertion still checks live absence.
 `ConnectionRepository` describes blocking document calls without naming a file
 implementation; GPUI publication and observation scheduling stay outside the domain.
 `RecentUse` supplies semantic session-use inputs without workspace types or timestamps.
 `ObservationEpochs` tracks only live profile IDs. Supplied generations advance
 incarnation, exact target and manual icon/country stamps at each candidate transition;
 equal final payloads retain intermediate history. `ProfilePublication` projects immutable
-live authority without serialized stamps or full document copies.
+live authority without serialized stamps or full document copies. Readers share each
+publication's immutable lookup table. Epoch transitions use temporary ID lookups and
+retain the first matching profile for comparison with existing documents.
 Checked `OsId` and release aliases/marker eligibility are pure rules.
 `RemoteOsDetector` supplies typed acquisition results over a held session capability;
 legacy detected-fact strings retain their serialized representation.
@@ -85,6 +90,8 @@ native typed causes and an actionable kind without protocol types in this domain
 commands, events, prompts and the `RemoteFs` contract. Launch and session-override
 validation returns typed field/constraint errors without filesystem access or
 value expansion; native transports reject invalid launches before starting I/O.
+The directory projection for recursive walks retains link flags and permits
+unresolved link targets ([ADR 0175](../adr/0175-remote-walks-skip-link-target-metadata.md)).
 `TextEncodingError` carries the configured `Charset` without retaining input text.
 `ExecOutput::collect_bounded` reports typed output overflow separately from an
 unknown command exit; the existing `collect` retains its bounded-prefix behavior.
@@ -133,7 +140,16 @@ alacritty_terminal and encodes keyboard, mouse and paste input. It also owns
 `TextCodec`, the incremental charset decoder/encoder, and `ShellIntegration`,
 the bounded OSC directory and prompt observer. Shell observations grant no session
 or input authority; the caller still validates its captured session and admits
-input before recording it with the observer. These domain crates do not know
+input before recording it with the observer. An emulator search is keyed by the
+searchable grid version. Cell edits, reflow, history eviction and screen switches
+invalidate positions. A completed search can provide a bounded ordinal span
+plus its endpoints for navigation. A new span can be centered on an ordinal
+from the same grid version. Regex work maps byte offsets to cells using runs
+within each logical line, with separate positions for column jumps and combining
+scalars. Protocol replies and pending synchronized text preserve
+the current search until a grid mutation is applied. The paint generation
+tracks changes to rendered data independently of the output activity stamp used
+for session idle detection. These domain crates do not know
 the workspace or GPUI.
 
 Recording diagnostics preserve native I/O through immutable foundation `SharedError`.
@@ -175,15 +191,30 @@ VT's literal Unicode search uses bounded KMP scan steps over grid cells and thei
 combining characters, with memory proportional to the query rather than the
 number of matches or history size. It supports case sensitivity and Unicode
 whole-word boundaries, preserves soft wraps and can match an explicit hard line
-break. Regex mode joins soft wraps but matches only within each complete logical
+break. Search and bounded history reads use the grid's existing occupied-cell
+bound to skip untouched blank suffixes on rows that end a logical line.
+Regex mode joins soft wraps but matches only within each complete logical
 line. It limits each line to 64 KiB, caps compiled regex size and returns an
 explicit typed `SearchError` when a limit is exceeded. Regex compilation retains
-its native cause; cancellation and obsolete generations cannot publish matches.
-Regex batches run off the UI thread;
-Terminal schedules scan slices and invalidates matches when output, geometry or
-screen changes. A rapidly changing buffer can defer a complete result, but
-stale highlights are cleared and input remains responsive. Search highlights
-and clipboard selection are independent.
+its native cause and the compiled query is reused when a scan restarts. Regex
+batches run off the UI thread. Terminal schedules scan slices and clears stale
+highlights when output, geometry or screen changes. A historical search anchor
+moves with its retained row and expires on eviction, grid resize or reset.
+A completed scan can retain one checkpoint at a hard line boundary before
+the mutable rows. Without a reusable checkpoint, a completed search keeps
+only navigation. A refresh of the same query can restore the bounded
+navigation span and revisit the tail while primary history and layout agree.
+As rows enter history, a refresh can advance its checkpoint at the next
+safe logical-line boundary before the visible rows.
+After eviction, reuse requires a known logical-line boundary and cached matches
+that prove the exact remaining count and selection. Literal queries containing
+a hard line break require a full scan after eviction. The retained navigation
+span covers a bounded range, and missing ordinals can be searched on demand.
+The grid version must still match when the result is published. A rapidly changing buffer can defer a complete result, so Find
+labels the last confirmed count as updating while it checks the new grid.
+Search highlights and clipboard selection are independent. The viewport resolves the current match's
+highlight range once per snapshot and writes each visible row directly into the
+reused frame buffer.
 
 ## Line metadata
 
@@ -195,11 +226,13 @@ outside PTY columns/selection and hides it in alternate screen. See the
 
 ## Themes
 
-`nocterm-themes` is a GUI-independent domain crate. It parses original Zed JSON,
-loads user files and installed extension manifests, maps palettes, and provides a
-bounded registry client and archive installer. The installer accepts only direct
-regular `themes/*.json` files and publishes a validated pack through a staged
-rename. `nocterm-ui` resolves light/dark selections from its supplied SettingsHandle and the
+`nocterm-themes` is a GUI-independent domain crate that parses supplied Zed
+documents, maps palettes, and defines the library and registry ports.
+`nocterm-themes-registry` loads user files and installed manifests and implements
+bounded HTTP and archive installation. The installer accepts direct regular
+`themes/*.json` files and publishes a validated pack through a staged rename.
+A mutation receipt and the theme service share the same immutable catalog.
+`nocterm-ui` resolves light/dark selections from its supplied SettingsHandle and the
 catalogue into effective Design tokens, retaining the base tokens for Nocterm
 Default. Imported component palettes start from empty configuration so the
 component fallback chain derives unmapped colors. The UI Appearance page retains the theme
@@ -215,7 +248,9 @@ exec channel of the live connection and `nocterm-local` as a child process.
 `sh` reading `/proc` and `/sys` on Linux, PowerShell with CIM on Windows),
 splits its output into frames, parses them into raw counters and turns
 successive readings into loads, rates and bounded histories. It knows neither
-GPUI nor the workspace.
+GPUI nor the workspace. Linux reads only the aggregate CPU row when the
+watch requests CPU without per-core data. The frame reader lends reusable text
+to the platform parser and releases large buffers between frames.
 The Linux container platform instead builds own-cgroup v1/v2 CPU/memory recipes.
 It resolves process membership and controller mounts, parses bounded facts and
 derives CPU as percent of one CPU. Memory retains an optional observed limit;
@@ -241,6 +276,8 @@ execution and retention behavior belong to the adapter's conformance tests.
 Podman command lines over `HostExec` — detection (exit 127 or
 `ExecError::NotFound` means not installed), listings parsed from either JSON
 dialect, the event stream and actions — and knows nothing of GPUI.
+Listings decode one JSON row at a time and retain the typed container or image
+data. Both dialects validate the complete input before returning a listing.
 `EventReader` turns the event stream into `Changes`: which of the two listings an event
 made stale. Commands run inside a container (health checks), attached terminals and
 copies change neither, an unchanged health status changes nothing, and an unreadable line
@@ -262,8 +299,9 @@ batches. The optional dev-only `test-support` feature exposes an explicitly driv
 port fake, without scheduling or streaming. Execution belongs to the transfer
 adapter ([ADR 0018](../adr/0018-transfer-runtime-capabilities.md)). Runtime errors
 use core shared cause ownership through domain constructors, so standard source
-traversal retains their original concrete classification. Snapshot clones retain
-the same diagnostic identity; adapter code gains no core dependency for construction.
+traversal retains their original concrete classification. Snapshot clones share the
+diagnostic list and retain the same issue identities. A subsequent diagnostic can
+change the tracker's list while an earlier snapshot keeps its original entries.
 
 A request is an upload, a download or a relay between two remote hosts
 (`Request::Relay`, `TransferDirection::Relay`). `Request::between` pairs two
@@ -397,8 +435,11 @@ the history wire format and protocol-backed records retain their current represe
 AI owns pure image header preflight, checked format/dimension facts, exact prompt
 encoding and collection limits. ImageInspector supplies validated original bytes;
 prompt admission checks their Arc identity and facts against its own preflight.
-ImageThumbnailer supplies bounded PNG previews, with pure checked dimensions and
-output-size contracts. Native decoding and PNG encoding belong to an adapter.
+ImageThumbnailer supplies bounded previews, with pure checked dimensions and
+output-size contracts. Its display projection accepts owned RGBA8 pixels or
+the existing checked PNG, as does the inspector's single-use decoded source.
+Native decoding, resizing and PNG encoding belong to an adapter.
+See [ADR 0176](../adr/0176-agent-previews-use-bounded-pixels.md).
 
 ## Display and Explorer settings
 
@@ -485,8 +526,9 @@ declarative interpreter or the injected code runtime by the manifest's `runtime`
 resource limits, the call and reply wire types and their bounded postcard encoding. It is
 `no_std`, reads no file and runs no code, so the SDK can use it on the guest side. Its wire types
 embed the public types of `nocterm-plugin-api` (views, effects, events, errors, capability
-values) and mirror only observations and setting values, so the golden file is what pins their
-bytes.
+values) and mirror only observations and setting values, so the golden file pins their
+bytes. The runtime encodes directly from the snapshot's ordered entries. Byte-equivalence tests
+cover the borrowed encoding and the owned call types, including terminal bars.
 `crates/plugin-abi/abi-golden.json` records its exports and canonical encodings and is kept fresh by
 `cargo xtask docs` ([ADR 0091](../adr/0091-user-plugin-code-runs-in-process-on-wasmi.md)).
 
@@ -500,6 +542,11 @@ as guest-only, and it must stay out of the closure of `nocterm`
 ([guardrails](guardrails.md#isolation-of-the-plugin-crates)). `examples/plugins/focus-timer` is a
 plugin built on it, in a workspace of its own
 ([ADR 0092](../adr/0092-plugin-sdk-and-developer-sessions.md)).
+
+The SDK's `TypedPlugin` and `TypedCx` opt in to borrowing the storage strings from the
+encoded input for one call. The ABI reads the same bytes and the SDK looks up individual
+keys without building a storage map. `Plugin` and `Cx` provide the owned snapshot for
+guests that need it ([ADR 0170](../adr/0170-code-plugins-can-borrow-storage-for-keyed-reads.md)).
 
 `nocterm-window-layout` owns the shell's layout as plain data and pure rules: the three
 zones of the status bar, panel groups with their members and separators (the catalog's,

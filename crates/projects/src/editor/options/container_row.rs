@@ -10,24 +10,24 @@ use gpui_kit::{
     div,
     prelude::*,
 };
-use nocterm_containers::{Container, Image};
+use nocterm_containers::Container;
 
 pub(super) struct ContainerRow<'a> {
     container: &'a Container,
-    images: &'a [Image],
+    image_label: String,
     engine: &'a str,
     selected: bool,
 }
 impl<'a> ContainerRow<'a> {
     pub(super) fn new(
         container: &'a Container,
-        images: &'a [Image],
+        image_label: String,
         engine: &'a str,
         selected: bool,
     ) -> Self {
         Self {
             container,
-            images,
+            image_label,
             engine,
             selected,
         }
@@ -55,7 +55,12 @@ impl<'a> ContainerRow<'a> {
                     .min_w_0()
                     .gap_3()
                     .items_start()
-                    .child(self.description(&key, cx))
+                    .child(Self::description(
+                        self.container,
+                        &key,
+                        self.image_label,
+                        cx,
+                    ))
                     .child(
                         v_flex()
                             .flex_shrink_0()
@@ -79,23 +84,22 @@ impl<'a> ContainerRow<'a> {
                     ),
             )
     }
-    fn description(&self, key: &str, cx: &App) -> impl IntoElement + use<> {
+    fn description(
+        container: &Container,
+        key: &str,
+        image_label: String,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
         v_flex()
             .flex_1()
             .min_w_0()
             .gap_1()
-            .child(Self::line(
-                key,
-                "name",
-                self.container.name.clone(),
-                true,
-                cx,
-            ))
-            .child(Self::line(key, "image", self.image_label(), false, cx))
+            .child(Self::line(key, "name", container.name.clone(), true, cx))
+            .child(Self::line(key, "image", image_label, false, cx))
             .child(Self::line(
                 key,
                 "status",
-                self.container.status.clone(),
+                container.status.clone(),
                 false,
                 cx,
             ))
@@ -119,19 +123,5 @@ impl<'a> ContainerRow<'a> {
                 line.text_xs().text_color(cx.theme().muted_foreground)
             })
             .child(text)
-    }
-    fn image_label(&self) -> String {
-        let reference = &self.container.image;
-        let digest = reference.strip_prefix("sha256:").unwrap_or(reference);
-        if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return reference.clone();
-        }
-        if let Some(image) = self.images.iter().find(|image| {
-            image.id.strip_prefix("sha256:").unwrap_or(&image.id) == digest
-                && image.repository.is_some()
-        }) {
-            return image.name();
-        }
-        format!("Image sha256:{}", &digest[..12])
     }
 }

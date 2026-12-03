@@ -27,7 +27,7 @@ pub use limits::{
 pub use owned::{OwnedLimits, OwnedTransferError, OwnedTransfers};
 pub use progress::{
     Progress, ProgressTracker, TransferCause, TransferDirection, TransferEvent, TransferIssue,
-    TransferOperation, TransferPath, TransferState,
+    TransferIssues, TransferOperation, TransferPath, TransferState,
 };
 pub use request::{DownloadRequest, RelayRequest, Request, UploadRequest, valid_relay_source};
 pub use service::{TransferError, TransferId, TransferRequests, TransferService};

@@ -6,7 +6,9 @@ use std::{
 };
 
 use nocterm_plugin_api::{Cause, ContentHash, ModuleError, Package, RuntimeError};
-use wasmi::{Engine, Module};
+use wasmi::Module;
+
+use crate::engine::engine;
 
 /// Compiled modules kept at once; the oldest is evicted first.
 const MAX_MODULES: usize = 16;
@@ -19,25 +21,26 @@ pub(crate) struct ModuleCache {
 impl ModuleCache {
     /// The compiled module of `package`: from the cache, or compiled now. A module wasmi
     /// refuses (malformed, or past a limit) is `ModuleError::Invalid` and is not cached.
-    pub(crate) fn get_or_compile(
-        &self,
-        engine: &Engine,
-        package: &Package,
-    ) -> Result<Module, RuntimeError> {
+    pub(crate) fn get_or_compile(&self, package: &Package) -> Result<Module, RuntimeError> {
         if let Some(module) = self.find(package.hash()) {
             return Ok(module);
         }
-        // Compiled outside the lock: a slow module must not block other windows.
-        let module = Module::new(engine, package.bytes())
+        // Wasmi keeps code until its engine drops. Each module owns its engine so an
+        // eviction can release that code once the last guest using the module is gone.
+        let module = Module::new(&engine(), package.bytes())
             .map_err(|error| ModuleError::Invalid(Cause::new(error)))?;
         let mut entries = self.lock();
         if let Some((_, existing)) = entries.iter().find(|(hash, _)| hash == package.hash()) {
             return Ok(existing.clone());
         }
-        if entries.len() == MAX_MODULES {
-            entries.pop_front();
-        }
+        let evicted = if entries.len() == MAX_MODULES {
+            entries.pop_front()
+        } else {
+            None
+        };
         entries.push_back((*package.hash(), module.clone()));
+        drop(entries);
+        drop(evicted);
         Ok(module)
     }
 

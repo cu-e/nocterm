@@ -51,12 +51,24 @@ impl TerminalStyle {
             semantic_highlighting: settings.semantic_highlighting,
             gutter_foreground: color(theme.muted_foreground),
             foreground,
-            background: colors.background.unwrap_or_else(|| color(theme.background)),
+            background: background_color(colors.background, theme.background),
             cursor: colors.cursor.unwrap_or(foreground),
             selection: colors.selection.unwrap_or_else(|| color(theme.selection)),
             ansi: colors.ansi(),
         }
     }
+}
+
+/// The terminal background without resolving fonts, foreground or ANSI colours.
+/// It depends on the active palette and component theme, not terminal preferences.
+pub fn terminal_background(cx: &App) -> Color {
+    let theme = cx.theme();
+    let colors = &cx.design().palette(theme.is_dark()).terminal;
+    background_color(colors.background, theme.background)
+}
+
+fn background_color(token: Option<Color>, fallback: Hsla) -> Color {
+    token.unwrap_or_else(|| color(fallback))
 }
 
 /// A token colour as GPUI paints it.
@@ -108,6 +120,49 @@ mod tests {
                 explicit.font_size,
                 TerminalStyle::with_settings(&crate::TerminalSettings::default(), cx).font_size
             );
+        });
+    }
+
+    #[gpui_kit::test]
+    fn direct_background_matches_terminal_style_in_both_palettes_and_fallback(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::init(
+                crate::DesignTokens::builtin(),
+                nocterm_store::SettingsConfig::in_memory(Default::default()).install(cx),
+                cx,
+            );
+            for mode in [crate::AppearanceMode::Light, crate::AppearanceMode::Dark] {
+                for background in [None, Some(Color::rgb(17, 31, 47))] {
+                    let mut tokens = crate::DesignTokens::builtin();
+                    tokens.light.terminal.background = background;
+                    tokens.dark.terminal.background = background;
+                    cx.set_global(crate::Design::new(tokens));
+                    crate::theme::apply_theme_for(
+                        &crate::AppearanceSettings {
+                            mode,
+                            ..Default::default()
+                        },
+                        cx,
+                    );
+                    let settings = crate::TerminalSettings {
+                        font_family: Some("Non-default font".into()),
+                        font_size: Some(21.),
+                        ..Default::default()
+                    };
+                    let direct = terminal_background(cx);
+                    assert_eq!(
+                        direct,
+                        TerminalStyle::with_settings(&settings, cx).background
+                    );
+                    assert_eq!(
+                        direct,
+                        background.unwrap_or_else(|| color(cx.theme().background))
+                    );
+                }
+            }
         });
     }
 

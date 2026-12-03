@@ -102,6 +102,8 @@ impl AgentPanel {
         // and typing redraw only their regions instead of notifying the panel.
         cx.observe_self(|panel, cx| panel.layout.parts().invalidate(cx))
             .detach();
+        cx.on_release(|panel, cx| panel.messages.clear_previews(cx))
+            .detach();
         let panel = cx.weak_entity();
         window.defer(cx, move |window, cx| {
             let _ = panel.update(cx, |panel, cx| panel.on_runtime_changed(window, cx));
@@ -375,12 +377,21 @@ impl AgentPanel {
         cx: &mut Context<Self>,
     ) {
         use nocterm_hub_agents::HubAgentsEvent;
-        match event {
+        let result = match event {
             HubAgentsEvent::ChatsChanged(hub) if Some(hub) == window_hub => {
-                self.host.runtime().reload_history(cx);
+                self.host.runtime().history_changed(cx)
             }
-            HubAgentsEvent::Changed(hub) if Some(hub) == window_hub => cx.notify(),
-            _ => {}
+            HubAgentsEvent::ChatCatalogPublished(hub) if Some(hub) == window_hub => {
+                self.host.runtime().history_cache_changed(cx)
+            }
+            HubAgentsEvent::Changed(hub) if Some(hub) == window_hub => {
+                cx.notify();
+                return;
+            }
+            _ => return,
+        };
+        if let Err(error) = result {
+            tracing::debug!(%error, "could not update hub history");
         }
     }
     #[cfg(test)]
@@ -421,6 +432,9 @@ impl AgentPanel {
         if let Some(width) = self.layout.set_history(open, chat, cx) {
             cx.emit(PanelRequest::Widen(width));
         }
+        if !open && chat {
+            self.notices.cancel_redraw();
+        }
         cx.notify();
     }
     pub(super) fn render_split(
@@ -441,29 +455,42 @@ impl AgentPanel {
     ) -> AnyElement {
         match kind {
             parts::PartKind::Transcript => self.render_transcript_part(cx),
-            parts::PartKind::History => {
-                let stamp = history::HistoryProjection::stamp(&self.chats, &self.history, cx);
-                self.layout.parts_mut().drew_history(stamp);
-                let hub_window = self
-                    .host
-                    .hub_agents()
-                    .is_some_and(|access| access.hub().is_some());
-                let history = history::HistoryProjection::render(
-                    &self.chats,
-                    &self.history,
-                    (self.host.agents(), hub_window),
-                    self.host.timestamp(),
-                    cx,
-                );
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .child(history)
-                    .into_any_element()
-            }
             parts::PartKind::Footer => self.render_footer(window, cx),
+            parts::PartKind::Queue => self.render_queue_part(cx),
         }
+    }
+    fn render_history(
+        &mut self,
+        viewport: &mut history::HistoryViewport,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let hub_window = self
+            .host
+            .hub_agents()
+            .is_some_and(|access| access.hub().is_some());
+        if viewport.needs_prepare(self.history.query_revision(cx)) {
+            let stamp = history::HistoryProjection::stamp(&self.chats, &self.history, cx);
+            self.layout.parts_mut().drew_history(stamp);
+            viewport.prepare(
+                &self.chats,
+                &self.history,
+                self.host.agents(),
+                hub_window,
+                cx,
+            );
+        }
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .child(history::HistoryProjection::render(
+                viewport,
+                &self.history,
+                hub_window,
+                self.host.timestamp(),
+                cx,
+            ))
+            .into_any_element()
     }
     fn toggle_history(&mut self, cx: &mut Context<Self>) {
         self.set_history(!self.layout.history(), cx);

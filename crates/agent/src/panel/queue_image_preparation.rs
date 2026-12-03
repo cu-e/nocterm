@@ -40,8 +40,9 @@ impl QueueImagePreparation {
             saved,
             images,
         } = self;
+        let reservation = images.reserve_edit();
         let future = cx.background_executor().spawn(async move {
-            let _permit = images.work().await;
+            let _permit = reservation.acquire().await;
             let inspector = images.inspector();
             let mut budget = nocterm_ai::images::ImageCollectionBudget::remaining(&[])?;
             budget.check_count(

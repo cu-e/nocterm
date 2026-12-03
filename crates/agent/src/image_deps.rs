@@ -1,31 +1,24 @@
 //! Explicit codec dependencies supplied by application composition.
 use nocterm_ai::images::{ImageInspector, ImageThumbnailer};
 use std::sync::Arc;
+mod work_budget;
+
+use work_budget::{ImageWorkBudget, Work};
+pub(crate) use work_budget::{ImageWorkPermit, ImageWorkReservation};
+
 #[derive(Clone)]
 pub struct ImageDeps {
     inspector: Arc<dyn ImageInspector>,
     thumbnailer: Arc<dyn ImageThumbnailer>,
-    available: async_channel::Receiver<()>,
-    returned: async_channel::Sender<()>,
+    work: Arc<ImageWorkBudget>,
 }
-/// Retained by the actual background work, including after a panel disappears.
-pub(crate) struct ImageWorkPermit(async_channel::Sender<()>);
-impl Drop for ImageWorkPermit {
-    fn drop(&mut self) {
-        let _ = self.0.try_send(());
-    }
-}
+
 impl ImageDeps {
     pub fn new(inspector: Arc<dyn ImageInspector>, thumbnailer: Arc<dyn ImageThumbnailer>) -> Self {
-        let (returned, available) = async_channel::bounded(4);
-        for _ in 0..4 {
-            returned.try_send(()).expect("new image work slots");
-        }
         Self {
             inspector,
             thumbnailer,
-            available,
-            returned,
+            work: Arc::new(ImageWorkBudget::default()),
         }
     }
     pub(crate) fn inspector(&self) -> Arc<dyn ImageInspector> {
@@ -34,16 +27,22 @@ impl ImageDeps {
     pub(crate) fn thumbnailer(&self) -> Arc<dyn ImageThumbnailer> {
         self.thumbnailer.clone()
     }
+    #[cfg(test)]
     pub(crate) fn admit_work(&self) -> Option<ImageWorkPermit> {
-        self.available.try_recv().ok()?;
-        Some(ImageWorkPermit(self.returned.clone()))
+        self.work.try_start()
     }
-    pub(crate) fn work(&self) -> futures::future::BoxFuture<'static, ImageWorkPermit> {
-        let (available, returned) = (self.available.clone(), self.returned.clone());
-        Box::pin(async move {
-            available.recv().await.expect("retained image work slots");
-            ImageWorkPermit(returned)
-        })
+    pub(crate) fn reserve_attachment(&self) -> Option<ImageWorkReservation> {
+        self.work.reserve(Work::Attachment)
+    }
+    pub(crate) fn reserve_edit(&self) -> ImageWorkReservation {
+        self.work
+            .reserve(Work::QueueEdit)
+            .expect("queue edits retain shared prompts")
+    }
+    pub(crate) fn reserve_preview(&self) -> ImageWorkReservation {
+        self.work
+            .reserve(Work::Preview)
+            .expect("preview jobs are bounded by the preview cache")
     }
 }
 
@@ -70,10 +69,10 @@ mod tests {
             .map(|_| deps.admit_work().unwrap())
             .collect::<Vec<_>>();
         futures::executor::block_on(async {
-            let mut cancelled = deps.work();
+            let mut cancelled = Box::pin(deps.reserve_preview().acquire());
             assert!(futures::poll!(&mut cancelled).is_pending());
             drop(cancelled);
-            let mut waiting = deps.work();
+            let mut waiting = std::pin::pin!(deps.reserve_preview().acquire());
             assert!(futures::poll!(&mut waiting).is_pending());
             permits.pop();
             let released = waiting.await;
@@ -81,5 +80,57 @@ mod tests {
             drop(released);
             assert!(deps.admit_work().is_some());
         });
+    }
+
+    #[test]
+    fn attachments_and_queue_edits_receive_slots_before_queued_previews() {
+        let codec = Arc::new(nocterm_ai::testing::ScriptedImageCodec::default());
+        let deps = ImageDeps::new(codec.clone(), codec);
+        let mut active = (0..4)
+            .map(|_| deps.admit_work().unwrap())
+            .collect::<Vec<_>>();
+        let mut preview = std::pin::pin!(deps.reserve_preview().acquire());
+        let attachment = deps.reserve_attachment().unwrap();
+        let edit = deps.reserve_edit();
+
+        futures::executor::block_on(async {
+            let mut attached = std::pin::pin!(attachment.acquire());
+            let mut edited = std::pin::pin!(edit.acquire());
+            assert!(futures::poll!(&mut attached).is_pending());
+            drop(active.pop());
+            assert!(futures::poll!(&mut edited).is_pending());
+            assert!(futures::poll!(&mut preview).is_pending());
+            drop(attached.await);
+            assert!(futures::poll!(&mut preview).is_pending());
+            drop(edited.await);
+            let _preview = preview.await;
+            assert!(deps.admit_work().is_none());
+        });
+    }
+
+    #[test]
+    fn cancelled_attachments_release_backlog_space_and_unclaimed_grants() {
+        let codec = Arc::new(nocterm_ai::testing::ScriptedImageCodec::default());
+        let deps = ImageDeps::new(codec.clone(), codec);
+        let mut active = (0..4)
+            .map(|_| deps.admit_work().unwrap())
+            .collect::<Vec<_>>();
+        let mut waiting = (0..4)
+            .map(|_| deps.reserve_attachment().unwrap())
+            .collect::<std::collections::VecDeque<_>>();
+        assert!(deps.reserve_attachment().is_none());
+        drop(waiting.pop_front());
+        waiting.push_back(deps.reserve_attachment().unwrap());
+        assert!(deps.reserve_attachment().is_none());
+
+        drop(active.pop());
+        assert!(deps.admit_work().is_none());
+        drop(waiting.pop_front());
+        futures::executor::block_on(async {
+            let mut next = std::pin::pin!(waiting.pop_front().unwrap().acquire());
+            assert!(futures::poll!(&mut next).is_ready());
+        });
+        drop(waiting);
+        assert!(deps.admit_work().is_some());
     }
 }

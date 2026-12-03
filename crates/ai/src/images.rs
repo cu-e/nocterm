@@ -49,15 +49,24 @@ impl ImageCollectionBudget {
             Ok(())
         }
     }
+    /// Largest source that can fit both the individual and remaining collection limits.
+    pub fn max_source_bytes(self) -> usize {
+        MAX_IMAGE_BYTES.min(self.remaining_bytes())
+    }
+
     /// Refuses before decoding or encoding the incoming image.
     pub fn admit(&mut self, bytes: usize) -> Result<(), ImageCollectionError> {
         self.check_count(1)?;
-        if bytes > MAX_TOTAL_IMAGE_BYTES.saturating_sub(self.bytes) {
+        if bytes > self.remaining_bytes() {
             return Err(ImageCollectionError);
         }
         self.count += 1;
         self.bytes += bytes;
         Ok(())
+    }
+
+    fn remaining_bytes(self) -> usize {
+        MAX_TOTAL_IMAGE_BYTES - self.bytes
     }
 }
 #[derive(Clone, Debug)]
@@ -74,33 +83,54 @@ impl PromptImage {
         data: Vec<u8>,
         inspector: &dyn ImageInspector,
     ) -> Result<Self, PromptImageError> {
+        Self::validate_using(data, |bytes| {
+            inspector.inspect(bytes).map(|image| (image, ()))
+        })
+        .map(|(image, ())| image)
+    }
+    pub fn validate_for_preview(
+        data: Vec<u8>,
+        inspector: &dyn ImageInspector,
+    ) -> Result<(Self, Option<Box<dyn DecodedPreviewSource>>), PromptImageError> {
+        Self::validate_using(data, |bytes| inspector.inspect_for_preview(bytes))
+    }
+    fn validate_using<T>(
+        data: Vec<u8>,
+        inspect: impl FnOnce(std::sync::Arc<[u8]>) -> Result<(InspectedImage, T), ImageCodecError>,
+    ) -> Result<(Self, T), PromptImageError> {
         let facts = preflight(&data).map_err(PromptImageError::from)?;
         let data: std::sync::Arc<[u8]> = data.into();
-        let inspected = inspector
-            .inspect(data.clone())
-            .map_err(PromptImageError::from)?;
+        let (inspected, extra) = inspect(data.clone()).map_err(PromptImageError::from)?;
         if !std::sync::Arc::ptr_eq(&data, inspected.bytes()) || inspected.facts() != facts {
             return Err(PromptImageError::Decode(ImageCodecError::InvalidEvidence));
         }
         let mime = facts.format().mime();
         let content = Content::Image(Image::new(STANDARD.encode(&data), mime));
         let encoded_len = crate::history::content_size(&content)?;
-        Ok(Self {
+        let image = Self {
             mime_type: mime.into(),
             data,
             width: facts.width(),
             height: facts.height(),
             content: std::sync::Arc::new(content),
             encoded_len,
-        })
+        };
+        Ok((image, extra))
     }
     pub fn content(&self) -> Content {
         (*self.content).clone()
     }
+    /// Encoded data shared by the prompt and its transcript projection.
+    pub fn encoded_data(&self) -> &crate::model::content::ImageData {
+        let Content::Image(image) = self.content.as_ref() else {
+            unreachable!("prompt image content invariant");
+        };
+        &image.data
+    }
     pub fn bytes(&self) -> &[u8] {
         &self.data
     }
-    /// Shared immutable source for retained background decoding and preview identity.
+    /// Shared immutable source for background decoding.
     pub fn shared_bytes(&self) -> std::sync::Arc<[u8]> {
         self.data.clone()
     }

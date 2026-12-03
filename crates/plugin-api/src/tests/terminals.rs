@@ -5,7 +5,7 @@ use alloc::string::String;
 use super::support::{dto, host};
 use crate::{
     ContributionError, LocalId, Manifest, ManifestError,
-    capability::terminals::{Bar, Open, Write, terminal_output},
+    capability::terminals::{Bar, MAX_WRITE, Open, Write, terminal_output, terminal_output_owned},
 };
 use nocterm_plugin_model::{ContributionKind, Edge};
 
@@ -24,6 +24,73 @@ fn terminal_text_keeps_colours_and_line_breaks_and_drops_every_other_sequence() 
     assert_eq!(terminal_output("\u{9b}31mq"), "q");
     // Direction overrides and zero-width characters never reach the screen.
     assert_eq!(terminal_output("a\u{202e}b\u{200b}c\r"), "abc");
+}
+
+#[test]
+fn terminal_output_keeps_only_the_supported_parameters_and_printable_spans() {
+    let params = "1;".repeat(16);
+    let cases = [
+        ("plain ASCII\t", String::from("plain ASCII\t")),
+        (
+            "a\u{301}\u{300}\u{302}\t界\u{301}\u{300}\u{302}\n",
+            String::from("a\u{301}\u{300}\t界\u{301}\u{300}\r\n"),
+        ),
+        (
+            "plain text\u{200d}\u{202e}Unicode\r\n",
+            String::from("plain textUnicode\r\n"),
+        ),
+        (
+            "\u{1b}[?25mA\u{1b}[1 mB\u{1b}[1\u{e9}C\u{1b}[12",
+            String::from("ABC"),
+        ),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(terminal_output(input), expected);
+        assert_eq!(terminal_output_owned(input.into()), expected);
+    }
+
+    let input = alloc::format!("\u{1b}[{params}33m\u{e9}\u{1b}[m\n");
+    let expected = alloc::format!("\u{1b}[{params}m\u{e9}\u{1b}[m\r\n");
+    assert_eq!(terminal_output(&input), expected);
+    assert_eq!(terminal_output_owned(input), expected);
+}
+
+#[test]
+#[ignore = "manual CPU timing for plugin terminal output"]
+fn measure_plugin_terminal_output() {
+    use alloc::vec::Vec;
+    use std::{hint::black_box, io::Write as _, time::Instant};
+
+    for (name, pattern) in [
+        ("plain", "Status OK 0123456789 "),
+        ("lines", "Status OK 0123456789\n"),
+        ("colours", "\u{1b}[32mStatus OK\u{1b}[0m\n"),
+        ("Unicode", "Status OK \u{00e9} \u{6771}\u{4eac}\n"),
+    ] {
+        for size in [64, 4096, MAX_WRITE] {
+            let input = pattern.repeat(size / pattern.len());
+            let expected = terminal_output(&input);
+            assert_eq!(terminal_output_owned(input.clone()), expected);
+            let repeats = (1_000_000 / size).max(64);
+            let mut timings = [0; 7];
+            for time in &mut timings {
+                let samples: Vec<_> = (0..repeats).map(|_| input.clone()).collect();
+                let start = Instant::now();
+                for sample in samples {
+                    black_box(terminal_output_owned(black_box(sample)));
+                }
+                *time = start.elapsed().as_nanos() / repeats as u128;
+            }
+            timings.sort_unstable();
+            writeln!(
+                std::io::stdout().lock(),
+                "{name} {} bytes, median {} ns",
+                input.len(),
+                timings[3],
+            )
+            .unwrap();
+        }
+    }
 }
 
 #[test]

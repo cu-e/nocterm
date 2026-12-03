@@ -111,6 +111,38 @@ fn a_change_lists_only_what_it_changed_once_per_burst(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_burst_keeps_accepting_quiet_output_before_the_fixed_deadline(cx: &mut TestAppContext) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let hosts = ContainerHosts::new();
+    let local = FakeDockerHost::new(true);
+    let watched = watch(cx, &hosts, &local);
+    local.set_containers(EXITED);
+    local.announce(&docker_event("container", "stop", "a1"));
+    cx.run_until_parked();
+
+    let stream = local.stream(docker_event("container", "exec_start: noop", "a1"), 128);
+    let allowed = Arc::new(AtomicBool::new(false));
+    let completed = allowed.clone();
+    let _sender = cx.executor().spawn(async move {
+        completed.store(stream.await, Ordering::SeqCst);
+    });
+    cx.run_until_parked();
+    assert!(
+        allowed.load(Ordering::SeqCst),
+        "quiet output must not back up during settle"
+    );
+    assert_eq!(listings(&local), (1, 1));
+
+    cx.executor().advance_clock(SETTLE);
+    cx.run_until_parked();
+    assert_eq!(listings(&local), (2, 1));
+    watched.read_with(cx, |host, _| {
+        assert_eq!(host.snapshot().containers[0].state, State::Exited);
+    });
+}
+
+#[gpui::test]
 fn asking_to_relist_reuses_the_followed_stream(cx: &mut TestAppContext) {
     let hosts = ContainerHosts::new();
     let local = FakeDockerHost::new(true);
@@ -148,17 +180,51 @@ fn the_watch_stops_when_nobody_holds_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn without_events_the_host_is_listed_every_retry(cx: &mut TestAppContext) {
+fn an_interrupted_stream_recovers_immediately_and_catches_up_the_listing(cx: &mut TestAppContext) {
     let hosts = ContainerHosts::new();
     let local = FakeDockerHost::new(true);
-    let _watched = watch(cx, &hosts, &local);
+    let watched = watch(cx, &hosts, &local);
+    local.set_containers(EXITED);
     local.end_events();
     cx.run_until_parked();
-    assert_eq!(listings(&local), (1, 1));
-    cx.executor().advance_clock(RETRY);
-    cx.run_until_parked();
+
     assert_eq!(listings(&local), (2, 2));
     assert_eq!(local.count("docker events"), 2);
+    assert_eq!(local.followers(), 1);
+    watched.read_with(cx, |host, _| {
+        assert!(matches!(host.status(), ListingStatus::Ready));
+        assert_eq!(host.snapshot().containers[0].state, State::Exited);
+    });
+}
+
+#[gpui::test]
+fn repeated_short_streams_keep_the_retry_delay_until_one_stays_open(cx: &mut TestAppContext) {
+    let hosts = ContainerHosts::new();
+    let local = FakeDockerHost::new(true);
+    let watched = watch(cx, &hosts, &local);
+    local.end_events();
+    cx.run_until_parked();
+    assert_eq!(listings(&local), (2, 2));
+
+    for count in 2..=4 {
+        local.end_events();
+        cx.run_until_parked();
+        assert_eq!(listings(&local), (count, count));
+        assert_eq!(local.followers(), 0);
+        cx.executor().advance_clock(RETRY);
+        cx.run_until_parked();
+        assert_eq!(listings(&local), (count + 1, count + 1));
+        assert_eq!(local.followers(), 1);
+    }
+
+    cx.executor().advance_clock(RETRY);
+    local.end_events();
+    cx.run_until_parked();
+    assert_eq!(listings(&local), (6, 6));
+    assert_eq!(local.count("docker events"), 6);
+    drop(watched);
+    release(cx);
+    assert_eq!(local.followers(), 0);
 }
 
 #[gpui::test]

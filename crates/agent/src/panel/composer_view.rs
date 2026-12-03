@@ -69,7 +69,7 @@ struct ComposerState {
     edit: Option<QueueEdit>,
     loading: Option<(EntityId, String)>,
     revision: u64,
-    pending_images: usize,
+    image_preparation: Option<Task<()>>,
 }
 struct QueueEdit {
     chat: EntityId,
@@ -168,7 +168,7 @@ impl ComposerView {
             .map(|edit| edit.id)
     }
     pub(super) fn preparing(&self) -> bool {
-        self.state.pending_images > 0 || self.preparing_edit()
+        self.state.image_preparation.is_some() || self.preparing_edit()
     }
     pub(super) fn preparing_edit(&self) -> bool {
         self.state.edit.as_ref().is_some_and(|edit| !edit.ready)
@@ -184,7 +184,7 @@ impl ComposerView {
     }
     fn invalidate(&mut self) {
         self.state.revision = self.state.revision.wrapping_add(1);
-        self.state.pending_images = 0;
+        self.state.image_preparation = None;
         if let Some(binding) = &mut self.binding {
             binding.identity = Arc::new(());
         }
@@ -302,7 +302,7 @@ impl ComposerView {
         }
     }
     pub(super) fn prepare_images(&mut self, chat: EntityId) -> ComposerBinding {
-        let binding = match self.binding.as_ref().filter(|binding| binding.chat == chat) {
+        match self.binding.as_ref().filter(|binding| binding.chat == chat) {
             Some(binding) => binding.clone(),
             None => {
                 let binding = ComposerBinding {
@@ -312,16 +312,16 @@ impl ComposerView {
                 self.binding = Some(binding.clone());
                 binding
             }
-        };
-        self.state.pending_images += 1;
-        binding
+        }
+    }
+    pub(super) fn install_image_preparation(&mut self, task: Task<()>) {
+        self.state.image_preparation = Some(task);
     }
     pub(super) fn images_completed(&mut self, binding: &ComposerBinding) -> bool {
         if !self.current(binding) {
             return false;
         }
-        self.state.pending_images = self.state.pending_images.saturating_sub(1);
-        true
+        self.state.image_preparation.take().is_some()
     }
     pub(super) fn queue_open(&self) -> bool {
         self.queue_open

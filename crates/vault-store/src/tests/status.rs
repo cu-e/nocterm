@@ -4,12 +4,13 @@ use futures::{
     task::{ArcWake, waker},
 };
 use nocterm_session::Secret;
-use nocterm_vault::VaultStatus;
+use nocterm_vault::{VaultError, VaultStatus};
 use std::task::{Context, Poll};
 use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::Duration,
 };
@@ -21,6 +22,14 @@ struct Woken(AtomicBool);
 impl ArcWake for Woken {
     fn wake_by_ref(this: &Arc<Self>) {
         this.0.store(true, Ordering::SeqCst);
+    }
+}
+
+struct Signal(mpsc::SyncSender<()>);
+
+impl ArcWake for Signal {
+    fn wake_by_ref(this: &Arc<Self>) {
+        let _ = this.0.try_send(());
     }
 }
 
@@ -65,6 +74,32 @@ fn locking_publishes_a_change() {
     assert!(woken.0.load(Ordering::SeqCst));
     assert!(matches!(changed.as_mut().poll(&mut cx), Poll::Ready(now) if now != seen));
     assert_eq!(service.status(), VaultStatus::Locked);
+}
+
+#[test]
+fn changing_the_timeout_reapplies_it_to_idle_time_without_new_vault_activity() {
+    let directory = tempfile::tempdir().unwrap();
+    let service =
+        VaultService::new(directory.path().join("vault"), Duration::from_secs(1)).unwrap();
+    block_on(service.create(Secret::new(MASTER))).unwrap();
+    let mut changed = service.changed(service.revision());
+    let (sender, receiver) = mpsc::sync_channel(1);
+    let waker = waker(Arc::new(Signal(sender)));
+    let mut cx = Context::from_waker(&waker);
+    assert!(changed.as_mut().poll(&mut cx).is_pending());
+
+    service.set_auto_lock(Duration::from_secs(60));
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_millis(1350)),
+        Err(mpsc::RecvTimeoutError::Timeout)
+    );
+    assert_eq!(service.status(), VaultStatus::Unlocked);
+
+    service.set_auto_lock(Duration::from_secs(1));
+    receiver.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(changed.as_mut().poll(&mut cx).is_ready());
+    assert_eq!(service.status(), VaultStatus::Locked);
+    assert!(matches!(block_on(service.list()), Err(VaultError::Locked)));
 }
 
 #[test]

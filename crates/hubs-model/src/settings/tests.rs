@@ -245,3 +245,22 @@ fn the_hub_keys_stay_open_by_default_and_their_lock_is_bounded() {
     let read: HubsSettings = toml::from_str("key_lock_minutes = 30").unwrap();
     assert_eq!(read.key_lock(), Some(std::time::Duration::from_secs(1800)));
 }
+
+#[test]
+fn direct_settings_edit_sanitizes_unicode_labels_and_retains_first_duplicate() {
+    let mut first = pinned("first.example", "");
+    first.label = format!(" \u{2003}\n{}末 emoji ", "界".repeat(64));
+    let mut second = pinned("second.example", "");
+    second.label = "\u{2003}\t \n".into();
+    let mut settings = HubsSettings {
+        servers: vec![first, second, pinned("FIRST.example:7443", "duplicate")],
+        ..Default::default()
+    };
+    settings.sanitize();
+    assert_eq!(settings.servers.len(), 2);
+    assert_eq!(settings.servers[0].label, "界".repeat(64));
+    assert!(settings.servers[1].label.is_empty());
+    let expected = settings.clone();
+    settings.sanitize();
+    assert_eq!(settings, expected);
+}

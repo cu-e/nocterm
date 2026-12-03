@@ -163,7 +163,9 @@ async fn link(
         Some(hop) => at_hop(hop.index, &hop.target, error),
         None => error,
     };
-    let host_keys = login::load_host_keys(config).await.map_err(own)?;
+    let host_keys = login::load_host_keys(config, login.target())
+        .await
+        .map_err(own)?;
     driver
         .emit(Event::Connecting(ConnectStage::Connecting {
             hop: login.hop().map(|hop| hop.index),
@@ -175,7 +177,7 @@ async fn link(
             Fault::Own(error) => own(error),
             Fault::Forward(error) => forward_fault(route, error),
         })?;
-    login::verify_host(&handle, login, &host_keys, driver, observed)
+    login::verify_host(&handle, login, host_keys, driver, observed)
         .await
         .map_err(own)?;
 

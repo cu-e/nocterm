@@ -22,7 +22,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::{
     SshConfig,
-    host_keys::{HostKeys, RememberError, Verdict, same_kind},
+    host_keys::{HostKeyRecords, HostKeys, RememberError, Verdict, host_label, same_kind},
 };
 
 /// Unanswered keepalives after which the connection counts as lost.
@@ -83,7 +83,7 @@ pub(crate) fn take_disconnect(observed: &Arc<Mutex<Observed>>) -> Option<String>
 
 /// The protocol callbacks of one connection.
 pub(crate) struct Client {
-    host_keys: Option<HostKeys>,
+    host_keys: HostKeyRecords,
     host: String,
     port: u16,
     observed: Arc<Mutex<Observed>>,
@@ -106,10 +106,7 @@ impl client::Handler for Client {
             return Ok(false);
         };
 
-        let Some(host_keys) = &self.host_keys else {
-            return Ok(false);
-        };
-        let verdict = host_keys.check(&self.host, self.port, key);
+        let verdict = self.host_keys.check(&self.host, self.port, key);
         let acceptable = !matches!(verdict, Verdict::Revoked { .. });
         lock(&self.observed).host_key = Some((key.clone(), verdict));
         Ok(acceptable)
@@ -133,10 +130,15 @@ impl client::Handler for Client {
 
 /// Loads the trust records afresh. Every login reloads them, because accepting a
 /// key writes the file but not the snapshot of a login that has already loaded it.
-pub(crate) async fn load_host_keys(config: &SshConfig) -> Result<HostKeys, SessionError> {
+pub(crate) async fn load_host_keys(
+    config: &SshConfig,
+    target: &Target,
+) -> Result<HostKeys, SessionError> {
     let writable = config.known_hosts.clone();
     let read_only = config.read_only_known_hosts.clone();
-    tokio::task::spawn_blocking(move || HostKeys::load(writable, read_only))
+    let host = target.host.clone();
+    let port = target.port;
+    tokio::task::spawn_blocking(move || HostKeys::load_link(writable, read_only, &host, port))
         .await
         .map_err(|error| SessionError::Other(format!("cannot load host trust records: {error}")))?
         .map_err(|error| SessionError::Other(error.to_string()))
@@ -158,6 +160,7 @@ where
     // Ask for a kind of key that is already on record, if there is one.
     let known = host_keys.known_algorithms(host, *port);
     let mut preferred = Preferred::default();
+    prefer_accelerated_cipher(&mut preferred, has_accelerated_aes_gcm());
     let mut algorithms = preferred.key.to_vec();
     algorithms.sort_by_key(|algorithm| !known.iter().any(|known| same_kind(known, algorithm)));
     preferred.key = Cow::Owned(algorithms);
@@ -169,7 +172,7 @@ where
         ..client::Config::default()
     };
     let client = Client {
-        host_keys: Some(host_keys.clone()),
+        host_keys: host_keys.records(),
         host: host.clone(),
         port: *port,
         observed: observed.clone(),
@@ -183,11 +186,37 @@ where
         })
 }
 
+fn has_accelerated_aes_gcm() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        std::arch::is_x86_feature_detected!("aes")
+            && std::arch::is_x86_feature_detected!("pclmulqdq")
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
+fn prefer_accelerated_cipher(preferred: &mut Preferred, accelerated: bool) {
+    // Move an already-supported AEAD to the front. Preserve the relative order
+    // of every other cipher offered to the server.
+    if accelerated
+        && let Some(index) = preferred
+            .cipher
+            .iter()
+            .position(|name| *name == russh::cipher::AES_256_GCM)
+        && index != 0
+    {
+        preferred.cipher.to_mut()[..=index].rotate_right(1);
+    }
+}
+
 /// Makes sure the user trusts the host before anything secret is sent to it.
 pub(crate) async fn verify_host(
     handle: &Handle<Client>,
     login: &Login<'_>,
-    host_keys: &HostKeys,
+    host_keys: HostKeys,
     driver: &SessionDriver,
     observed: &Arc<Mutex<Observed>>,
 ) -> Result<(), SessionError> {
@@ -217,7 +246,7 @@ pub(crate) async fn verify_host(
                 reply,
             },
             _ => Prompt::UnknownHostKey {
-                host: host_label(target),
+                host: host_label(&target.host, target.port),
                 algorithm: key.algorithm().as_str().to_owned(),
                 fingerprint: key.fingerprint(HashAlg::Sha256).to_string(),
                 hop: login.hop(),
@@ -241,10 +270,9 @@ pub(crate) async fn verify_host(
             Ok(())
         }
         HostKeyDecision::AcceptAndRemember if changed => {
-            let records = host_keys.clone();
             let host = host.clone();
             let port = target.port;
-            tokio::task::spawn_blocking(move || records.replace(&host, port, &key))
+            tokio::task::spawn_blocking(move || host_keys.replace(&host, port, &key))
                 .await
                 .map_err(|error| {
                     SessionError::Other(format!("Could not save the new host key: {error}"))
@@ -272,16 +300,30 @@ fn revoked(host: &str, file: &Path, line: usize) -> SessionError {
     ))
 }
 
-/// The host as known-hosts files spell it.
-fn host_label(target: &Target) -> String {
-    if target.port == nocterm_session::DEFAULT_PORT {
-        target.host.clone()
-    } else {
-        format!("[{}]:{}", target.host, target.port)
-    }
-}
-
 fn lock(observed: &Arc<Mutex<Observed>>) -> MutexGuard<'_, Observed> {
     // The state is plain data, valid even if a holder panicked.
     observed.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use russh::cipher;
+
+    #[test]
+    fn hardware_acceleration_reorders_only_aes_gcm() {
+        let mut preferred = Preferred::default();
+        let initial = preferred.cipher.clone();
+        prefer_accelerated_cipher(&mut preferred, false);
+        assert_eq!(preferred.cipher, initial);
+        prefer_accelerated_cipher(&mut preferred, true);
+        let (first, other_ciphers) = preferred.cipher.split_first().unwrap();
+        assert_eq!(*first, cipher::AES_256_GCM);
+        assert!(
+            other_ciphers.iter().copied().eq(initial
+                .iter()
+                .copied()
+                .filter(|name| *name != cipher::AES_256_GCM))
+        );
+    }
 }

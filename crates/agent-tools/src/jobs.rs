@@ -28,6 +28,13 @@ struct Job {
     cancel: async_channel::Sender<()>,
 }
 impl Job {
+    fn is_active(&self) -> bool {
+        self.snapshot
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active()
+    }
+
     fn snapshot(&self) -> Snapshot {
         self.snapshot
             .lock()
@@ -75,20 +82,14 @@ impl Jobs {
         terminal_id: String,
         executor: Arc<dyn HostExec>,
     ) -> Result<(String, Arc<Mutex<Snapshot>>, async_channel::Receiver<()>), JobError> {
-        if self
-            .jobs
-            .values()
-            .filter(|job| job.snapshot().active())
-            .count()
-            >= MAX_ACTIVE
-        {
+        if self.jobs.values().filter(|job| job.is_active()).count() >= MAX_ACTIVE {
             return Err(JobError::Busy);
         }
         while self.jobs.len() >= MAX_RETAINED {
             let oldest = self
                 .jobs
                 .iter()
-                .find(|(_, job)| !job.snapshot().active())
+                .find(|(_, job)| !job.is_active())
                 .map(|(id, _)| *id);
             if let Some(oldest) = oldest {
                 self.jobs.remove(&oldest);
@@ -130,7 +131,7 @@ impl Jobs {
     fn active(&self) -> impl Iterator<Item = (&str, &Arc<dyn HostExec>)> {
         self.jobs
             .values()
-            .filter(|job| job.snapshot().active())
+            .filter(|job| job.is_active())
             .map(|job| (job.terminal_id.as_str(), &job.executor))
     }
 }

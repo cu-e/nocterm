@@ -58,11 +58,13 @@ pub trait HubServers: Send + Sync {
     fn remove_server(&self, hub: &HubId, server: &ServerId) -> AgentsFuture<ServerRemoval>;
 }
 
-/// What changed on a hub, here or on another device. A hint means "list it again".
+/// A server change requiring a fresh listing or a completed local catalog publication.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HubChange {
     /// Chats were created, renamed, ran or deleted.
     Chats,
+    /// A refreshed chat catalog is already available on this device.
+    ChatCatalogPublished,
     /// Agents, or the providers and models they use.
     Agents,
     /// Servers connected to agents, the agent key, or what agents last found on a server.

@@ -1,8 +1,12 @@
 //! Pure saved-profile format and checked collection transitions.
 mod mutation;
 pub use crate::recents::{MAX_RECENTS, Recent, Recents};
-pub use mutation::{ProfileError, ProfileExpectation, ProfileMutation};
-use std::fmt;
+pub use mutation::{CheckedProfile, ProfileError, ProfileExpectation, ProfileMutation};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    sync::Arc,
+};
 
 use crate::{credential_scope::CredentialScope, jump_route::JumpHostEntry};
 use nocterm_session::{Auth, CredentialId, ShellLaunch, Target};
@@ -80,13 +84,14 @@ pub struct Profiles {
     /// Remember folders even after their last connection is moved or deleted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     folders: Vec<String>,
+    // Committed and candidate documents share unchanged rows.
     #[serde(default, rename = "connection")]
-    list: Vec<Profile>,
+    list: Vec<Arc<Profile>>,
 }
 
 impl Profiles {
-    pub fn iter(&self) -> impl Iterator<Item = &Profile> {
-        self.list.iter()
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = &Profile> {
+        self.list.iter().map(Arc::as_ref)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -94,17 +99,36 @@ impl Profiles {
     }
 
     pub fn associate_credential(&mut self, scope: &CredentialScope, id: CredentialId) {
-        for profile in self
-            .list
-            .iter_mut()
-            .filter(|profile| scope.admits_profile(profile))
-        {
-            profile.credential = Some(id);
+        for profile in &mut self.list {
+            if scope.admits_profile(profile) && profile.credential != Some(id) {
+                Arc::make_mut(profile).credential = Some(id);
+            }
         }
     }
 
     pub fn get(&self, id: ProfileId) -> Option<&Profile> {
-        self.list.iter().find(|profile| profile.id == id)
+        self.iter().find(|profile| profile.id == id)
+    }
+
+    /// Resolve a saved-profile association in its canonical display spelling.
+    pub fn get_by_canonical_id(&self, text: &str) -> Option<&Profile> {
+        let id: ProfileId = text.parse().ok()?;
+        let mut buffer = Uuid::encode_buffer();
+        if id.0.as_hyphenated().encode_lower(&mut buffer) != text {
+            return None;
+        }
+        self.get(id)
+    }
+
+    /// Adds a size-checked profile only while its ID is absent.
+    pub fn insert_missing(&mut self, profile: &CheckedProfile) -> Result<(), ProfileError> {
+        let profile = profile.as_profile();
+        if self.get(profile.id).is_some() {
+            return Err(ProfileError::Conflict(profile.id));
+        }
+        self.remember_group(profile.group.as_deref());
+        self.list.push(Arc::new(profile.clone()));
+        Ok(())
     }
 
     /// Replaces the profile with the same id, or adds it at the end.
@@ -117,8 +141,8 @@ impl Profiles {
             .iter_mut()
             .find(|existing| existing.id == profile.id)
         {
-            Some(existing) => *existing = profile,
-            None => self.list.push(profile),
+            Some(existing) => *existing = Arc::new(profile),
+            None => self.list.push(Arc::new(profile)),
         }
     }
 
@@ -140,13 +164,17 @@ impl Profiles {
             // Dropped on its own row: it stays where it is.
             self.remember_group(self.list[ix].group.clone().as_deref());
             self.remember_group(group.as_deref());
-            self.list[ix].group = group;
+            if self.list[ix].group != group {
+                Arc::make_mut(&mut self.list[ix]).group = group;
+            }
             return Ok(());
         }
         let mut profile = self.list.remove(ix);
         self.remember_group(profile.group.as_deref());
         self.remember_group(group.as_deref());
-        profile.group = group;
+        if profile.group != group {
+            Arc::make_mut(&mut profile).group = group;
+        }
         let at = before
             .filter(|before| *before != id)
             .and_then(|before| self.list.iter().position(|p| p.id == before))
@@ -159,7 +187,25 @@ impl Profiles {
         let ix = self.list.iter().position(|profile| profile.id == id)?;
         let profile = self.list.remove(ix);
         self.remember_group(profile.group.as_deref());
-        Some(profile)
+        Some(Arc::unwrap_or_clone(profile))
+    }
+
+    /// An empty document retaining its folders and fields from other versions.
+    pub fn without_profiles(&self) -> Self {
+        let mut known: HashSet<&str> = self.folders.iter().map(String::as_str).collect();
+        let mut folders = self.folders.clone();
+        folders.extend(self.list.iter().filter_map(|profile| {
+            let group = profile.group.as_deref()?;
+            known.insert(group).then(|| group.to_owned())
+        }));
+        if folders.len() != self.folders.len() {
+            folders.sort();
+        }
+        Self {
+            extra: self.extra.clone(),
+            folders,
+            list: Vec::new(),
+        }
     }
 
     /// Whether `name` is an existing or remembered folder.
@@ -178,7 +224,7 @@ impl Profiles {
         }
         for profile in &mut self.list {
             if profile.group.as_deref() == Some(from) {
-                profile.group = Some(to.to_owned());
+                Arc::make_mut(profile).group = Some(to.to_owned());
             }
         }
         self.forget_group(from);
@@ -189,7 +235,7 @@ impl Profiles {
     pub fn ungroup(&mut self, group: &str) {
         for profile in &mut self.list {
             if profile.group.as_deref() == Some(group) {
-                profile.group = None;
+                Arc::make_mut(profile).group = None;
             }
         }
         self.forget_group(group);
@@ -203,7 +249,7 @@ impl Profiles {
         }
         for profile in &mut self.list {
             if profile.group.as_deref() == Some(from) && members.contains(&profile.id) {
-                profile.group = to.map(str::to_owned);
+                Arc::make_mut(profile).group = to.map(str::to_owned);
             }
         }
         self.forget_group(from);
@@ -212,24 +258,24 @@ impl Profiles {
 
     /// Deletes the `members` that are in `group`, returning the removed ones.
     pub fn remove_members(&mut self, group: &str, members: &[ProfileId]) -> Vec<Profile> {
-        let (removed, kept) = std::mem::take(&mut self.list)
+        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.list)
             .into_iter()
             .partition(|profile| {
                 profile.group.as_deref() == Some(group) && members.contains(&profile.id)
             });
         self.list = kept;
         self.forget_group(group);
-        removed
+        removed.into_iter().map(Arc::unwrap_or_clone).collect()
     }
 
     /// Deletes the folder and its connections, returning the removed ones.
     pub fn remove_group(&mut self, group: &str) -> Vec<Profile> {
-        let (removed, kept) = std::mem::take(&mut self.list)
+        let (removed, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.list)
             .into_iter()
             .partition(|profile| profile.group.as_deref() == Some(group));
         self.list = kept;
         self.forget_group(group);
-        removed
+        removed.into_iter().map(Arc::unwrap_or_clone).collect()
     }
 
     fn forget_group(&mut self, group: &str) {
@@ -247,7 +293,7 @@ impl Profiles {
 
     /// Existing and remembered folders, sorted case-insensitively.
     pub fn groups(&self) -> Vec<&str> {
-        let mut groups: Vec<&str> = self
+        let names: HashSet<&str> = self
             .folders
             .iter()
             .map(String::as_str)
@@ -257,48 +303,53 @@ impl Profiles {
                     .filter_map(|profile| profile.group.as_deref()),
             )
             .collect();
+        let mut groups: Vec<_> = names.into_iter().collect();
         groups.sort_by_cached_key(|name| (name.to_lowercase(), *name));
-        groups.dedup();
         groups
     }
 
     /// Group and filter once, rather than rescanning every profile for every
     /// folder. Members keep the user's order, which drag and drop changes.
     pub fn grouped(&self, filter: &str) -> (Vec<&Profile>, Vec<(String, Vec<&Profile>)>) {
-        let filter = filter.trim().to_lowercase();
-        let mut groups: Vec<_> = self
-            .groups()
-            .into_iter()
-            .map(|name| (name.to_owned(), Vec::new()))
-            .collect();
-        let indices: std::collections::HashMap<_, _> = groups
-            .iter()
-            .enumerate()
-            .map(|(index, (name, _))| (name.clone(), index))
-            .collect();
+        let mut filter = ProfileFilter::new(filter);
+        let mut groups: HashMap<&str, Vec<&Profile>> = HashMap::new();
+        if filter.query.is_empty() {
+            groups.extend(self.folders.iter().map(|name| (name.as_str(), Vec::new())));
+        }
         let mut top = Vec::new();
-        for profile in &self.list {
-            if !profile.matches_normalized(&filter) {
+        for profile in self.iter() {
+            if !filter.matches(profile) {
                 continue;
             }
-            if let Some(group) = &profile.group {
-                groups[indices[group]].1.push(profile);
+            if let Some(group) = profile.group.as_deref() {
+                groups.entry(group).or_default().push(profile);
             } else {
                 top.push(profile);
             }
         }
-        if !filter.is_empty() {
-            groups.retain(|(_, members)| !members.is_empty());
-        }
+        let mut groups: Vec<_> = groups.into_iter().collect();
+        groups.sort_by_cached_key(|(name, _)| (name.to_lowercase(), *name));
+        let groups = groups
+            .into_iter()
+            .map(|(name, members)| (name.to_owned(), members))
+            .collect();
         (top, groups)
+    }
+
+    /// The only profile matching the filter, when there is exactly one.
+    pub fn single_match(&self, filter: &str) -> Option<&Profile> {
+        let mut filter = ProfileFilter::new(filter);
+        let mut matches = self.iter().filter(|profile| filter.matches(profile));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
     }
 
     /// The profiles filed under `group` (`None`: at the top level) that match
     /// `filter`, in the user's order.
     pub fn in_group<'a>(&'a self, group: Option<&str>, filter: &str) -> Vec<&'a Profile> {
-        self.list
-            .iter()
-            .filter(|profile| profile.group.as_deref() == group && profile.matches(filter))
+        let mut filter = ProfileFilter::new(filter);
+        self.iter()
+            .filter(|profile| profile.group.as_deref() == group && filter.matches(profile))
             .collect()
     }
 }
@@ -307,19 +358,46 @@ impl Profile {
     /// Whether `filter` occurs, ignoring case, in the name, the destination or
     /// the folder. An empty filter matches everything.
     pub fn matches(&self, filter: &str) -> bool {
-        self.matches_normalized(&filter.trim().to_lowercase())
+        ProfileFilter::new(filter).matches(self)
     }
-    fn matches_normalized(&self, filter: &str) -> bool {
-        filter.is_empty()
+}
+
+struct ProfileFilter {
+    query: String,
+    folded: String,
+}
+impl ProfileFilter {
+    fn new(query: &str) -> Self {
+        Self {
+            query: query.trim().to_lowercase(),
+            folded: String::new(),
+        }
+    }
+
+    fn matches(&mut self, profile: &Profile) -> bool {
+        self.query.is_empty()
             || [
-                self.name.as_str(),
-                self.description.as_str(),
-                self.target.host.as_str(),
-                self.target.user.as_str(),
-                self.group.as_deref().unwrap_or_default(),
+                profile.name.as_str(),
+                profile.description.as_str(),
+                profile.target.host.as_str(),
+                profile.target.user.as_str(),
+                profile.group.as_deref().unwrap_or_default(),
             ]
-            .iter()
-            .any(|field| field.to_lowercase().contains(filter))
+            .into_iter()
+            .any(|field| self.contains(field))
+    }
+
+    fn contains(&mut self, field: &str) -> bool {
+        if !field.is_ascii() {
+            return field.to_lowercase().contains(&self.query);
+        }
+        if field.len() < self.query.len() {
+            return false;
+        }
+        self.folded.clear();
+        self.folded.push_str(field);
+        self.folded.make_ascii_lowercase();
+        self.folded.contains(&self.query)
     }
 }
 

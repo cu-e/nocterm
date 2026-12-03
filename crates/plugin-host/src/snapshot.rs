@@ -1,12 +1,13 @@
 //! What a plugin is shown: the snapshot the host assembles for one call.
 
-use std::time::Instant;
+use std::{collections::BTreeMap, time::Instant};
 
 use gpui::App;
 use nocterm_plugin_api::{
-    ContributionContext, EffectOutcome, Family, HostError, Snapshot, capability::capability,
+    ContributionContext, EffectOutcome, Family, HostError, Observed, SnapshotRef,
+    capability::capability,
 };
-use nocterm_plugin_model::PluginId;
+use nocterm_plugin_model::{PluginId, SettingValues};
 use nocterm_plugin_ports::PluginProviders;
 
 use crate::{cadence::Cadence, registry::Ready};
@@ -45,20 +46,44 @@ impl<'a> Subject<'a> {
     }
 }
 
+/// The per-call fields assembled by the host. Persistent storage stays in Ready.
+pub(crate) struct CallFields<'a> {
+    observations: BTreeMap<String, Result<Observed, HostError>>,
+    settings: SettingValues,
+    context: ContributionContext,
+    outcomes: Vec<EffectOutcome>,
+    terminal: Option<&'a str>,
+}
+
+impl CallFields<'_> {
+    pub(crate) fn with_storage<'a>(
+        &'a self,
+        storage: &'a BTreeMap<String, String>,
+    ) -> SnapshotRef<'a> {
+        SnapshotRef {
+            observations: &self.observations,
+            settings: &self.settings,
+            storage,
+            context: self.context,
+            outcomes: &self.outcomes,
+            terminal: self.terminal,
+        }
+    }
+}
+
 /// The snapshot for a plugin: its granted observations (sampled no faster than the cadence),
 /// its resolved settings, its storage and the outcomes of its last effects.
-pub(crate) fn assemble(
+pub(crate) fn assemble<'a>(
     ready: &Ready,
-    subject: &Subject<'_>,
+    subject: &Subject<'a>,
     cadence: &mut Cadence,
     outcomes: Vec<EffectOutcome>,
     now: Instant,
     cx: &App,
-) -> Snapshot {
+) -> CallFields<'a> {
     let manifest = ready.package().manifest();
     let hash = ready.package().hash();
-    let mut snapshot = Snapshot::new(subject.context);
-    snapshot.terminal = subject.terminal.map(str::to_owned);
+    let mut observations = BTreeMap::new();
     let declared = manifest
         .required()
         .iter()
@@ -66,9 +91,7 @@ pub(crate) fn assemble(
         .chain(manifest.optional().iter().map(|optional| optional.id()));
     for id in declared {
         let Some(entry) = capability(id) else {
-            snapshot
-                .observations
-                .insert(id.to_owned(), Err(HostError::Unavailable));
+            observations.insert(id.to_owned(), Err(HostError::Unavailable));
             continue;
         };
         if entry.family != Family::Observe {
@@ -83,14 +106,13 @@ pub(crate) fn assemble(
             ),
             Err(error) => Err(error),
         };
-        snapshot.observations.insert(entry.id.to_owned(), result);
+        observations.insert(entry.id.to_owned(), result);
     }
-    // A plugin names its secret settings for the host to send and never reads them.
-    snapshot.settings = manifest
-        .plugin()
-        .settings()
-        .without_secrets(&ready.settings());
-    snapshot.storage = ready.data().storage.clone();
-    snapshot.outcomes = outcomes;
-    snapshot
+    CallFields {
+        observations,
+        settings: ready.visible_settings(),
+        context: subject.context,
+        outcomes,
+        terminal: subject.terminal,
+    }
 }

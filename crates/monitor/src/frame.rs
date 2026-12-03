@@ -5,11 +5,13 @@ pub(crate) const END: &str = "@@end";
 const MAX_FRAME: usize = 1024 * 1024;
 const MAX_LINE: usize = 64 * 1024;
 const MAX_LINES: usize = 16 * 1024;
+const RETAINED_FRAME: usize = 64 * 1024;
 
 #[derive(Default)]
 pub(crate) struct FrameReader {
     partial: Vec<u8>,
-    lines: Vec<String>,
+    frame: String,
+    lines: usize,
     size: usize,
     discarding: bool,
     long_line: bool,
@@ -18,7 +20,7 @@ pub(crate) struct FrameReader {
 impl FrameReader {
     /// Delivers complete frames individually, without buffering the chunk's
     /// potentially unbounded number of frames.
-    pub(crate) fn push(&mut self, bytes: &[u8], mut complete: impl FnMut(Vec<String>)) {
+    pub(crate) fn push(&mut self, bytes: &[u8], mut complete: impl FnMut(&str)) {
         let mut rest = bytes;
         while let Some(newline) = rest.iter().position(|byte| *byte == b'\n') {
             self.fragment(&rest[..newline]);
@@ -41,7 +43,7 @@ impl FrameReader {
         }
     }
 
-    fn line(&mut self, complete: &mut impl FnMut(Vec<String>)) {
+    fn line(&mut self, complete: &mut impl FnMut(&str)) {
         if self.long_line {
             self.long_line = false;
             return;
@@ -49,29 +51,24 @@ impl FrameReader {
         let raw = self.partial.strip_suffix(b"\r").unwrap_or(&self.partial);
         if raw == END.as_bytes() {
             if !self.discarding {
-                complete(std::mem::take(&mut self.lines));
+                complete(&self.frame);
             }
+            self.reset_frame();
             self.discarding = false;
-            self.size = 0;
         } else if !self.discarding {
-            // Account for lossy UTF-8 expansion and Vec<String> capacity, even
-            // for empty lines, before allocating the decoded string.
+            // Keep the same conservative byte allowance per line, including
+            // empty lines and the worst-case expansion of lossy UTF-8.
             let cost = raw
                 .len()
                 .saturating_mul(3)
                 .saturating_add(2 * std::mem::size_of::<String>() + 1);
-            if self.lines.len() >= MAX_LINES || cost > MAX_FRAME.saturating_sub(self.size) {
+            if self.lines >= MAX_LINES || cost > MAX_FRAME.saturating_sub(self.size) {
                 self.discard();
             } else {
                 self.size += cost;
-                // Box conversion removes decoder growth slack so the retained
-                // text fits the conservative byte budget above.
-                self.lines.push(
-                    String::from_utf8_lossy(raw)
-                        .into_owned()
-                        .into_boxed_str()
-                        .into_string(),
-                );
+                self.lines += 1;
+                self.frame.push_str(&String::from_utf8_lossy(raw));
+                self.frame.push('\n');
             }
         }
         self.partial.clear();
@@ -79,7 +76,16 @@ impl FrameReader {
 
     fn discard(&mut self) {
         self.discarding = true;
-        self.lines.clear();
+        self.reset_frame();
+    }
+
+    fn reset_frame(&mut self) {
+        if self.frame.capacity() > RETAINED_FRAME {
+            self.frame = String::new();
+        } else {
+            self.frame.clear();
+        }
+        self.lines = 0;
         self.size = 0;
     }
 }
@@ -90,7 +96,9 @@ mod tests {
 
     fn push(reader: &mut FrameReader, bytes: &[u8]) -> Vec<Vec<String>> {
         let mut frames = Vec::new();
-        reader.push(bytes, |frame| frames.push(frame));
+        reader.push(bytes, |frame| {
+            frames.push(frame.split_terminator('\n').map(str::to_owned).collect())
+        });
         frames
     }
 
@@ -99,7 +107,7 @@ mod tests {
         let mut reader = FrameReader::default();
         let empty = vec![b'\n'; 2_000_000];
         assert!(push(&mut reader, &empty).is_empty());
-        assert!(reader.lines.len() <= MAX_LINES);
+        assert!(reader.lines <= MAX_LINES);
         assert!(push(&mut reader, b"tail\n@@end\n").is_empty());
         assert_eq!(push(&mut reader, b"ok\n@@end\n"), [vec!["ok"]]);
     }
@@ -121,6 +129,16 @@ mod tests {
         assert_eq!(frames, [vec!["@@a", "one", "two"]]);
         let frames = push(&mut reader, b"nd\n");
         assert_eq!(frames, [vec!["@@a", "three"]]);
+    }
+
+    #[test]
+    fn fragmented_frames_preserve_empty_lines_and_replace_invalid_utf8() {
+        let mut reader = FrameReader::default();
+        assert!(push(&mut reader, b"\nname \xc3").is_empty());
+        assert_eq!(
+            push(&mut reader, b"\xb6\xff\r\r\n@@end\n@@end\n"),
+            [vec!["", "name ö�\r"], vec![]]
+        );
     }
 
     #[test]

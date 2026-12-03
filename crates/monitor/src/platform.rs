@@ -31,7 +31,7 @@ impl Platform {
         }
     }
 
-    pub(crate) fn parse(&self, frame: &[String]) -> Reading {
+    pub(crate) fn parse(&self, frame: &str) -> Reading {
         match self {
             Self::Linux => linux::parse(frame),
             Self::LinuxContainer => crate::container::parse(frame),

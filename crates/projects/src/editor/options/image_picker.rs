@@ -1,5 +1,9 @@
 //! Image draft, immediate local filtering and captured-host registry search.
-use super::registry_search::{RegistrySearchState, SearchKey, SearchStatus};
+use super::{
+    inventory::{ImageResult, Inventory},
+    registry_search::{RegistrySearchState, SearchKey, SearchStatus},
+    search::AsciiSearch,
+};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, IntoElement, Render, SharedString,
     Subscription, Window,
@@ -16,18 +20,85 @@ use gpui_kit::{
     px,
 };
 use nocterm_containers::{Engine, Image};
-use nocterm_project_providers::{
-    EngineInventory, ImageSearch, ImageSearchQuery, RegistryImage, WorkspaceImage,
-};
+use nocterm_project_providers::{ImageSearch, ImageSearchQuery, RegistryImage, WorkspaceImage};
 use nocterm_workspace_ports::ProjectCreationSource;
 use std::{sync::Arc, time::Duration};
 
 pub(super) struct ImageChanged;
 impl EventEmitter<ImageChanged> for ImagePicker {}
+pub(super) struct ImageSourceChanged;
+impl EventEmitter<ImageSourceChanged> for ImagePicker {}
 #[derive(Default)]
 struct LocalImages {
-    images: Vec<Image>,
-    error: Option<String>,
+    images: Option<Arc<ImageResult>>,
+    query: Option<String>,
+    matches: Vec<usize>,
+    loading: bool,
+}
+
+impl LocalImages {
+    fn replace(&mut self, images: Option<Arc<ImageResult>>) {
+        if let (Some(old), Some(new)) = (&self.images, &images)
+            && Arc::ptr_eq(old, new)
+        {
+            return;
+        }
+        self.images = images;
+        self.query = None;
+    }
+
+    fn filter(&mut self, query: &str) {
+        if self
+            .query
+            .as_deref()
+            .is_some_and(|previous| previous.eq_ignore_ascii_case(query.trim()))
+        {
+            return;
+        }
+        let mut search = AsciiSearch::new(query);
+        let images = self
+            .images
+            .as_deref()
+            .and_then(|images| images.as_ref().ok());
+        self.matches.clear();
+        self.matches.extend(
+            images
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter_map(|(index, image)| image_matches(image, &mut search).then_some(index))
+                .take(25),
+        );
+        self.query = Some(search.into_needle());
+    }
+
+    fn rows(&self) -> impl Iterator<Item = &Image> {
+        let images = self
+            .images
+            .as_deref()
+            .and_then(|images| images.as_ref().ok());
+        self.matches
+            .iter()
+            .filter_map(move |index| images.and_then(|images| images.get(*index)))
+    }
+
+    fn error(&self) -> Option<&nocterm_containers::ContainersError> {
+        self.images
+            .as_deref()
+            .and_then(|images| images.as_ref().err())
+    }
+}
+
+fn image_matches(image: &Image, search: &mut AsciiSearch) -> bool {
+    match (&image.repository, &image.tag) {
+        (Some(repository), Some(tag)) => {
+            search.contains(repository)
+                || search.contains(tag)
+                || search.contains_tagged(repository, tag)
+        }
+        (Some(repository), None) => search.contains(repository),
+        (None, tag) => search.contains(tag.as_deref().unwrap_or("")) || search.contains(&image.id),
+    }
 }
 pub(super) struct ImagePicker {
     source: ProjectCreationSource,
@@ -104,22 +175,13 @@ impl ImagePicker {
         }
         cx.notify();
     }
-    pub(super) fn inventory(&mut self, inventories: &[EngineInventory]) {
-        self.local = match inventories
-            .iter()
-            .find(|inventory| inventory.engine == self.engine)
-            .map(|inventory| &inventory.images)
-        {
-            Some(Ok(images)) => LocalImages {
-                images: images.clone(),
-                error: None,
-            },
-            Some(Err(error)) => LocalImages {
-                images: vec![],
-                error: Some(error.to_string()),
-            },
-            None => LocalImages::default(),
-        };
+    pub(super) fn shows_local_images(&self) -> bool {
+        self.is_custom() && self.results_source == 0
+    }
+
+    pub(super) fn inventory(&mut self, inventory: &Inventory, loading: bool) {
+        self.local.replace(inventory.images(self.engine));
+        self.local.loading = loading;
     }
     fn refresh(&mut self, cx: &mut Context<Self>) {
         let draft = self.input.read(cx).value().to_string();
@@ -184,36 +246,22 @@ impl ImagePicker {
         cx.notify();
     }
     fn local_images(
-        &self,
+        &mut self,
         height: gpui_kit::Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let query = self.input.read(cx).value().trim().to_ascii_lowercase();
-        let rows: Vec<_> = self
-            .local
-            .images
-            .iter()
-            .filter(|image| {
-                [
-                    image.repository.as_deref().unwrap_or(""),
-                    image.tag.as_deref().unwrap_or(""),
-                    &Self::reference(image),
-                ]
-                .iter()
-                .any(|text| text.to_ascii_lowercase().contains(&query))
-            })
-            .take(25)
-            .collect();
+        self.local.filter(&self.input.read(cx).value());
+        let error = self.local.error();
         v_flex()
             .w_full()
             .min_w_0()
             .gap_1()
-            .when_some(self.local.error.as_ref(), |view, error| {
+            .when_some(error, |view, error| {
                 view.child(
                     div()
                         .text_xs()
                         .text_color(cx.theme().muted_foreground)
-                        .child(error.clone()),
+                        .child(error.to_string()),
                 )
             })
             .child(
@@ -224,15 +272,31 @@ impl ImagePicker {
                     .min_w_0()
                     .max_h(height)
                     .overflow_y_scroll()
-                    .when(rows.is_empty() && self.local.error.is_none(), |view| {
+                    .when(self.local.loading, |view| {
                         view.child(
                             div()
+                                .id("project-local-images-loading")
+                                .test_support()
+                                .role(gpui_kit::Role::Status)
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("No matching local images. You can enter a full reference."),
+                                .child("Loading local images…"),
                         )
                     })
-                    .children(rows.into_iter().map(|image| {
+                    .when(
+                        !self.local.loading && self.local.matches.is_empty() && error.is_none(),
+                        |view| {
+                            view.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(
+                                        "No matching local images. You can enter a full reference.",
+                                    ),
+                            )
+                        },
+                    )
+                    .children(self.local.rows().map(|image| {
                         let reference = Self::reference(image);
                         self.image_row(
                             format!("project-local-image-{}", image.id),
@@ -301,8 +365,11 @@ impl ImagePicker {
             )
             .on_click(move |index, _, cx| {
                 let _ = owner.update(cx, |this, cx| {
-                    this.results_source = *index;
-                    cx.notify();
+                    if this.results_source != *index {
+                        this.results_source = *index;
+                        cx.emit(ImageSourceChanged);
+                        cx.notify();
+                    }
                 });
             })
     }
@@ -409,7 +476,11 @@ impl Render for ImagePicker {
                     .selected(std::mem::discriminant(&self.image) == std::mem::discriminant(&image))
                     .disabled(self.locked)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        let showed_local = this.shows_local_images();
                         this.image = image.clone();
+                        if showed_local != this.shows_local_images() {
+                            cx.emit(ImageSourceChanged);
+                        }
                         this.refresh(cx);
                         cx.emit(ImageChanged);
                         cx.notify();

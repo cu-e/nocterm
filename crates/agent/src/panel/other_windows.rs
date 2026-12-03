@@ -1,7 +1,7 @@
 //! The chats other windows hold, which this window's history lists without holding them.
 //!
-//! The runtime names them; each is observed so that its row follows it — its title, and the
-//! spinner while its agent works. Only weak handles are kept: a chat lives as long as its own
+//! The runtime names them; each is observed so that its row follows its title and working
+//! status. Only weak handles are kept: a chat lives as long as its own
 //! window keeps it. A burst of changes (a window adopting its saved chats) refreshes the list
 //! once.
 use super::AgentPanel;
@@ -47,7 +47,7 @@ impl OtherWindowChats {
             .iter()
             .filter_map(WeakEntity::upgrade)
             .filter(|chat| {
-                let chat = chat.read(cx);
+                let chat = chat.read_untracked(cx);
                 !chat.history_entries().is_empty()
                     || chat.archive_summary().is_some_and(|row| row.has_content)
             })

@@ -27,7 +27,7 @@ use super::{
     handshake::SessionSupport,
     remote_errors::{map_error_with, restore_error},
 };
-use crate::{mapping, models::Models, process};
+use crate::{lines::PromptHandoff, mapping, models::Models, process};
 
 /// How the agent reopens earlier sessions, if it can.
 #[derive(Clone, Copy)]
@@ -47,6 +47,7 @@ pub(super) struct Commands {
     fork_supported: bool,
     models: Arc<Mutex<Models>>,
     events: async_channel::Sender<AgentEvent>,
+    prompts: PromptHandoff,
 }
 impl Commands {
     pub(super) fn new(
@@ -57,6 +58,7 @@ impl Commands {
         support: SessionSupport,
         models: Arc<Mutex<Models>>,
         events: async_channel::Sender<AgentEvent>,
+        prompts: PromptHandoff,
     ) -> Self {
         let restore = if support.resume {
             Restore::Resume
@@ -75,6 +77,7 @@ impl Commands {
             fork_supported: support.fork,
             models,
             events,
+            prompts,
         }
     }
 }
@@ -180,12 +183,17 @@ impl AgentCommands for Commands {
     ) -> BoxFuture<'static, Result<PromptOutcome, AgentError>> {
         let connection = self.connection.clone();
         let secrets = self.secrets.clone();
+        let prompts = self.prompts.clone();
         async move {
-            let response = connection
-                .send_request(mapping::prompt(request))
-                .block_task()
-                .await
-                .map_err(|error| map_error_with(error, &secrets))?;
+            let result = match prompts.stage(mapping::prompt(request)) {
+                Ok(ticket) => {
+                    let result = connection.send_request(ticket).block_task().await;
+                    prompts.finish(ticket);
+                    result
+                }
+                Err(prompt) => connection.send_request(prompt).block_task().await,
+            };
+            let response = result.map_err(|error| map_error_with(error, &secrets))?;
             Ok(mapping::prompt_outcome(response)?)
         }
         .boxed()

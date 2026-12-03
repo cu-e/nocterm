@@ -270,6 +270,7 @@ mod owner {
             assert!(!groups.panel_is_open(&id(PANEL_B)));
             let transition = groups.activate(GroupKey::NAVIGATION, 1, cx).unwrap();
             assert_eq!(transition.visibility_changed(), None);
+            assert!(transition.selection_changed());
             assert_eq!(focused_panel(transition), second.focus_handle(cx));
             assert!(!groups.panel_is_open(&id(PANEL_A)));
             assert!(groups.panel_is_open(&id(PANEL_B)));
@@ -561,8 +562,16 @@ mod owner {
         with_window(cx, |window, cx| {
             let (mut groups, [_, second, _]) = shell(window, cx);
             groups.set_panel_available(&assistant_id(), true, window, cx);
+            groups.open_panel(&id(PANEL_B), cx).unwrap();
             let moved = LayoutPreset {
                 bar: Bar {
+                    left: vec![BarItem::Group {
+                        id: GroupId::new("navigation"),
+                        name: None,
+                        side: None,
+                        primary: true,
+                        members: vec![GroupEntry::Panel(id(PANEL_A))],
+                    }],
                     right: vec![BarItem::Group {
                         id: GroupId::new("assistant"),
                         name: None,
@@ -580,7 +589,15 @@ mod owner {
             let catalog = nocterm_plugin_model::PluginSet::from(
                 crate::plugin::catalog(&[TEST_CORE], &[&TEST_PLUGIN]).expect("valid"),
             );
-            groups.adopt(&resolve(&moved, &catalog, &BTreeSet::new()));
+            let changes = groups.follow(
+                &resolve(&moved, &catalog, &BTreeSet::new()),
+                None,
+                window,
+                cx,
+            );
+            assert!(changes.iter().any(PanelTransition::selection_changed));
+            assert!(groups.panel_is_open(&id(PANEL_A)));
+            assert!(!groups.panel_is_open(&id(PANEL_B)));
             let (host, ix, _) = groups.offered(&id(PANEL_B)).expect("offered");
             assert_eq!((host, ix), (GroupKey::ASSISTANT, 0));
             let (host, ix, _) = groups.offered(&assistant_id()).expect("offered");

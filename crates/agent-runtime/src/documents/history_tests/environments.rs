@@ -158,6 +158,119 @@ fn stale_claims_and_native_startup_cannot_acquire_the_replacement_account(cx: &m
     });
 }
 #[gpui::test]
+fn a_pending_history_hint_does_not_reload_a_replaced_account_lease(cx: &mut TestAppContext) {
+    let (base, _directory, repository, _, _) = contexts::scoped_fixture(cx);
+    let factory = ScriptedLocalAccountFactory::default();
+    let partition = partition(1, "alice");
+    factory.sign_in(partition.clone());
+    let original = bind(&base, &factory);
+    cx.run_until_parked();
+    let before = repository.operations().len();
+    let release = repository.block_next(StorageOperation::Catalog);
+    cx.update(|cx| original.history_changed(cx).unwrap());
+    cx.run_until_parked();
+    cx.update(|cx| original.history_changed(cx).unwrap());
+    factory.sign_in(partition);
+    let replacement = bind(&base, &factory);
+    assert!(original.check_current().is_err());
+    assert!(replacement.check_current().is_ok());
+    release.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(repository.operations().len() - before, 1);
+
+    cx.update(|cx| replacement.history_changed(cx).unwrap());
+    cx.run_until_parked();
+    assert_eq!(repository.operations().len() - before, 2);
+    assert!(cx.update(|cx| replacement.catalog_snapshot(cx)).is_some());
+}
+
+#[gpui::test]
+fn cache_publication_history_hints_coalesce_and_show_the_latest_rows(cx: &mut TestAppContext) {
+    let (base, _directory, repository, _, _) = contexts::scoped_fixture(cx);
+    let factory = ScriptedLocalAccountFactory::default();
+    factory.sign_in(partition(1, "alice"));
+    let handle = bind(&base, &factory);
+    cx.run_until_parked();
+    let before = repository.operations().len();
+    let release = repository.block_next(StorageOperation::CachedCatalog);
+    cx.update(|cx| handle.history_cache_changed(cx).unwrap());
+    cx.run_until_parked();
+    repository
+        .seed_chat(&chat(&handle, "Published").metadata)
+        .unwrap();
+    cx.update(|cx| {
+        handle.history_cache_changed(cx).unwrap();
+        handle.history_cache_changed(cx).unwrap();
+    });
+    release.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        &repository.operations()[before..],
+        &[
+            StorageOperation::CachedCatalog,
+            StorageOperation::CachedCatalog
+        ],
+    );
+    cx.update(|cx| {
+        assert_eq!(
+            handle.catalog_snapshot(cx).unwrap().rows()[0].title(),
+            "Published"
+        );
+    });
+}
+
+#[gpui::test]
+fn cache_publication_history_hints_preserve_a_pending_remote_refresh(cx: &mut TestAppContext) {
+    let (base, _directory, repository, _, _) = contexts::scoped_fixture(cx);
+    let factory = ScriptedLocalAccountFactory::default();
+    factory.sign_in(partition(1, "alice"));
+    let handle = bind(&base, &factory);
+    cx.run_until_parked();
+    let before = repository.operations().len();
+    let release = repository.block_next(StorageOperation::CachedCatalog);
+    cx.update(|cx| handle.history_cache_changed(cx).unwrap());
+    cx.run_until_parked();
+    cx.update(|cx| {
+        handle.history_cache_changed(cx).unwrap();
+        handle.history_changed(cx).unwrap();
+        handle.history_cache_changed(cx).unwrap();
+    });
+    release.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        &repository.operations()[before..],
+        &[StorageOperation::CachedCatalog, StorageOperation::Catalog],
+    );
+}
+
+#[gpui::test]
+fn a_cache_publication_does_not_inherit_a_replaced_accounts_refresh(cx: &mut TestAppContext) {
+    let (base, _directory, repository, _, _) = contexts::scoped_fixture(cx);
+    let factory = ScriptedLocalAccountFactory::default();
+    let partition = partition(1, "alice");
+    factory.sign_in(partition.clone());
+    let original = bind(&base, &factory);
+    cx.run_until_parked();
+    let before = repository.operations().len();
+    let release = repository.block_next(StorageOperation::CachedCatalog);
+    cx.update(|cx| original.history_cache_changed(cx).unwrap());
+    cx.run_until_parked();
+    cx.update(|cx| original.history_changed(cx).unwrap());
+    factory.sign_in(partition);
+    let replacement = bind(&base, &factory);
+    cx.update(|cx| replacement.history_cache_changed(cx).unwrap());
+    release.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        &repository.operations()[before..],
+        &[
+            StorageOperation::CachedCatalog,
+            StorageOperation::CachedCatalog
+        ],
+    );
+}
+
+#[gpui::test]
 fn all_account_context_views_consume_one_installation_catalog_budget(cx: &mut TestAppContext) {
     let (base, _directory, repository, _, _) = contexts::scoped_fixture(cx);
     cx.run_until_parked();

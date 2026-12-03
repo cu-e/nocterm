@@ -1,4 +1,5 @@
 use super::*;
+use futures::FutureExt as _;
 use nocterm_session::{DirEntry, FsError, FsFuture};
 use std::collections::HashMap;
 
@@ -24,15 +25,25 @@ fn entry(name: &str, kind: EntryKind, size: u64) -> DirEntry {
 }
 
 fn walk(fs: TreeFs, root: &str, policy: Policy) -> Statistics {
-    let progress = Arc::new(Mutex::new(Statistics::default()));
-    futures::executor::block_on(scan_remote(
-        Arc::new(fs),
-        root.into(),
-        policy,
-        CancelFlag::default(),
-        progress.clone(),
-    ));
-    progress.lock().clone()
+    let fs = Arc::new(fs);
+    let (path, rows) =
+        futures::executor::block_on(crate::remote::listing(fs.clone(), Some(root.into()))).unwrap();
+    let mut browser = crate::remote::Browser::default();
+    let generation = browser.begin();
+    assert!(browser.finish(generation, Ok((path, rows))));
+    let (publisher, mut updates) = updates();
+    futures::executor::block_on(async {
+        scan_remote(
+            fs,
+            root.into(),
+            browser.scan_entries(),
+            policy,
+            CancelFlag::default(),
+            publisher,
+        )
+        .await;
+        updates.next().await.unwrap()
+    })
 }
 
 #[test]
@@ -81,6 +92,56 @@ fn remote_walk_stops_at_the_entry_limit() {
 }
 
 #[test]
+fn remote_walk_applies_the_limit_in_server_order_despite_display_sorting() {
+    let fs = TreeFs(HashMap::from([(
+        "/srv",
+        vec![
+            entry("z", EntryKind::File, 7),
+            entry("a", EntryKind::File, 11),
+        ],
+    )]));
+    let mut policy = Policy::remote(&IndexingSettings::default());
+    policy.max_entries = 1;
+    let statistics = walk(fs, "/srv", policy);
+    assert_eq!((statistics.files, statistics.bytes), (1, 7));
+    assert!(statistics.errors[0].contains("statistics entries"));
+}
+
+#[test]
+#[ignore = "manual timing of a remote listing and its recursive statistics"]
+fn measure_remote_listing_and_root_statistics() {
+    use std::io::Write as _;
+
+    for count in [32, 32_768] {
+        let entries: Vec<_> = (0..count)
+            .rev()
+            .map(|index| entry(&format!("Entry-{index:05}"), EntryKind::File, 7))
+            .collect();
+        let mut policy = Policy::remote(&IndexingSettings::default());
+        policy.max_entries = count;
+        let mut durations = Vec::new();
+        for _ in 0..10 {
+            let fs = TreeFs(HashMap::from([("/srv", entries.clone())]));
+            let start = Instant::now();
+            let statistics = walk(fs, "/srv", policy.clone());
+            durations.push(start.elapsed());
+            assert!(statistics.complete);
+            assert!(statistics.errors.is_empty());
+            assert_eq!(statistics.files, count as u64);
+            assert_eq!(statistics.bytes, 7 * count as u64);
+        }
+        durations.sort_unstable();
+        writeln!(
+            std::io::stdout().lock(),
+            "{count} remote files, listing and scan p50={:?}, max={:?}",
+            durations[durations.len() / 2],
+            durations.last().unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
 fn home_root_and_disabled_folders_are_not_counted() {
     let settings = IndexingSettings::default();
     let home = Path::new("/home/u");
@@ -121,14 +182,39 @@ fn shallow_statistics_count_only_the_listing_and_say_why() {
 #[test]
 fn counter_restart_cancels_the_previous_walk() {
     let mut counter = Counter::default();
-    let (first, progress) = counter.restart();
-    progress.lock().files = 4;
-    assert!(counter.poll());
-    assert_eq!(counter.shown.files, 4);
-    let (second, _) = counter.restart();
+    let first = counter.restart();
+    assert!(counter.apply(Statistics {
+        files: 4,
+        ..Default::default()
+    }));
+    assert_eq!(counter.shown().files, 4);
+    let second = counter.restart();
     assert!(first.is_cancelled());
     assert!(!second.is_cancelled());
-    assert_eq!(counter.shown, Statistics::default());
+    assert_eq!(counter.shown(), &Statistics::default());
     drop(counter);
     assert!(second.is_cancelled(), "dropping cancels");
+}
+
+#[test]
+fn scan_publications_coalesce_and_finish_without_a_timer() {
+    let (publisher, mut updates) = updates();
+    assert!(updates.next().now_or_never().is_none());
+    for files in 1..=1_000 {
+        publisher.publish(Statistics {
+            files,
+            ..Default::default()
+        });
+    }
+    let statistics = updates.next().now_or_never().unwrap().unwrap();
+    assert_eq!(statistics.files, 1_000);
+    assert!(updates.next().now_or_never().is_none());
+
+    publisher.fail("unreadable folder".into());
+    drop(publisher);
+    let statistics = updates.next().now_or_never().unwrap().unwrap();
+    assert_eq!(statistics.files, 1_000);
+    assert_eq!(statistics.errors, ["unreadable folder"]);
+    assert!(statistics.complete);
+    assert_eq!(updates.next().now_or_never(), Some(None));
 }
