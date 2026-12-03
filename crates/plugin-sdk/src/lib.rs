@@ -80,7 +80,7 @@ pub mod api {
 use api::{Effects, Event, View};
 
 /// A code plugin. The host makes one value per instance with `Default` and calls it for every
-/// contribution of the package; [`Cx::local`] says which. A trap or a fault drops the value, and
+/// contribution of the package; `cx.local()` says which. A trap or a fault drops the value, and
 /// the next call starts again from `Default`.
 pub trait Plugin: Default {
     /// Draws the contribution `cx.local()`.
