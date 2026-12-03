@@ -56,6 +56,7 @@ pub(super) struct Group {
     cells: usize,
     bytes: usize,
     reusable: bool,
+    recognition: Option<Recognition>,
 }
 
 impl Group {
@@ -82,20 +83,30 @@ pub(super) fn next_group(frame: &Frame, start: u16) -> Range<u16> {
     start..end
 }
 
+#[derive(Default)]
+pub(super) struct Scratch {
+    text: String,
+    positions: Vec<(usize, usize)>,
+}
+
 pub(super) fn scan(
     frame: &Frame,
     rows: Range<u16>,
     key: GroupKey,
     budget: &mut Budget,
+    scratch: &mut Scratch,
+    previous: Option<Group>,
 ) -> Option<Group> {
     let mut group = Group {
         spans: Vec::new(),
         cells: 0,
         bytes: 0,
         reusable: true,
+        recognition: None,
     };
-    let mut text = String::new();
-    let mut positions = Vec::new();
+    let Scratch { text, positions } = scratch;
+    text.clear();
+    positions.clear();
     let cols = usize::from(frame.size.cols);
     let origin = usize::from(rows.start) * cols;
     let mut marks = frame.combining[frame.combining.partition_point(|(i, _)| *i < origin)..]
@@ -108,6 +119,9 @@ pub(super) fn scan(
         let end = if wraps(frame, row) {
             cells.len()
         } else {
+            if frame.occupied_rows.get(usize::from(row)) == Some(&false) {
+                continue;
+            }
             cells
                 .iter()
                 .rposition(|cell| cell.ch != ' ' || cell.spacer)
@@ -139,46 +153,72 @@ pub(super) fn scan(
                 group.reusable = false;
                 return Some(group);
             }
-            positions.push((text.len(), index));
+            if plain(cell) {
+                positions.push((text.len(), index));
+            }
             text.push(ch);
             text.push_str(marks);
             budget.bytes -= len;
             group.bytes += len;
         }
     }
-    group.spans = recognize(&text, &positions, frame, origin, key);
+    if !positions.is_empty() {
+        let cached = previous.and_then(|old| {
+            let recognition = old.recognition?;
+            (recognition.text.as_ref() == text).then_some((recognition, old.spans))
+        });
+        let (recognition, mut spans) =
+            cached.unwrap_or_else(|| (Recognition::new(text, key), Vec::new()));
+        spans.clear();
+        recognition.project(positions, origin, &mut spans);
+        group.spans = spans;
+        group.recognition = Some(recognition);
+    }
     Some(group)
 }
 
-fn recognize(
-    text: &str,
-    positions: &[(usize, usize)],
-    frame: &Frame,
-    origin: usize,
-    key: GroupKey,
-) -> Vec<Span> {
-    let mut roles = vec![None; text.len()];
-    for token in rules::recognize(text, key.start_complete, key.end_complete) {
-        for slot in &mut roles[token.start..token.end] {
-            if slot.is_none() {
-                *slot = Some(token.role);
+struct Recognition {
+    text: Box<str>,
+    roles: Box<[Option<Role>]>,
+}
+
+impl Recognition {
+    fn new(text: &str, key: GroupKey) -> Self {
+        let tokens = rules::recognize(text, key.start_complete, key.end_complete);
+        let mut roles = Vec::new();
+        if !tokens.is_empty() {
+            roles.resize(text.len(), None);
+            for token in tokens {
+                for slot in &mut roles[token.start..token.end] {
+                    if slot.is_none() {
+                        *slot = Some(token.role);
+                    }
+                }
+            }
+        }
+        Self {
+            text: text.into(),
+            roles: roles.into_boxed_slice(),
+        }
+    }
+
+    fn project(&self, positions: &[(usize, usize)], origin: usize, spans: &mut Vec<Span>) {
+        if self.roles.is_empty() {
+            return;
+        }
+        for &(start, index) in positions {
+            if let Some(role) = self.roles[start]
+                && !push(
+                    spans,
+                    (index - origin) as u32,
+                    (index - origin + 1) as u32,
+                    role,
+                )
+            {
+                break;
             }
         }
     }
-    let mut spans = Vec::new();
-    for &(start, index) in positions {
-        if let Some(role) = roles[start].filter(|_| plain(&frame.cells[index]))
-            && !push(
-                &mut spans,
-                (index - origin) as u32,
-                (index - origin + 1) as u32,
-                role,
-            )
-        {
-            break;
-        }
-    }
-    spans
 }
 
 fn push(spans: &mut Vec<Span>, start: u32, end: u32, role: Role) -> bool {

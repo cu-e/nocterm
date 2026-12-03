@@ -2,6 +2,13 @@
 use super::{Terminal, TerminalEvent};
 use gpui_kit::Context;
 
+pub(super) struct OutputState {
+    paint: u64,
+    search: u64,
+    modes: nocterm_vt::Modes,
+    input_error: bool,
+}
+
 impl Terminal {
     pub(super) fn apply_session_batch(
         &mut self,
@@ -24,17 +31,10 @@ impl Terminal {
         if self.input.advance_integration(&bytes) {
             cx.emit(TerminalEvent::Changed);
         }
-        let alt_screen = self.emulator().modes().alt_screen;
+        let before = self.output_state();
         let effects = self.screen.advance(&bytes);
-        self.apply(effects, cx);
-        if self.emulator().modes().alt_screen != alt_screen {
-            // Panels cache command availability. Screen output by itself is
-            // visual; entering or leaving a full-screen program changes it.
-            cx.emit(TerminalEvent::Changed);
-        }
+        self.publish_output(before, effects, cx);
         self.schedule_sync(cx);
-        self.refresh_find(cx);
-        self.emit_output(cx);
     }
     /// Paints the screen the host holds. The bytes are a picture, not output of
     /// the program: they are not recorded, and the decoder starts afresh so a
@@ -123,5 +123,40 @@ impl Terminal {
     }
     pub(super) fn refresh_find(&mut self, cx: &mut Context<Self>) {
         self.screen.refresh_find(cx);
+    }
+
+    pub(super) fn output_state(&self) -> OutputState {
+        let emulator = self.emulator();
+        OutputState {
+            paint: emulator.paint_generation(),
+            search: emulator.search_generation(),
+            modes: emulator.modes(),
+            input_error: self.input.has_input_error(),
+        }
+    }
+
+    pub(super) fn publish_output(
+        &mut self,
+        before: OutputState,
+        effects: Vec<nocterm_vt::Effect>,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply(effects, cx);
+        let after = self.output_state();
+        if before.modes.alt_screen != after.modes.alt_screen {
+            // Panels cache command availability across full-screen transitions.
+            cx.emit(TerminalEvent::Changed);
+        }
+        let revision = self.display_revision();
+        if before.search != after.search {
+            self.refresh_find(cx);
+        }
+        if before.paint != after.paint {
+            if revision == self.display_revision() {
+                self.emit_output(cx);
+            }
+        } else if before.modes != after.modes || before.input_error != after.input_error {
+            cx.emit(TerminalEvent::InputChanged);
+        }
     }
 }

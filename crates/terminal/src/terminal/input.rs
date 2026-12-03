@@ -3,9 +3,8 @@ use crate::file_drop::FileDropError;
 
 use super::{Terminal, TerminalEvent};
 use crate::credentials::answering_credential;
-use gpui_kit::{App, Context};
+use gpui_kit::{App, Context, Task};
 use nocterm_session::{CredentialStoreError, HostKeyDecision, Prompt, Secret, SecretRequest};
-use nocterm_vt::encode_paste;
 use nocterm_workspace::{LiveCommandLease, LocalDirectoryError, TerminalError};
 use std::{
     path::Path,
@@ -16,8 +15,11 @@ use std::{
 };
 
 use nocterm_session::{Charset, TextEncodingError};
-use nocterm_vt::{Modes, ShellIntegration, TextCodec};
+use nocterm_vt::{Modes, ShellInput, ShellIntegration, TextCodec};
 use std::cell::RefCell;
+
+mod clipboard;
+use clipboard::{ClipboardQueue, ClipboardRead, clipboard_text, take_ready_read};
 
 #[derive(Clone, Copy)]
 enum SubmissionPolicy {
@@ -25,9 +27,16 @@ enum SubmissionPolicy {
     Agent,
     Protocol,
 }
+#[derive(Clone, Copy)]
+enum InputPresentation {
+    None,
+    Edit,
+    FileDrop,
+}
 struct PreparedInput {
     bytes: Vec<u8>,
     policy: SubmissionPolicy,
+    presentation: InputPresentation,
 }
 
 #[derive(Default)]
@@ -53,6 +62,7 @@ pub(super) struct TerminalInput {
     input_error: RefCell<Option<String>>,
     integration: RefCell<ShellIntegration>,
     agent: RefCell<AgentInput>,
+    clipboard: RefCell<ClipboardQueue>,
     shell_program: String,
     shell_syntax: Option<nocterm_workspace::ShellSyntax>,
 }
@@ -64,6 +74,7 @@ impl TerminalInput {
             input_error: RefCell::default(),
             integration: RefCell::default(),
             agent: RefCell::default(),
+            clipboard: RefCell::default(),
             shell_program: String::new(),
             shell_syntax: None,
         }
@@ -90,8 +101,12 @@ impl TerminalInput {
         self.shell_syntax = syntax;
     }
     pub(super) fn revoke(&self) {
+        self.cancel_clipboard();
         self.agent.borrow_mut().revoke();
         *self.integration.borrow_mut() = ShellIntegration::default();
+    }
+    pub(super) fn cancel_clipboard(&self) {
+        self.clipboard.borrow_mut().clear();
     }
     pub(super) fn decode(&mut self, bytes: &[u8], last: bool) -> Vec<u8> {
         self.codec.decode(bytes, last)
@@ -107,8 +122,18 @@ impl TerminalInput {
             .clone()
             .or_else(|| self.input_error.borrow().clone())
     }
+    pub(super) fn has_input_error(&self) -> bool {
+        self.input_error.borrow().is_some()
+    }
     pub(super) fn set_text_error(&mut self, error: Option<String>) {
         self.text_error = error;
+    }
+    fn record_encoding(
+        &mut self,
+        prepared: Result<PreparedInput, TextEncodingError>,
+    ) -> Option<PreparedInput> {
+        self.set_text_error(prepared.as_ref().err().map(ToString::to_string));
+        prepared.ok()
     }
     fn shell_syntax(&self) -> Option<nocterm_workspace::ShellSyntax> {
         self.shell_syntax
@@ -151,6 +176,7 @@ impl TerminalInput {
         Ok(PreparedInput {
             bytes: self.codec.encode(&format!("{command}\r"))?,
             policy: SubmissionPolicy::User,
+            presentation: InputPresentation::None,
         })
     }
     fn prepare_agent(
@@ -186,6 +212,7 @@ impl TerminalInput {
         Ok(PreparedInput {
             bytes: self.codec.encode(&text)?,
             policy: SubmissionPolicy::Agent,
+            presentation: InputPresentation::None,
         })
     }
     fn prepare_paste(
@@ -193,30 +220,39 @@ impl TerminalInput {
         text: &str,
         execute: bool,
         modes: Modes,
-    ) -> Result<PreparedInput, TerminalError> {
-        let mut paste = encode_paste(text, modes);
-        if execute {
-            paste.push(b'\r');
-        }
-        let text = std::str::from_utf8(&paste)?;
+        presentation: InputPresentation,
+    ) -> Result<PreparedInput, TextEncodingError> {
+        Ok(PreparedInput {
+            bytes: self.codec.encode_paste(text, modes, execute)?,
+            policy: SubmissionPolicy::User,
+            presentation,
+        })
+    }
+    fn prepare_text(
+        &self,
+        text: &str,
+        presentation: InputPresentation,
+    ) -> Result<PreparedInput, TextEncodingError> {
         Ok(PreparedInput {
             bytes: self.codec.encode(text)?,
             policy: SubmissionPolicy::User,
+            presentation,
         })
     }
-    fn prepare_text(&self, text: &str) -> Result<PreparedInput, TextEncodingError> {
-        Ok(PreparedInput {
-            bytes: self.codec.encode(text)?,
-            policy: SubmissionPolicy::User,
-        })
-    }
-    fn commit_submission(&self, prepared: &PreparedInput, accepted: bool) {
-        if accepted && !matches!(prepared.policy, SubmissionPolicy::Protocol) {
-            self.integration.borrow_mut().input(&prepared.bytes);
+    fn submit(&self, session: &nocterm_session::Session, prepared: PreparedInput) -> bool {
+        let input = (!matches!(prepared.policy, SubmissionPolicy::Protocol))
+            .then(|| ShellInput::classify(&prepared.bytes));
+        let accepted = session.input(prepared.bytes);
+        if accepted && let Some(input) = input {
+            self.integration.borrow_mut().admit_input(input);
             if matches!(prepared.policy, SubmissionPolicy::User) {
                 self.agent.borrow_mut().revoke();
             }
         }
+        self.record_admission(accepted);
+        accepted
+    }
+    fn record_admission(&self, accepted: bool) {
         *self.input_error.borrow_mut() = if accepted {
             None
         } else {
@@ -235,12 +271,14 @@ impl Terminal {
     pub fn change_directory(
         &mut self,
         path: &Path,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> Result<(), LocalDirectoryError> {
         if !self.is_local() || !self.is_connected() {
             return Err(LocalDirectoryError::NotConnectedLocal);
         }
-        let _ = cx;
+        if self.input.clipboard.borrow().pending() {
+            return Err(LocalDirectoryError::QueueFull);
+        }
         let prepared = self
             .input
             .prepare_directory(path, self.emulator().modes().alt_screen)?;
@@ -258,8 +296,6 @@ impl Terminal {
         self.input.shell_program()
     }
 
-    // ── Input ────────────────────────────────────────────────────────────────
-
     pub(crate) fn agent_prompt_state(&self) -> (Option<bool>, bool) {
         self.input.prompt_state()
     }
@@ -272,6 +308,9 @@ impl Terminal {
     ) -> Result<(), TerminalError> {
         if !self.is_connected() || self.prompt().is_some() {
             return Err(TerminalError::Unavailable);
+        }
+        if self.input.clipboard.borrow().pending() {
+            return Err(TerminalError::InputQueueRejected);
         }
         let prepared =
             self.input
@@ -314,37 +353,146 @@ impl Terminal {
         } else {
             SubmissionPolicy::Protocol
         };
-        self.submit_prepared(PreparedInput { bytes, policy })
+        self.submit_prepared(PreparedInput {
+            bytes,
+            policy,
+            presentation: InputPresentation::None,
+        })
     }
     fn submit_prepared(&self, prepared: PreparedInput) -> bool {
         if !self.is_connected() {
             return false;
         }
+        if matches!(prepared.policy, SubmissionPolicy::User)
+            && self.input.clipboard.borrow().pending()
+        {
+            let accepted = self.input.clipboard.borrow_mut().enqueue(prepared);
+            self.input.record_admission(accepted);
+            return accepted;
+        }
+        self.submit_to_session(prepared)
+    }
+
+    fn submit_to_session(&self, prepared: PreparedInput) -> bool {
         let Some(session) = self.lifecycle.session() else {
             return false;
         };
-        let accepted = session.input(prepared.bytes.clone());
-        self.input.commit_submission(&prepared, accepted);
-        accepted
+        self.input.submit(session, prepared)
     }
 
     /// Encodes only user text. Protocol replies and mouse messages use send unchanged.
     pub fn send_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        self.submit_user_text(self.input.prepare_text(text, InputPresentation::None), cx)
+    }
+
+    pub(crate) fn edit_text(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
+        self.submit_user_text(self.input.prepare_text(text, InputPresentation::Edit), cx)
+    }
+
+    pub(crate) fn paste_clipboard(
+        &mut self,
+        mut read: Task<ClipboardRead>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_connected() || self.prompt().is_some() {
+            return;
+        }
+        let modes = self.emulator().modes();
+        if let Some(result) = take_ready_read(&mut read) {
+            if let Some(item) = result.ok().flatten()
+                && let Some(text) = clipboard_text(&item)
+            {
+                let prepared =
+                    self.input
+                        .prepare_paste(&text, false, modes, InputPresentation::Edit);
+                self.submit_user_text(prepared, cx);
+            }
+            return;
+        }
+        if !self.input.clipboard.borrow_mut().begin(|id| {
+            cx.spawn(async move |this, cx| {
+                let result = read.await;
+                let _ = this.update(cx, |terminal, cx| {
+                    terminal.finish_clipboard(id, modes, result, cx)
+                });
+            })
+        }) {
+            self.input.record_admission(false);
+            cx.emit(TerminalEvent::Changed);
+        }
+    }
+
+    fn finish_clipboard(
+        &mut self,
+        id: u64,
+        modes: Modes,
+        result: ClipboardRead,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.input.clipboard.borrow().contains(id) {
+            return;
+        }
         let previous = self.text_error();
-        let accepted = match self.input.prepare_text(text) {
-            Ok(prepared) => {
-                self.input.set_text_error(None);
-                self.submit_prepared(prepared)
+        let prepared = result
+            .ok()
+            .flatten()
+            .as_ref()
+            .and_then(clipboard_text)
+            .and_then(|text| {
+                let prepared =
+                    self.input
+                        .prepare_paste(&text, false, modes, InputPresentation::Edit);
+                self.input.record_encoding(prepared)
+            });
+        let admitted = self.input.clipboard.borrow_mut().resolve(id, prepared);
+        loop {
+            let input = self.input.clipboard.borrow_mut().pop_ready();
+            let Some(input) = input else { break };
+            let presentation = input.presentation;
+            if self.submit_to_session(input) {
+                self.present_input(presentation, cx);
             }
-            Err(error) => {
-                self.input.set_text_error(Some(error.to_string()));
-                false
-            }
-        };
+        }
+        if !admitted {
+            self.input.record_admission(false);
+        }
+        if previous != self.text_error() {
+            cx.emit(TerminalEvent::Changed);
+        }
+    }
+
+    fn submit_user_text(
+        &mut self,
+        prepared: Result<PreparedInput, TextEncodingError>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let previous = self.text_error();
+        let accepted = self
+            .input
+            .record_encoding(prepared)
+            .is_some_and(|prepared| self.submit_presented(prepared, cx));
         if previous != self.text_error() {
             cx.emit(TerminalEvent::Changed);
         }
         accepted
+    }
+
+    fn submit_presented(&mut self, prepared: PreparedInput, cx: &mut Context<Self>) -> bool {
+        let presentation = prepared.presentation;
+        let pending = self.input.clipboard.borrow().pending();
+        let accepted = self.submit_prepared(prepared);
+        if accepted && !pending {
+            self.present_input(presentation, cx);
+        }
+        accepted
+    }
+
+    fn present_input(&mut self, presentation: InputPresentation, cx: &mut Context<Self>) {
+        match presentation {
+            InputPresentation::None => {}
+            InputPresentation::Edit => self.prepare_input(cx),
+            InputPresentation::FileDrop => self.complete_native_paste(cx),
+        }
     }
 
     /// Paste a user-selected snippet in one transport submission. Shell integration
@@ -375,7 +523,7 @@ impl Terminal {
         } else {
             text
         };
-        self.send_paste(text, execute, cx)
+        self.send_paste(text, execute, InputPresentation::None, cx)
     }
 
     /// Explorer drops follow native paste, including programs in the alternate screen.
@@ -390,7 +538,7 @@ impl Terminal {
         if text.is_empty() || text.len() > 256 * 1024 || text.chars().any(char::is_control) {
             return Err(FileDropError::UnsafeSelection);
         }
-        self.send_paste(text, false, cx)
+        self.send_paste(text, false, InputPresentation::FileDrop, cx)
             .map_err(FileDropError::from)
     }
 
@@ -398,12 +546,13 @@ impl Terminal {
         &mut self,
         text: &str,
         execute: bool,
+        presentation: InputPresentation,
         cx: &mut Context<Self>,
     ) -> Result<(), TerminalError> {
-        let prepared = self
-            .input
-            .prepare_paste(text, execute, self.emulator().modes())?;
-        if !self.submit_prepared(prepared) {
+        let prepared =
+            self.input
+                .prepare_paste(text, execute, self.emulator().modes(), presentation)?;
+        if !self.submit_presented(prepared, cx) {
             return Err(TerminalError::PasteQueueRejected);
         }
         cx.emit(TerminalEvent::Changed);

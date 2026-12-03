@@ -193,7 +193,7 @@ impl TerminalElement {
         self.view.update(cx, |view, cx| view.sync_cursor_clock(cx));
 
         self.cache.update_highlights(
-            self.terminal.read(cx).emulator().generation(),
+            self.terminal.read(cx).emulator().paint_generation(),
             self.style.semantic_highlighting,
         );
 
@@ -231,6 +231,7 @@ impl TerminalElement {
 
         {
             let frame = self.frame();
+            let find_highlight = cx.theme().warning.opacity(0.35);
             for row in 0..frame.size.rows {
                 let cells = frame.row(row);
                 paint_runs(window, &layout.geometry, row, cells, |cell| {
@@ -238,7 +239,7 @@ impl TerminalElement {
                     (background != colors.background).then_some(background)
                 });
                 paint_runs(window, &layout.geometry, row, cells, |cell| {
-                    cell.search_hit.then_some(cx.theme().warning.opacity(0.35))
+                    cell.search_hit.then_some(find_highlight)
                 });
                 paint_runs(window, &layout.geometry, row, cells, |cell| {
                     cell.selected.then_some(colors.selection)
@@ -248,6 +249,9 @@ impl TerminalElement {
             self.paint_gutter(&frame, &layout, window, cx);
             let block = self.paint_cursor(&frame, &layout, window);
             for row in 0..frame.size.rows {
+                if frame.occupied_rows.get(usize::from(row)) == Some(&false) {
+                    continue;
+                }
                 let block_col = block.filter(|at| at.row == row).map(|at| at.col);
                 paint_text(
                     row,

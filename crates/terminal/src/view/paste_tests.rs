@@ -4,6 +4,26 @@ use super::*;
 use gpui_kit::{TestAppContext, base::TestSupportExt as _, px, test::TestWindowExt as _};
 use nocterm_session::Event;
 
+#[gpui_kit::test]
+fn clipboard_paste_preserves_multiple_text_entries_and_keeps_escapes_inside_brackets(
+    cx: &mut TestAppContext,
+) {
+    let (handle, _, transport) = fixture(cx);
+    emit(cx, &transport, 0, Event::Output(b"\x1b[?2004h".to_vec()));
+    let driver = scripted_driver(&transport, 0);
+    drain(&driver);
+    cx.update_window(handle, |_, window, cx| {
+        let mut item = ClipboardItem::new_string_with_metadata("á\n".into(), "ignored".into());
+        item.entries
+            .extend(ClipboardItem::new_string("\x1b[201~🌙".into()).entries);
+        cx.write_to_clipboard(item);
+        window.dispatch_action(Box::new(native_input::Paste), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(drain(&driver), ["\x1b[200~á\n[201~🌙\x1b[201~".as_bytes()]);
+}
+
 struct DropHarness {
     view: Entity<TerminalView>,
     files: FileDrag,
@@ -50,7 +70,7 @@ fn native_file_drop_inserts_literal_paths_once_without_enter(cx: &mut TestAppCon
     cx.update_window(handle, |_, window, cx| {
         window.replace_root(cx, |_, _| DropHarness {
             view: view.clone(),
-            files: FileDrag::Local(vec!["/tmp/a b".into(), "/tmp/資料's".into()]),
+            files: FileDrag::Local(vec!["/tmp/a b".into(), "/tmp/資料's".into()].into()),
         });
         window.render_frame(cx);
         window.drag_to("test-file-source", "terminal-drop-target", cx);
@@ -90,7 +110,7 @@ fn remote_shell_launch_override_controls_quote_style_for_local_source(cx: &mut T
     drain(&driver);
     cx.update_window(handle, |_, window, cx| {
         view.update(cx, |view, cx| {
-            view.drop_files(&FileDrag::Local(vec!["/a'b".into()]), window, cx)
+            view.drop_files(&FileDrag::Local(vec!["/a'b".into()].into()), window, cx)
         });
     })
     .unwrap();
@@ -103,7 +123,7 @@ fn native_remote_source_drop_uses_paths_and_focuses_receiving_terminal(cx: &mut 
     let driver = scripted_driver(&transport, 0);
     drain(&driver);
     let files = FileDrag::Remote(nocterm_workspace::RemoteFileDrag {
-        sources: vec!["/remote/a b".into(), "/remote/資料's".into()],
+        sources: vec!["/remote/a b".into(), "/remote/資料's".into()].into(),
         host: nocterm_session::HostAddress::direct(nocterm_session::Target::new(
             "other-user",
             "other-host",
@@ -141,7 +161,7 @@ fn native_non_utf8_path_rejects_whole_drop_with_notice(cx: &mut TestAppContext) 
     cx.update_window(handle, |_, window, cx| {
         window.replace_root(cx, |_, _| DropHarness {
             view: view.clone(),
-            files: FileDrag::Local(vec!["/tmp/valid-first".into(), invalid]),
+            files: FileDrag::Local(vec!["/tmp/valid-first".into(), invalid].into()),
         });
         window.render_frame(cx);
         window.drag_to("test-file-source", "terminal-drop-target", cx);
@@ -266,7 +286,7 @@ fn program_fixture_via(
     cx.update_window(handle, |_, window, cx| {
         window.replace_root(cx, |_, _| DropHarness {
             view: view.clone(),
-            files: FileDrag::Local(vec!["/tmp/a'b 資料".into()]),
+            files: FileDrag::Local(vec!["/tmp/a'b 資料".into()].into()),
         });
         window.render_frame(cx);
     })
@@ -309,7 +329,7 @@ fn native_container_wrapper_uses_explicit_receiving_syntax_and_keeps_state_guard
             );
             cx.update_window(handle, |_, window, cx| {
                 view.update(cx, |view, cx| {
-                    view.drop_files(&FileDrag::Local(vec!["/blocked".into()]), window, cx)
+                    view.drop_files(&FileDrag::Local(vec!["/blocked".into()].into()), window, cx)
                 });
             })
             .unwrap();
@@ -324,7 +344,7 @@ fn native_container_wrapper_uses_explicit_receiving_syntax_and_keeps_state_guard
             );
             cx.update_window(handle, |_, window, cx| {
                 view.update(cx, |view, cx| {
-                    view.drop_files(&FileDrag::Local(vec!["/blocked".into()]), window, cx)
+                    view.drop_files(&FileDrag::Local(vec!["/blocked".into()].into()), window, cx)
                 });
             })
             .unwrap();

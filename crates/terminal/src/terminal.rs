@@ -20,8 +20,8 @@ use nocterm_session::{Secret, Session};
 use nocterm_store::SettingsConfig;
 use nocterm_ui::{CursorShape, TerminalSettings};
 use nocterm_vt::{
-    Effect, Emulator, EmulatorOptions, Palette, Scroll, SearchDirection, SearchOptions,
-    SearchPoint, SearchProgress, SearchResult, TermSize,
+    Effect, Emulator, EmulatorOptions, Palette, Scroll, SearchAnchor, SearchDirection,
+    SearchOptions, SearchPoint, SearchProgress, SearchResult, TermSize,
 };
 use nocterm_workspace::SessionSpec;
 
@@ -40,8 +40,12 @@ pub enum Status {
 pub enum TerminalEvent {
     /// The status, the pending prompt or the title changed.
     Changed,
-    /// The screen changed.
+    /// Screen presentation needs a repaint.
     Output,
+    /// The recording file path or error changed.
+    RecordingChanged,
+    /// The negotiated input modes or input admission error changed.
+    InputChanged,
     /// The program rang the bell.
     Bell,
     /// A program requested a clipboard write; the view applies permission and focus checks.
@@ -53,8 +57,10 @@ pub struct FindState {
     query: String,
     options: SearchOptions,
     searching: bool,
-    /// Counts are final when `searching` is false; active may be an early preview.
+    confirmed: bool,
+    /// Count and ordinal from the last completed search. Active may be a current preview.
     result: SearchResult,
+    anchor: Option<SearchAnchor>,
     error: Option<String>,
 }
 impl FindState {
@@ -66,6 +72,9 @@ impl FindState {
     }
     pub fn searching(&self) -> bool {
         self.searching
+    }
+    pub(crate) fn confirmed(&self) -> bool {
+        self.confirmed
     }
     pub fn result(&self) -> &SearchResult {
         &self.result
@@ -176,20 +185,23 @@ impl Terminal {
             recording: crate::OutputRecording::default(),
             credentials: crate::credentials::CredentialState::default(),
             screen: presentation::TerminalScreen::new(options),
-            _settings: deps.settings().observe(cx, move |cx| {
-                if let Some(terminal) = weak.upgrade() {
-                    terminal.update(cx, |this, cx| {
-                        let options = emulator_options(
-                            this.deps
-                                .settings()
-                                .setting::<nocterm_ui::TerminalSettings>(cx),
-                        );
-                        this.screen.apply_options(options);
-                        this.refresh_find(cx);
-                        this.emit_output(cx);
-                    });
-                }
-            }),
+            _settings: deps
+                .settings()
+                .observe_section::<TerminalSettings>(cx, move |cx| {
+                    if let Some(terminal) = weak.upgrade() {
+                        terminal.update(cx, |this, cx| {
+                            let options = emulator_options(
+                                this.deps
+                                    .settings()
+                                    .setting::<nocterm_ui::TerminalSettings>(cx),
+                            );
+                            if this.screen.apply_options(options) {
+                                this.refresh_find(cx);
+                                this.emit_output(cx);
+                            }
+                        });
+                    }
+                }),
         };
         this.connect(cx);
         this
@@ -392,6 +404,7 @@ impl Terminal {
     }
 
     fn close_session(&mut self) {
+        self.input.cancel_clipboard();
         if let Some(session) = self.lifecycle.retire_session() {
             session.close();
         }
@@ -430,6 +443,7 @@ impl Terminal {
             Event::Output(bytes) => self.advance_output(&bytes, cx),
             Event::Restore(bytes) => self.restore_screen(&bytes, cx),
             Event::Prompt(prompt) => {
+                self.input.cancel_clipboard();
                 // A newer question supersedes an unanswered one, including an
                 // identical retry. Views must discard the previous input state.
                 self.lifecycle.accept_prompt(prompt);
@@ -437,6 +451,7 @@ impl Terminal {
                 cx.emit(TerminalEvent::Changed);
             }
             Event::Closed(reason) => {
+                self.input.cancel_clipboard();
                 let tail = self.input.decode(&[], true);
                 self.recording.output(&tail, cx);
                 self.recording.stop(cx);
@@ -495,10 +510,9 @@ impl Terminal {
         self.screen.schedule_sync(cx);
     }
     fn finish_sync(&mut self, cx: &mut Context<Self>) {
+        let before = self.output_state();
         if let Some(effects) = self.screen.finish_sync() {
-            self.apply(effects, cx);
-            self.refresh_find(cx);
-            self.emit_output(cx);
+            self.publish_output(before, effects, cx);
         } else {
             self.schedule_sync(cx);
         }

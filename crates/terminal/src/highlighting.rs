@@ -5,7 +5,7 @@
 use nocterm_vt::{Cell, Color, Frame, Style, TermSize};
 use std::{collections::HashMap, mem};
 
-use groups::{Budget, Group, GroupKey};
+use groups::{Budget, Group, GroupKey, Scratch};
 
 mod groups;
 mod rules;
@@ -113,7 +113,10 @@ impl Highlights {
         if self.key == Some(key) {
             return;
         }
-        if self.key.is_none_or(|old| old.screen != key.screen) {
+        let same_generation = self.key.is_some_and(|old| old.screen == key.screen);
+        if self.key.is_none_or(|old| {
+            old.screen.size != key.screen.size || old.screen.alt_screen != key.screen.alt_screen
+        }) {
             self.visible_groups.clear();
         }
         self.key = Some(key);
@@ -122,22 +125,24 @@ impl Highlights {
         {
             self.scans += 1;
         }
-        self.project_groups(frame);
+        self.project_groups(frame, same_generation);
     }
 
-    fn project_groups(&mut self, frame: &Frame) {
+    fn project_groups(&mut self, frame: &Frame, same_generation: bool) {
         let mut budget = Budget::default();
+        let mut scratch = Scratch::default();
         let mut start = 0;
         while start < frame.size.rows && budget.has_text_space() && self.spans.len() < MAX_SPANS {
             let rows = groups::next_group(frame, start);
             let key = GroupKey::for_rows(frame, &rows);
             let origin = u32::from(start) * u32::from(frame.size.cols);
             start = rows.end;
-            let cached = self
-                .visible_groups
-                .remove(&key)
-                .filter(|group| budget.spend(group));
-            let Some(group) = cached.or_else(|| groups::scan(frame, rows, key, &mut budget)) else {
+            let previous = self.visible_groups.remove(&key);
+            let group = match previous {
+                Some(group) if same_generation && budget.spend(&group) => Some(group),
+                previous => groups::scan(frame, rows, key, &mut budget, &mut scratch, previous),
+            };
+            let Some(group) = group else {
                 break;
             };
             if !group.project_into(&mut self.spans, origin) {

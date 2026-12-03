@@ -1,11 +1,9 @@
 //! Output-only session recording presentation state.
-use gpui_kit::Context;
+use crate::terminal::{Terminal, TerminalEvent};
+use gpui_kit::{Context, Subscription};
 use nocterm_session::recording::RecordingOptions;
-use nocterm_store::{AppendHandle, RecordingRegistry};
-use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use nocterm_store::{AppendHandle, AppendMetadataChanged, RecordingRegistry};
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RecordingStatus {
@@ -30,22 +28,12 @@ impl RecordingStatus {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct OutputRecording {
     options: nocterm_session::LoggingOptions,
     registry: Option<Arc<RecordingRegistry>>,
-    current: Option<AppendHandle>,
-    last_status: Arc<Mutex<RecordingStatus>>,
-}
-
-impl Default for OutputRecording {
-    fn default() -> Self {
-        Self {
-            options: Default::default(),
-            registry: None,
-            current: None,
-            last_status: Arc::new(Mutex::new(RecordingStatus::default())),
-        }
-    }
+    current: Option<(AppendHandle, Subscription)>,
+    last_status: RecordingStatus,
 }
 
 impl OutputRecording {
@@ -66,21 +54,20 @@ impl OutputRecording {
     }
 
     pub(crate) fn status(&self) -> Option<RecordingStatus> {
-        let last = self
-            .last_status
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(current) = &self.current {
+        let last = &self.last_status;
+        if let Some((current, _subscription)) = &self.current {
             let s = current.status();
             Some(RecordingStatus {
-                path: s.path().cloned().or(last.path),
-                error: s.error().map(|e| e.to_string()).or(last.error),
+                path: s.path().cloned().or_else(|| last.path.clone()),
+                error: s
+                    .error()
+                    .map(|e| e.to_string())
+                    .or_else(|| last.error.clone()),
                 finished: s.finished(),
                 bytes: s.bytes().max(last.bytes),
             })
         } else if last.path.is_some() || last.bytes > 0 || last.finished {
-            Some(last)
+            Some(last.clone())
         } else {
             None
         }
@@ -88,7 +75,7 @@ impl OutputRecording {
 
     pub(crate) fn start(
         &mut self,
-        cx: &mut Context<crate::terminal::Terminal>,
+        cx: &mut Context<Terminal>,
     ) -> Result<(), nocterm_session::recording::RecordingError> {
         if self.is_active() {
             return Ok(());
@@ -103,22 +90,26 @@ impl OutputRecording {
         };
 
         let handle = registry.open(rec_options, cx);
-        self.current = Some(handle);
+        let subscription = cx.subscribe(&handle.entity(), |_, _, _: &AppendMetadataChanged, cx| {
+            cx.emit(TerminalEvent::RecordingChanged);
+        });
+        self.current = Some((handle, subscription));
         cx.notify();
         Ok(())
     }
 
-    pub(crate) fn output(&mut self, bytes: &[u8], cx: &mut Context<crate::terminal::Terminal>) {
-        if let Some(current) = &self.current {
+    pub(crate) fn output(&mut self, bytes: &[u8], cx: &mut Context<Terminal>) {
+        if let Some((current, _subscription)) = &self.current {
             current.output(bytes, cx);
         }
     }
 
-    pub(crate) fn stop(&mut self, cx: &mut Context<crate::terminal::Terminal>) {
-        if let Some(current) = self.current.take() {
+    pub(crate) fn stop(&mut self, cx: &mut Context<Terminal>) {
+        if let Some((current, subscription)) = self.current.take() {
+            drop(subscription);
             current.stop(cx);
             let s = current.status();
-            *self.last_status.lock().unwrap_or_else(|e| e.into_inner()) = RecordingStatus {
+            self.last_status = RecordingStatus {
                 path: s.path().cloned(),
                 error: s.error().map(|e| e.to_string()),
                 finished: true,

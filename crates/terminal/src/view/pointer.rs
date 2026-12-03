@@ -105,7 +105,7 @@ impl PointerState {
             MouseButton::Left => {
                 let extend = event.modifiers.shift
                     && event.click_count <= 1
-                    && host.terminal.read(cx).emulator().selection_text().is_some();
+                    && host.terminal.read(cx).emulator().has_selection_text();
                 let kind = match event.click_count {
                     0 | 1 => SelectionKind::Cells,
                     2 => SelectionKind::Words,
