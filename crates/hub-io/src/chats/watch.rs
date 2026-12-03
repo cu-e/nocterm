@@ -218,6 +218,7 @@ impl Follow {
             outputs.push(Output::notice(SessionUpdate::SessionInfoUpdate(
                 SessionInfo {
                     title: Change::Set(chat.title.clone()),
+                    activity: None,
                     meta: None,
                 },
             )));

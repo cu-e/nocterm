@@ -280,6 +280,7 @@ mod tests {
             SessionUpdate::AgentMessageChunk(Content::text("λ")),
             SessionUpdate::SessionInfoUpdate(SessionInfo {
                 title: Change::Set("Provider title".into()),
+                activity: None,
                 meta: None,
             }),
             SessionUpdate::AgentMessageChunk(Content::text("中")),

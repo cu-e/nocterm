@@ -8,8 +8,8 @@ use super::{
     execution::WaitSubject,
 };
 use gpui::{App, Context, EntityId, Task};
-use nocterm_ai::history::{SavedAttachment, SavedPrompt};
-use nocterm_ai::model::content::Content;
+use nocterm_ai::history::SavedAttachment;
+use nocterm_ai::model::{content::Content, session::SessionActivity};
 use nocterm_ai::{BridgeCall, TerminalCall, ToolFailure};
 
 use nocterm_workspace_ports::{ExpectedSession, TerminalEntry, TerminalStatus};
@@ -20,48 +20,8 @@ use super::{AgentThread, Attachment};
 mod submit_error;
 pub(super) use submit_error::SubmitError;
 
-#[derive(Clone)]
-pub struct QueuedPrompt {
-    saved: Arc<SavedPrompt>,
-    attachments: Vec<Attachment>,
-    encoded_len: usize,
-    memory_len: usize,
-}
-
-impl QueuedPrompt {
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn new(saved: SavedPrompt, attachments: Vec<Attachment>) -> Self {
-        Self::prepared(saved, attachments, None)
-    }
-    pub fn prepared(
-        saved: SavedPrompt,
-        attachments: Vec<Attachment>,
-        encoded_len: Option<usize>,
-    ) -> Self {
-        let encoded_len = encoded_len
-            .unwrap_or_else(|| nocterm_ai::history::prompt_size(&saved).unwrap_or(usize::MAX));
-        let memory_len = nocterm_ai::history::prompt_memory(&saved).unwrap_or(usize::MAX);
-        Self {
-            memory_len,
-            saved: Arc::new(saved),
-            attachments,
-            encoded_len,
-        }
-    }
-    pub fn saved(&self) -> &Arc<SavedPrompt> {
-        &self.saved
-    }
-    /// What the prompt was written about, captured when it was queued.
-    pub fn attachments(&self) -> &[Attachment] {
-        &self.attachments
-    }
-    pub fn encoded_len(&self) -> usize {
-        self.encoded_len
-    }
-    pub fn memory_len(&self) -> usize {
-        self.memory_len
-    }
-}
+mod prompt;
+pub use prompt::QueuedPrompt;
 
 impl AgentThread {
     pub(super) fn start_execution_watch(&mut self, cx: &mut Context<Self>) {
@@ -681,8 +641,8 @@ impl AgentThread {
         }
         self.state.validate_candidate(
             &metadata,
-            queue.iter().map(|prompt| prompt.encoded_len),
-            queue.iter().map(|prompt| prompt.memory_len),
+            queue.iter().map(QueuedPrompt::encoded_len),
+            queue.iter().map(QueuedPrompt::memory_len),
         )?;
         self.composer.commit_prompt_change(candidate);
         self.accept_document_inputs(cx, false);
@@ -719,13 +679,44 @@ impl AgentThread {
                 if !self.session.finish_external_turn() {
                     return;
                 }
-                self.finalize_tool_displays();
-                self.notice.present("Ready".into());
-                self.persist(cx);
-                self.dispatch_next(cx);
+                self.settle_external_turn(cx);
             }
         }
         cx.notify();
+    }
+
+    /// Provider status is an observation, not a new user prompt or a tool grant.
+    pub(super) fn observe_session_activity(
+        &mut self,
+        activity: SessionActivity,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.session.observe_activity(activity) {
+            return;
+        }
+        if self.session.generating() {
+            self.notice.present("Working…".into());
+        } else {
+            self.settle_external_turn(cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn resume_observed_turn(&mut self) {
+        if self.session.resume_observed_turn() {
+            self.notice.present("Working…".into());
+        }
+    }
+
+    fn settle_external_turn(&mut self, cx: &mut Context<Self>) {
+        self.finalize_tool_displays();
+        self.notice.present(if self.session.stopped() {
+            "Stopped".into()
+        } else {
+            "Ready".into()
+        });
+        self.persist(cx);
+        self.dispatch_next(cx);
     }
 
     pub fn dispatch_next(&mut self, cx: &mut Context<Self>) {
@@ -751,8 +742,9 @@ impl AgentThread {
             return;
         };
         // Context is fixed for this turn, including terminal tool access.
-        self.tools.capture_scope(prompt.attachments);
-        let saved = Arc::unwrap_or_clone(prompt.saved);
+        let (attachments, saved) = prompt.into_parts();
+        self.tools.capture_scope(attachments);
+        let saved = Arc::unwrap_or_clone(saved);
         self.start_prompt(saved.text, saved.images, cx);
     }
 }
@@ -766,34 +758,4 @@ pub(super) fn restore_attachments(values: &[SavedAttachment]) -> Vec<Attachment>
             SavedAttachment::LocalTerminal(title) => Attachment::UnavailableLocal(title.clone()),
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn rendering_snapshot_shares_immutable_image_payload() {
-        let prompt = QueuedPrompt::new(
-            SavedPrompt {
-                id: 1,
-                text: "image".into(),
-                images: vec![Content::Image(nocterm_ai::model::content::Image::new(
-                    "a".repeat(2 * 1024 * 1024),
-                    "image/png",
-                ))],
-                attachments: Vec::new(),
-            },
-            Vec::new(),
-        );
-        let copy = prompt.clone();
-        assert!(Arc::ptr_eq(prompt.saved(), copy.saved()));
-        let Content::Image(original) = &prompt.saved().images[0] else {
-            panic!("image");
-        };
-        let Content::Image(cloned) = &copy.saved().images[0] else {
-            panic!("image");
-        };
-        assert_eq!(original.data.as_ptr(), cloned.data.as_ptr());
-        assert_eq!(cloned.data.len(), 2 * 1024 * 1024);
-    }
 }

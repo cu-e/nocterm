@@ -331,6 +331,7 @@ impl AgentThread {
                     self.state.set_pending_history(false, self.deps.timestamp());
                     self.persist(cx);
                 }
+                self.resume_observed_turn();
                 self.dispatch_next(cx);
                 cx.notify();
             }
@@ -349,13 +350,6 @@ impl AgentThread {
         }
     }
 
-    pub(super) fn clear_settled_disabled_document(&mut self, cx: &gpui::App) {
-        if !self.deps.enabled(cx) && self.state.release_disabled() {
-            self.config.disabled();
-            self.composer.reset_after_disable();
-        }
-    }
-
     /// The chat's connection stopped. With AI turned off, the chat also
     /// forgets its transcript and what was attached.
     pub fn connection_stopped(&mut self, message: &str, cx: &mut Context<Self>) {
@@ -370,14 +364,22 @@ impl AgentThread {
             self.config
                 .keep_control(self.session.ticket(), notification);
         }
-        if let SessionUpdate::Turn(activity) = &notification.update {
-            if self.session().as_ref() == Some(&notification.session) {
-                self.external_turn(activity, cx);
-            }
+        if self.session().as_ref() != Some(&notification.session) {
             return;
         }
-        if self.session().as_ref() != Some(&notification.session)
-            || !self.session.accepts_updates()
+        if let SessionUpdate::Turn(activity) = &notification.update {
+            self.external_turn(activity, cx);
+            return;
+        }
+        if let SessionUpdate::SessionInfoUpdate(info) = &notification.update
+            && let Some(activity) = info.activity
+        {
+            self.observe_session_activity(activity, cx);
+            if matches!(info.title, nocterm_ai::model::controls::Change::Keep) {
+                return;
+            }
+        }
+        if !self.session.accepts_updates()
             || matches!(notification.update, SessionUpdate::UserMessageChunk(_))
         {
             return;

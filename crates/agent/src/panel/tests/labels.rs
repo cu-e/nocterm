@@ -77,6 +77,7 @@ fn chat_header_and_history_keep_multiline_titles_on_one_line(cx: &mut TestAppCon
             session,
             SessionUpdate::SessionInfoUpdate(nocterm_ai::model::session::SessionInfo {
                 title: nocterm_ai::model::controls::Change::Set(agent_title.into()),
+                activity: None,
                 meta: None,
             }),
         )))
