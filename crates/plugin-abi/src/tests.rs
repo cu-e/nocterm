@@ -1,10 +1,10 @@
 //! Behavior tests of the ABI types and codec.
 
-use alloc::{collections::BTreeMap, string::String, vec, vec::Vec};
+use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 
 use nocterm_plugin_api::{
     ContributionContext, EffectOutcome, Event, HostError, Kind, LocalId, NodeKind, Observed,
-    PluginIcon, Snapshot, Zone,
+    PluginIcon, Snapshot, SnapshotRef, Zone,
     capability::{
         clock::ClockNow,
         monitor::Usage,
@@ -17,7 +17,9 @@ use nocterm_plugin_model::{SettingValue, SettingValues};
 
 use crate::{
     ABI_VERSION, AbiError, Answer, Call, MAX_INPUT_BYTES, MAX_REPLY_BYTES, Reply, WireObserved,
-    WireSnapshot, decode_call, decode_reply, encode_call, encode_reply, pack, samples, unpack,
+    WireSnapshot, decode_call, decode_call_borrowing_storage, decode_reply, encode_call,
+    encode_event_call, encode_event_call_borrowed, encode_render_call, encode_render_call_borrowed,
+    encode_reply, pack, samples, unpack,
 };
 
 fn snapshot() -> Snapshot {
@@ -95,6 +97,353 @@ fn a_snapshot_survives_the_wire_with_every_observation_and_setting_kind() {
         panic!("a render call stays a render call");
     };
     assert_eq!(Snapshot::from(back), snapshot);
+}
+
+#[test]
+fn direct_snapshot_encoding_matches_all_owned_call_shapes() {
+    let local = LocalId::parse("bar").unwrap();
+    let event = Event::Activated {
+        key: "start".into(),
+    };
+    let mut snapshot = snapshot();
+    let storage = core::mem::take(&mut snapshot.storage);
+    for terminal in [None, Some("terminal-42".into())] {
+        snapshot.terminal = terminal;
+        let input = SnapshotRef {
+            storage: &storage,
+            ..(&snapshot).into()
+        };
+        let owned = input.to_owned();
+        let render = Call::render(local.clone(), &owned);
+        assert_eq!(
+            encode_render_call_borrowed(&local, input),
+            encode_call(&render)
+        );
+        let event_call = Call::event(local.clone(), event.clone(), &owned);
+        assert_eq!(
+            encode_event_call_borrowed(&local, &event, input),
+            encode_call(&event_call)
+        );
+    }
+}
+
+#[test]
+fn borrowed_storage_reads_match_owned_calls_and_keep_the_last_duplicate() {
+    let local = LocalId::parse("bar").unwrap();
+    let event = Event::Activated {
+        key: "start".into(),
+    };
+    let mut original = snapshot();
+    for terminal in [None, Some("terminal-42".into())] {
+        original.terminal = terminal;
+        for mut call in [
+            Call::render(local.clone(), &original),
+            Call::event(local.clone(), event.clone(), &original),
+        ] {
+            let wire = match &mut call {
+                Call::Render { snapshot, .. }
+                | Call::Event { snapshot, .. }
+                | Call::RenderTerminalBar { snapshot, .. }
+                | Call::TerminalBarEvent { snapshot, .. } => snapshot,
+            };
+            wire.storage = vec![
+                ("k".into(), "early".into()),
+                ("a".into(), "два".into()),
+                ("k".into(), "last".into()),
+            ];
+            let bytes = encode_call(&call).unwrap();
+            let (name, event, mut owned) = decode_call(&bytes).unwrap().into_parts();
+            let (borrowed_name, borrowed_event, context, storage) =
+                decode_call_borrowing_storage(&bytes).unwrap();
+            assert_eq!((borrowed_name, borrowed_event), (name, event));
+            for (key, value) in core::mem::take(&mut owned.storage) {
+                let stored = storage.get(&key).unwrap();
+                assert_eq!(stored, value);
+                assert!(bytes.as_ptr_range().contains(&stored.as_ptr()));
+            }
+            assert_eq!(storage.get("missing"), None);
+            assert_eq!(context, owned);
+        }
+    }
+}
+
+#[test]
+fn the_borrowed_decoder_refuses_the_same_invalid_size_tail_and_utf8() {
+    let local = LocalId::parse("bar").unwrap();
+    let mut original = snapshot();
+    original.storage.insert("k".into(), "unique-value".into());
+    let mut invalid = encode_render_call(&local, &original).unwrap();
+    let mut trailing = invalid.clone();
+    trailing.push(0);
+    let index = invalid
+        .windows("unique-value".len())
+        .position(|bytes| bytes == b"unique-value")
+        .unwrap();
+    invalid[index] = 0xff;
+    for bytes in [vec![0; MAX_INPUT_BYTES + 1], trailing, invalid] {
+        assert_eq!(
+            decode_call_borrowing_storage(&bytes).err().unwrap(),
+            decode_call(&bytes).err().unwrap(),
+        );
+    }
+}
+
+#[test]
+fn direct_snapshot_encoding_enforces_the_call_limit() {
+    let local = LocalId::parse("face").unwrap();
+    let mut snapshot = snapshot();
+    snapshot.terminal = Some("terminal-42".into());
+    snapshot
+        .storage
+        .insert("k".into(), "x".repeat(MAX_INPUT_BYTES));
+    let error = Err(AbiError::TooLarge {
+        max: MAX_INPUT_BYTES,
+    });
+    assert_eq!(encode_render_call(&local, &snapshot), error);
+    assert_eq!(
+        encode_event_call(
+            &local,
+            &Event::VisibilityChanged { visible: true },
+            &snapshot
+        ),
+        error
+    );
+}
+
+#[test]
+fn an_http_event_fits_only_when_its_snapshot_and_body_fit_together() {
+    let local = LocalId::parse("face").unwrap();
+    let mut snapshot = snapshot();
+    snapshot.terminal = Some("terminal-42".into());
+    for item in 0..15 {
+        snapshot
+            .storage
+            .insert(format!("item-{item}"), "x".repeat(4 * 1024));
+    }
+    let event = |bytes| Event::Response {
+        key: "download".into(),
+        status: 200,
+        body: "x".repeat(bytes),
+    };
+    let starter = 128 * 1024;
+    let overhead = encode_event_call(&local, &event(starter), &snapshot)
+        .unwrap()
+        .len()
+        - starter;
+    let limit = MAX_INPUT_BYTES - overhead;
+    let fitting = event(limit);
+    let encoded = encode_event_call(&local, &fitting, &snapshot).unwrap();
+    assert_eq!(encoded.len(), MAX_INPUT_BYTES);
+    assert_eq!(
+        encoded,
+        encode_call(&Call::event(local.clone(), fitting, &snapshot)).unwrap()
+    );
+    assert_eq!(
+        encode_event_call(&local, &event(limit + 1), &snapshot),
+        Err(AbiError::TooLarge {
+            max: MAX_INPUT_BYTES,
+        })
+    );
+}
+
+#[test]
+#[ignore = "release timing of accepted and oversized HTTP events"]
+fn measure_encoding_http_response_limits() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+
+    let local = LocalId::parse("face").unwrap();
+    let mut snapshot = snapshot();
+    for item in 0..15 {
+        snapshot
+            .storage
+            .insert(format!("item-{item}"), "x".repeat(4 * 1024));
+    }
+    for (case, size, accepted) in [
+        ("small", 1024, true),
+        ("fits with storage", 128 * 1024, true),
+        ("requires more room for storage", 240 * 1024, false),
+        ("body reaches the ABI limit", MAX_INPUT_BYTES, false),
+        (
+            "body expanded while decoding UTF-8",
+            3 * MAX_INPUT_BYTES,
+            false,
+        ),
+    ] {
+        let event = Event::Response {
+            key: "download".into(),
+            status: 200,
+            body: "x".repeat(size),
+        };
+        assert_eq!(
+            encode_event_call(&local, &event, &snapshot).is_ok(),
+            accepted
+        );
+        let mut samples = [0; 2_000];
+        for sample in &mut samples {
+            let start = Instant::now();
+            let result = encode_event_call(&local, &event, &snapshot);
+            *sample = start.elapsed().as_nanos();
+            let _ = black_box(result);
+        }
+        samples.sort_unstable();
+        writeln!(
+            std::io::stdout().lock(),
+            "{case}, {size} body bytes: median={} ns, p95={} ns",
+            samples[samples.len() / 2],
+            samples[samples.len() * 95 / 100]
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "release timing fixture"]
+fn encoding_snapshots_with_storage_reports_the_cost_of_a_complete_call() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+
+    let local = LocalId::parse("face").unwrap();
+    for (entries, bytes) in [(0, 0), (16, 485), (128, 470), (512, 110)] {
+        let mut snapshot = snapshot();
+        for index in 0..entries {
+            snapshot
+                .storage
+                .insert(alloc::format!("row-{index:04}"), "x".repeat(bytes));
+        }
+        let expected = encode_call(&Call::render(local.clone(), &snapshot)).unwrap();
+        assert_eq!(encode_render_call(&local, &snapshot).unwrap(), expected);
+        let mut elapsed = [0; 21];
+        for sample in &mut elapsed {
+            let start = Instant::now();
+            for _ in 0..256 {
+                black_box(encode_render_call(&local, black_box(&snapshot)).unwrap());
+            }
+            *sample = start.elapsed().as_nanos() / 256;
+        }
+        elapsed.sort_unstable();
+        writeln!(
+            std::io::stdout().lock(),
+            "{} wire bytes, median {} ns, p95 {} ns",
+            expected.len(),
+            elapsed[10],
+            elapsed[19]
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+#[ignore = "release timing fixture"]
+fn measure_encoding_with_host_owned_or_borrowed_storage() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+
+    let local = LocalId::parse("face").unwrap();
+    let fields = snapshot();
+    for entries in [0, 128, 512] {
+        let storage = (0..entries)
+            .map(|index| (format!("sample-{index:04}"), "x".repeat(110)))
+            .collect::<BTreeMap<_, _>>();
+        let input = SnapshotRef {
+            storage: &storage,
+            ..(&fields).into()
+        };
+        let encode = |copy_storage| {
+            let input = black_box(input);
+            if copy_storage {
+                let storage = input.storage.clone();
+                encode_render_call_borrowed(
+                    &local,
+                    SnapshotRef {
+                        storage: &storage,
+                        ..input
+                    },
+                )
+            } else {
+                encode_render_call_borrowed(&local, input)
+            }
+            .unwrap()
+        };
+        assert_eq!(encode(true), encode(false));
+        for copy_storage in [true, false, false, true] {
+            let mut ns = [0; 21];
+            for sample in &mut ns {
+                let start = Instant::now();
+                for _ in 0..256 {
+                    black_box(encode(copy_storage));
+                }
+                *sample = start.elapsed().as_nanos() / 256;
+            }
+            ns.sort_unstable();
+            writeln!(
+                std::io::stdout().lock(),
+                "entries={entries} copy_storage={copy_storage} p50_ns={} p95_ns={}",
+                ns[10],
+                ns[19]
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[test]
+#[ignore = "release timing fixture"]
+fn decoding_calls_for_two_stored_keys_reports_the_owned_and_borrowed_cost() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+
+    let local = LocalId::parse("face").unwrap();
+    for (entries, bytes) in [(0, 0), (128, 470), (512, 110)] {
+        let mut snapshot = snapshot();
+        for index in 0..entries {
+            snapshot
+                .storage
+                .insert(alloc::format!("row-{index:04}"), "x".repeat(bytes));
+        }
+        let input = encode_render_call(&local, &snapshot).unwrap();
+        let owned = || {
+            let (_, _, snapshot) = decode_call(black_box(&input)).unwrap().into_parts();
+            black_box(snapshot.storage.get("k"));
+            black_box(snapshot.storage.get("row-0000"));
+        };
+        let borrowed = || {
+            let (_, _, _, storage) = decode_call_borrowing_storage(black_box(&input)).unwrap();
+            black_box(storage.get("k"));
+            black_box(storage.get("row-0000"));
+        };
+        assert_eq!(
+            decode_call_borrowing_storage(&input).unwrap().3.get("k"),
+            Some("v")
+        );
+        assert_eq!(
+            decode_call_borrowing_storage(&input)
+                .unwrap()
+                .3
+                .get("row-0000"),
+            snapshot.storage.get("row-0000").map(String::as_str),
+        );
+        let mut timings = [Vec::with_capacity(21), Vec::with_capacity(21)];
+        let runners: [&dyn Fn(); 2] = [&owned, &borrowed];
+        for sample in 0..21 {
+            for lane in if sample % 2 == 0 { [0, 1] } else { [1, 0] } {
+                let start = Instant::now();
+                for _ in 0..256 {
+                    runners[lane]();
+                }
+                timings[lane].push(start.elapsed().as_nanos() / 256);
+            }
+        }
+        for lane in &mut timings {
+            lane.sort_unstable();
+        }
+        writeln!(
+            std::io::stdout().lock(),
+            "{entries} extra entries, {} wire bytes, owned median/p95 {}/{} ns, borrowed {}/{} ns",
+            input.len(),
+            timings[0][10],
+            timings[0][19],
+            timings[1][10],
+            timings[1][19]
+        )
+        .unwrap();
+    }
 }
 
 #[test]

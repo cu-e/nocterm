@@ -167,15 +167,14 @@ impl<'a> Painter<'a> {
                 } else {
                     color
                 };
-                let lines = series
-                    .iter()
-                    .zip([first, self.style.chart[1]])
-                    .map(|(values, color)| crate::chart::Line {
-                        values: values.clone(),
-                        color,
-                    })
-                    .collect();
-                crate::chart::chart(self.kind, lines, *max, *span, self.style.border)
+                crate::chart::chart(
+                    self.kind,
+                    series,
+                    [first, self.style.chart[1]],
+                    *max,
+                    *span,
+                    self.style.border,
+                )
             }
         }
     }

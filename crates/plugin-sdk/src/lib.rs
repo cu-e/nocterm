@@ -48,7 +48,7 @@ mod view;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
-pub use cx::Cx;
+pub use cx::{Cx, TypedCx};
 pub use observe::{Observable, ObserveError};
 pub use view::{Chart, Item, NodeId, Section, ViewBuilder};
 
@@ -89,6 +89,19 @@ pub trait Plugin: Default {
     /// Answers an event of the contribution `cx.local()` with effects. More than eight are
     /// refused as a whole.
     fn on_event(&mut self, cx: &mut Cx<'_>, event: &Event) -> Effects {
+        let _ = (cx, event);
+        Effects::default()
+    }
+}
+
+/// A code plugin whose storage access uses individual keys. Its typed context borrows
+/// the encoded values during each call. Use [`Plugin`] when the whole snapshot is needed.
+pub trait TypedPlugin: Default {
+    /// Draws the contribution `cx.local()`.
+    fn render(&mut self, cx: &mut TypedCx<'_>) -> View;
+
+    /// Answers an event of the contribution `cx.local()` with effects.
+    fn on_event(&mut self, cx: &mut TypedCx<'_>, event: &Event) -> Effects {
         let _ = (cx, event);
         Effects::default()
     }

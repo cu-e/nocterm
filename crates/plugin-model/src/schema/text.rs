@@ -19,19 +19,24 @@ const MAX_MARKS: usize = 2;
 /// spelling. That is deliberate: an invisible character cannot be told from a hidden payload.
 pub fn sanitize_text(raw: &str) -> String {
     let mut text = String::with_capacity(raw.len());
+    text.extend(sanitized_text_chars(raw));
+    text
+}
+
+/// Produces the same characters as [`sanitize_text`] without building a string.
+pub fn sanitized_text_chars(raw: &str) -> impl Iterator<Item = char> + '_ {
     let mut marks = 0;
-    for character in raw.chars().filter(|character| !is_invisible(*character)) {
+    raw.chars().filter(move |&character| {
+        if is_invisible(character) {
+            return false;
+        }
         if is_stacking_mark(character) {
             marks += 1;
-            if marks > MAX_MARKS {
-                continue;
-            }
         } else {
             marks = 0;
         }
-        text.push(character);
-    }
-    text
+        marks <= MAX_MARKS
+    })
 }
 
 /// A control character, a line or paragraph separator, an interlinear annotation character or a

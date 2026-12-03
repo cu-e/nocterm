@@ -20,12 +20,18 @@ extern crate alloc;
 #[cfg(test)]
 extern crate std;
 
+mod borrowed_storage;
+mod call_ref;
 mod codec;
 pub mod names;
 mod samples;
 mod wire;
 
-pub use codec::{AbiError, decode_call, decode_reply, encode_call, encode_reply};
+pub use borrowed_storage::{BorrowedStorage, decode_call_borrowing_storage};
+pub use codec::{
+    AbiError, decode_call, decode_reply, encode_call, encode_event_call,
+    encode_event_call_borrowed, encode_render_call, encode_render_call_borrowed, encode_reply,
+};
 pub use samples::{Sample, samples};
 pub use wire::{Answer, Call, Reply, WireObserved, WireSetting, WireSnapshot};
 

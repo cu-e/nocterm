@@ -7,9 +7,15 @@
 //! Disabling, replacing, removing or faulting a plugin forgets its timers and stops counting
 //! its requests, whose late answers are then dropped.
 
-use std::{cell::RefCell, collections::BTreeMap, rc::Rc, sync::Arc, time::Duration};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, VecDeque},
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
-use gpui::{Context, Task, WindowId};
+use gpui::{AsyncApp, Context, Task, WeakEntity, WindowId};
 use nocterm_plugin_api::{
     ContentHash, Event, HostError, PluginNet,
     capability::{
@@ -96,10 +102,28 @@ impl InFlight {
 /// The waiting timers by plugin and key, each with the window it fires in.
 type Timers = BTreeMap<(PluginId, String), (WindowId, u64, Task<()>)>;
 
+const RESPONSE_BUDGET: Duration = Duration::from_millis(8);
+const RESPONSE_PAUSE: Duration = Duration::from_millis(1);
+
+struct ReadyResponse {
+    target: Target,
+    epoch: u64,
+    event: Event,
+}
+
+/// Completed HTTP requests still hold their original in-flight slot until delivery.
+#[derive(Default)]
+struct Responses {
+    queue: VecDeque<ReadyResponse>,
+    draining: bool,
+    resume_at: Option<Instant>,
+}
+
 pub(crate) struct Deferred {
     net: Option<Arc<dyn PluginNet>>,
     admitted: Vec<Admitted>,
     in_flight: Rc<RefCell<InFlight>>,
+    responses: Rc<RefCell<Responses>>,
     timers: Rc<RefCell<Timers>>,
     next_timer: u64,
 }
@@ -110,6 +134,7 @@ impl Deferred {
             net,
             admitted: Vec::new(),
             in_flight: Rc::default(),
+            responses: Rc::default(),
             timers: Rc::default(),
             next_timer: 0,
         }
@@ -191,18 +216,28 @@ impl Deferred {
         let plugin = target.call.plugin.clone();
         let epoch = self.in_flight.borrow_mut().add(&plugin);
         let in_flight = self.in_flight.clone();
+        let responses = self.responses.clone();
         let answer = cx
             .background_executor()
             .spawn(async move { net.send(&call) });
         cx.spawn(async move |host, cx| {
             let answer = answer.await;
-            in_flight.borrow_mut().done(&plugin, epoch);
             if in_flight.borrow().epoch(&plugin) != epoch {
                 return;
             }
-            let _ = host.update(cx, |host, cx| {
-                deliver(host, &target, response(key, answer), cx);
-            });
+            {
+                let mut responses = responses.borrow_mut();
+                responses.queue.push_back(ReadyResponse {
+                    target,
+                    epoch,
+                    event: response(key, answer),
+                });
+                if responses.draining {
+                    return;
+                }
+                responses.draining = true;
+            }
+            drain_responses(host, &in_flight, &responses, cx).await;
         })
         .detach();
     }
@@ -239,6 +274,10 @@ impl Deferred {
             .borrow_mut()
             .retain(|(owner, _), _| owner != plugin);
         self.in_flight.borrow_mut().forget(plugin);
+        self.responses
+            .borrow_mut()
+            .queue
+            .retain(|answer| answer.target.call.plugin != *plugin);
     }
 
     /// A window closed: the timers that would wake its contributions go.
@@ -248,6 +287,48 @@ impl Deferred {
         self.timers
             .borrow_mut()
             .retain(|_, (fires_in, _, _)| *fires_in != window);
+    }
+}
+
+async fn drain_responses(
+    host: WeakEntity<PluginHost>,
+    in_flight: &RefCell<InFlight>,
+    responses: &RefCell<Responses>,
+    cx: &mut AsyncApp,
+) {
+    let executor = cx.background_executor().clone();
+    let mut slice_start = executor.now();
+    loop {
+        let resume_at = {
+            let mut responses = responses.borrow_mut();
+            if responses.queue.is_empty() {
+                responses.draining = false;
+                return;
+            }
+            responses.resume_at.take()
+        };
+        if let Some(delay) =
+            resume_at.and_then(|deadline| deadline.checked_duration_since(executor.now()))
+        {
+            // Pending platform input can run before the next synchronous guest call.
+            executor.timer(delay).await;
+            slice_start = executor.now();
+        }
+        let Some(answer) = responses.borrow_mut().queue.pop_front() else {
+            continue;
+        };
+        let plugin = &answer.target.call.plugin;
+        if in_flight.borrow().epoch(plugin) != answer.epoch {
+            continue;
+        }
+        in_flight.borrow_mut().done(plugin, answer.epoch);
+        let _ = host.update(cx, |host, cx| {
+            deliver(host, &answer.target, answer.event, cx);
+        });
+        let now = executor.now();
+        if now.duration_since(slice_start) >= RESPONSE_BUDGET {
+            responses.borrow_mut().resume_at = now.checked_add(RESPONSE_PAUSE);
+        }
     }
 }
 

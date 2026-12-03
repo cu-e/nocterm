@@ -2,9 +2,11 @@
 
 use alloc::vec::Vec;
 
-use nocterm_plugin_abi::{AbiError, Answer, Reply, decode_call, encode_reply};
+use nocterm_plugin_abi::{
+    AbiError, Answer, Reply, decode_call, decode_call_borrowing_storage, encode_reply,
+};
 
-use crate::{Cx, Plugin};
+use crate::{Cx, Plugin, TypedCx, TypedPlugin};
 
 /// Decodes a call, runs the plugin and encodes the reply.
 pub fn dispatch<P: Plugin>(plugin: &mut P, input: &[u8]) -> Result<Vec<u8>, AbiError> {
@@ -14,11 +16,24 @@ pub fn dispatch<P: Plugin>(plugin: &mut P, input: &[u8]) -> Result<Vec<u8>, AbiE
         None => Answer::View(plugin.render(&mut cx)),
         Some(event) => Answer::Effects(plugin.on_event(&mut cx, &event)),
     };
-    let reply = Reply {
+    encode_reply(&Reply {
         answer,
         log: cx.into_log(),
+    })
+}
+
+/// Dispatches a plugin using borrowed storage reads.
+pub fn dispatch_typed<P: TypedPlugin>(plugin: &mut P, input: &[u8]) -> Result<Vec<u8>, AbiError> {
+    let (local, event, snapshot, storage) = decode_call_borrowing_storage(input)?;
+    let mut cx = TypedCx::with_storage(&local, &snapshot, storage);
+    let answer = match event {
+        None => Answer::View(plugin.render(&mut cx)),
+        Some(event) => Answer::Effects(plugin.on_event(&mut cx, &event)),
     };
-    encode_reply(&reply)
+    encode_reply(&Reply {
+        answer,
+        log: cx.into_log(),
+    })
 }
 
 /// What `export!` expands against. Not an API: it changes with the macro.
@@ -28,5 +43,5 @@ pub mod __private {
 
     pub use nocterm_plugin_abi::{ABI_VERSION, MAX_INPUT_BYTES, pack};
 
-    pub use super::dispatch;
+    pub use super::{dispatch, dispatch_typed};
 }

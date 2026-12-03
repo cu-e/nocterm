@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use nocterm_plugin_api::{
     ContentHash, Grant, Package, PluginInstance, PluginRuntime, RuntimeError,
 };
-use nocterm_plugin_model::{PluginId, SettingValues, resolve};
+use nocterm_plugin_model::{PluginId, SettingValues, resolve, resolve_visible};
 
 use crate::{
     BrokenPackage, ManageError, PluginDataDoc, PluginDataError, PluginRecord, RecordsDoc,
@@ -112,15 +112,15 @@ impl Ready {
     }
 
     /// The running instance, created on first use.
-    pub(crate) fn instance(
+    pub(crate) fn instance_and_data(
         &mut self,
         runtime: &dyn PluginRuntime,
-    ) -> Result<&dyn PluginInstance, RuntimeError> {
+    ) -> Result<(&dyn PluginInstance, &PluginDataDoc), RuntimeError> {
         if self.instance.is_none() {
             self.instance = Some(runtime.instantiate(&self.package)?);
         }
         match &self.instance {
-            Some(instance) => Ok(instance.as_ref()),
+            Some(instance) => Ok((instance.as_ref(), self.data())),
             None => Err(RuntimeError::Trap),
         }
     }
@@ -193,6 +193,11 @@ impl Ready {
     /// `values` to store, with the credential forgotten if the address it was for changed.
     pub(crate) fn bound(&self, values: &SettingValues) -> SettingValues {
         crate::net::bind_credential(self.package.manifest(), &self.settings(), values.clone())
+    }
+
+    pub(crate) fn visible_settings(&self) -> SettingValues {
+        let schema = self.package.manifest().plugin().settings();
+        resolve_visible(schema, |key| self.data().values.get(key).map(Into::into))
     }
 
     pub(crate) fn settings(&self) -> SettingValues {

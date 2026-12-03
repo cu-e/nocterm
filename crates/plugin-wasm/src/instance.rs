@@ -2,11 +2,14 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use nocterm_plugin_abi::{Answer, Call, encode_call};
-use nocterm_plugin_api::{
-    Effects, Event, LocalId, Manifest, PluginInstance, ProtocolError, RuntimeError, Snapshot, View,
+use nocterm_plugin_abi::{
+    AbiError, Answer, encode_event_call_borrowed, encode_render_call_borrowed,
 };
-use wasmi::{Engine, Module};
+use nocterm_plugin_api::{
+    Effects, Event, LocalId, Manifest, PluginInstance, ProtocolError, RuntimeError, Snapshot,
+    SnapshotRef, View,
+};
+use wasmi::Module;
 
 use crate::{
     budget::LiveSlot,
@@ -23,7 +26,6 @@ struct Running {
 pub(crate) struct WasmInstance {
     running: Mutex<Running>,
     module: Module,
-    engine: Engine,
     manifest: Manifest,
     _slot: LiveSlot,
 }
@@ -31,13 +33,12 @@ pub(crate) struct WasmInstance {
 impl WasmInstance {
     /// Starts the first guest, so a module the ABI refuses is refused at instantiation.
     pub(crate) fn start(
-        engine: Engine,
         module: Module,
         manifest: Manifest,
         sink: Arc<dyn GuestLog>,
         slot: LiveSlot,
     ) -> Result<Self, RuntimeError> {
-        let guest = Guest::start(&engine, &module)?;
+        let guest = Guest::start(&module)?;
         let plugin = manifest.plugin().id().clone();
         Ok(Self {
             running: Mutex::new(Running {
@@ -45,20 +46,19 @@ impl WasmInstance {
                 log: LogBudget::new(plugin, sink),
             }),
             module,
-            engine,
             manifest,
             _slot: slot,
         })
     }
 
-    /// Sends `call` to the guest and takes the part of the answer `pick` wants.
+    /// Encodes and sends a call to the guest and takes the part of the answer `pick` wants.
     ///
     /// A guest that is missing (it failed before) is started again from the cached module, so
     /// its state is fresh. A guest that fails, or whose answer `pick` refuses, is dropped.
     fn run<T>(
         &self,
         local: &LocalId,
-        call: &Call,
+        encode: impl FnOnce() -> Result<Vec<u8>, AbiError>,
         pick: fn(Answer) -> Option<T>,
     ) -> Result<T, RuntimeError> {
         if !self.manifest.has_contribution(local) {
@@ -66,7 +66,7 @@ impl WasmInstance {
         }
         // Encoded before the guest is taken: a call the host cannot encode is no fault of the
         // plugin and leaves its state alone.
-        let input = encode_call(call).map_err(|_| RuntimeError::InputTooLarge)?;
+        let input = encode().map_err(|_| RuntimeError::InputTooLarge)?;
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         if self.running.is_poisoned() {
             // A panic left the guest in an unknown state.
@@ -75,7 +75,7 @@ impl WasmInstance {
         }
         let mut guest = match running.guest.take() {
             Some(guest) => guest,
-            None => Guest::start(&self.engine, &self.module)?,
+            None => Guest::start(&self.module)?,
         };
         let reply = guest.call(&input)?;
         let Some(value) = pick(reply.answer) else {
@@ -89,11 +89,22 @@ impl WasmInstance {
 
 impl PluginInstance for WasmInstance {
     fn render(&self, local: &LocalId, snapshot: &Snapshot) -> Result<View, RuntimeError> {
-        let call = Call::render(local.clone(), snapshot);
-        self.run(local, &call, |answer| match answer {
-            Answer::View(view) => Some(view),
-            Answer::Effects(_) => None,
-        })
+        self.render_borrowed(local, snapshot.into())
+    }
+
+    fn render_borrowed(
+        &self,
+        local: &LocalId,
+        snapshot: SnapshotRef<'_>,
+    ) -> Result<View, RuntimeError> {
+        self.run(
+            local,
+            || encode_render_call_borrowed(local, snapshot),
+            |answer| match answer {
+                Answer::View(view) => Some(view),
+                Answer::Effects(_) => None,
+            },
+        )
     }
 
     fn on_event(
@@ -102,10 +113,43 @@ impl PluginInstance for WasmInstance {
         event: Event,
         snapshot: &Snapshot,
     ) -> Result<Effects, RuntimeError> {
-        let call = Call::event(local.clone(), event, snapshot);
-        self.run(local, &call, |answer| match answer {
-            Answer::Effects(effects) => Some(effects),
-            Answer::View(_) => None,
-        })
+        self.on_event_borrowed(local, event, snapshot.into())
     }
+
+    fn on_event_borrowed(
+        &self,
+        local: &LocalId,
+        event: Event,
+        snapshot: SnapshotRef<'_>,
+    ) -> Result<Effects, RuntimeError> {
+        self.run(
+            local,
+            || encode_event(local, event, snapshot),
+            |answer| match answer {
+                Answer::Effects(effects) => Some(effects),
+                Answer::View(_) => None,
+            },
+        )
+    }
+}
+
+fn encode_event(
+    local: &LocalId,
+    event: Event,
+    snapshot: SnapshotRef<'_>,
+) -> Result<Vec<u8>, AbiError> {
+    let encoded = encode_event_call_borrowed(local, &event, snapshot);
+    if matches!(encoded, Err(AbiError::TooLarge { .. }))
+        && let Event::Response { key, .. } = event
+    {
+        // Keep the original correlation key. Cutting the body here could turn
+        // a successful binary download into a different file.
+        let failed = Event::Response {
+            key,
+            status: 0,
+            body: "the answer is too large for the plugin".into(),
+        };
+        return encode_event_call_borrowed(local, &failed, snapshot);
+    }
+    encoded
 }

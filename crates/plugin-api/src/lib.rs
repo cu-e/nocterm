@@ -80,7 +80,7 @@ pub use ports::{
 };
 pub use runtimes::Runtimes;
 pub use sanitize::{sanitize_code, sanitize_display};
-pub use snapshot::{Observed, Snapshot};
+pub use snapshot::{Observed, Snapshot, SnapshotRef};
 pub use surface::{
     EFFECT_REQUESTS, EVENTS, FILTERS, HOST_ERRORS, Key, KeyType, LIMITS, MANIFEST_KEYS, REFRESHES,
     RUNTIMES, SETTINGS_KINDS,
@@ -88,8 +88,8 @@ pub use surface::{
 pub use version::{API_VERSION, ApiVersion, VersionError};
 pub use view::{
     MAX_BADGE, MAX_BUTTON, MAX_CHART_POINTS, MAX_CHART_SERIES, MAX_CODE, MAX_DEPTH, MAX_LIST_ITEMS,
-    MAX_NODE_KEY, MAX_NODES, MAX_TEXT, MIN_REFRESH_MS, Node, NodeKind, Refresh, Tone, View,
-    ViewError,
+    MAX_NODE_KEY, MAX_NODES, MAX_TEXT, MIN_REFRESH_MS, Node, NodeKind, Refresh, Tone,
+    ValidatedView, View, ViewError,
 };
 
 #[cfg(test)]

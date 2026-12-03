@@ -5,7 +5,7 @@ use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 use gpui::{
     AnyElement, AnyView, App, Context, FocusHandle, IntoElement, Render, SharedString, Window,
 };
-use nocterm_plugin_api::{Event, Glyph, NodeKind, View, ViewError};
+use nocterm_plugin_api::{Event, Glyph, NodeKind, ValidatedView, View, ViewError};
 
 use crate::{
     FrameKind, ViewStyle,
@@ -102,10 +102,9 @@ impl PluginView {
     /// Shows a view. One the host refuses becomes the fault chip and the error is returned.
     /// The caller redraws the entity afterwards.
     pub fn show(&mut self, view: View) -> Result<(), ViewError> {
-        match Tree::new(view) {
-            Ok(tree) => {
-                self.keep_folds(&tree);
-                self.content = Content::View(tree);
+        match view.validated() {
+            Ok(view) => {
+                self.show_validated(view);
                 Ok(())
             }
             Err(error) => {
@@ -113,6 +112,18 @@ impl PluginView {
                 Err(error)
             }
         }
+    }
+
+    /// Installs a checked view and reports whether the displayed content changed.
+    /// The caller handles refresh deadlines independently of the displayed nodes.
+    pub fn show_validated(&mut self, view: ValidatedView) -> bool {
+        if matches!(&self.content, Content::View(tree) if tree.nodes() == view.nodes()) {
+            return false;
+        }
+        let tree = Tree::new(view);
+        self.keep_folds(&tree);
+        self.content = Content::View(tree);
+        true
     }
 
     /// Keeps the folds of the sections the new view still has, and starts each new one as the

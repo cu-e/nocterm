@@ -11,7 +11,7 @@ use nocterm_plugin_api::{
 use nocterm_plugin_model::SettingValue;
 
 use crate::{
-    Cx, Plugin, ViewBuilder, effect,
+    Cx, Plugin, TypedCx, TypedPlugin, ViewBuilder, effect,
     observe::{Clock, Notices, Usage},
     testing::{Host, TestError},
 };
@@ -567,4 +567,44 @@ fn a_terminal_bar_is_drawn_and_used_for_the_terminal_it_names() {
     )
     .expect("answered");
     assert_eq!(servers.restarted.as_deref(), Some("srv"));
+}
+
+#[derive(Default)]
+struct TypedBar;
+
+impl TypedPlugin for TypedBar {
+    fn render(&mut self, cx: &mut TypedCx<'_>) -> View {
+        let mut view = ViewBuilder::new();
+        let value = cx.stored(cx.terminal().unwrap()).unwrap_or("empty");
+        view.text(None, if cx.is_column() { "column" } else { "row" });
+        view.text(None, value);
+        view.build()
+    }
+
+    fn on_event(&mut self, cx: &mut TypedCx<'_>, _event: &Event) -> Effects {
+        cx.log(String::from(cx.terminal().unwrap()));
+        Effects::default()
+    }
+}
+
+#[test]
+fn typed_terminal_calls_read_the_selected_key_and_report_the_same_terminal() {
+    use nocterm_plugin_api::Zone;
+
+    let mut host = Host::new(PANEL).unwrap();
+    host.store("one", "first").store("two", "second");
+    let mut plugin = TypedBar;
+    let view = host
+        .render_typed_bar(&mut plugin, "bar", "two", Zone::Left)
+        .unwrap();
+    assert_eq!(view.nodes[0].kind, NodeKind::Text("column".into()));
+    assert_eq!(view.nodes[1].kind, NodeKind::Text("second".into()));
+    host.typed_bar_event(
+        &mut plugin,
+        "bar",
+        "one",
+        Event::Activated { key: "open".into() },
+    )
+    .unwrap();
+    assert_eq!(host.log(), ["one"]);
 }

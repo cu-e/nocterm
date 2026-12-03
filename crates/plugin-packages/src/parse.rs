@@ -25,6 +25,29 @@ pub fn sha256(bytes: &[u8]) -> ContentHash {
 /// within the declared API, and the declared runtime must be the one the kind of file runs on.
 pub fn parse_package(bytes: Vec<u8>, reserved_names: &[&str]) -> Result<Package, PackageError> {
     let hash = sha256(&bytes);
+    parse_hashed_package(bytes, reserved_names, hash)
+}
+
+/// Verifies the freshly read bytes before parsing, then uses that exact digest
+/// for the receipt. A mismatch is not a parse error and the store may continue
+/// its existing search for the consented version.
+pub(super) fn parse_matching_package(
+    bytes: Vec<u8>,
+    reserved_names: &[&str],
+    expected: &ContentHash,
+) -> Result<Option<Package>, PackageError> {
+    let hash = sha256(&bytes);
+    if &hash != expected {
+        return Ok(None);
+    }
+    parse_hashed_package(bytes, reserved_names, hash).map(Some)
+}
+
+fn parse_hashed_package(
+    bytes: Vec<u8>,
+    reserved_names: &[&str],
+    hash: ContentHash,
+) -> Result<Package, PackageError> {
     let package_kind = kind(&bytes);
     let source = match package_kind {
         PackageKind::Manifest => bytes.as_slice(),

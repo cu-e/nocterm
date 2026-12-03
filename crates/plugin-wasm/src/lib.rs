@@ -2,7 +2,8 @@
 //! [`PluginRuntime`](nocterm_plugin_api::PluginRuntime) port.
 //!
 //! Owns: the wasmi engine configuration, the compiled-module cache, the live-instance budget,
-//!       one guest per instance (store, memory and the ABI exports), the mapping of traps to
+//!       one engine per cached module, one guest per instance (store, memory and the ABI exports),
+//!       the mapping of traps to
 //!       `RuntimeError` and the bounded guest log.
 //! Does not own: package files and hashing (nocterm-plugin-packages), the wire types and the
 //!       ABI constants (nocterm-plugin-abi), manifests, views and effects

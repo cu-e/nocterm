@@ -232,6 +232,12 @@ nocterm_plugin_sdk::export!(Hello, concat!(env!("CARGO_MANIFEST_DIR"), "/plugin.
   in the manifest. A reply with more than eight effects is
   refused as a whole, none of them applies, and the refusal counts as a fault of the plugin.
 
+A plugin that reads a few stored keys per call can implement `TypedPlugin` with `TypedCx`
+and export it with `export!(MyPlugin, manifest, typed)`. It uses the same typed read and
+log methods, and `stored` reads from the input without building a storage map. Use `Plugin`
+and the `snapshot()` method on `Cx` to enumerate storage or access the whole snapshot. The Focus Timer
+uses the typed dispatch. Its native tests use `Host::render_typed` and `Host::event_typed`.
+
 The crate type is `cdylib`, and the module is built for `wasm32-unknown-unknown`. `export!` puts
 `plugin.toml` into the module as the custom section `nocterm.manifest`, so the `.wasm` file is
 the whole package, and writes the exports of the ABI. Write `runtime = "wasm"` in that manifest.

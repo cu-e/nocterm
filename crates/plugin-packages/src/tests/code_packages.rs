@@ -297,3 +297,40 @@ fn read_package_checks_a_file_the_way_an_install_does() {
         PackageError::NotFound
     );
 }
+
+#[test]
+#[ignore = "release profile for loading consented package bytes"]
+fn measure_installed_package_load() {
+    use std::{io::Write as _, time::Instant};
+    let size = std::env::var("NOCTERM_PROFILE_PACKAGE_BYTES")
+        .map_or(Ok(2 * 1024 * 1024), |size| size.parse::<usize>())
+        .unwrap();
+    assert!((1024..=MAX_MODULE_BYTES as usize).contains(&size));
+    let mut bytes = module(CODE_MANIFEST);
+    let padding = size - bytes.len() - if size < 16384 { 7 } else { 8 };
+    bytes.extend(custom_section("pad", &vec![0; padding]));
+    let directory = TempDir::new().unwrap();
+    let store = store(directory.path());
+    let package = parse_package(bytes, &[]).unwrap();
+    store.publish(&package, false).unwrap();
+    let plugin = package.manifest().plugin().id();
+    let hash = package.hash();
+    let mut samples = std::array::from_fn::<_, 51, _>(|_| {
+        let started = Instant::now();
+        let loaded = store.load(plugin, hash).unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(loaded.bytes(), package.bytes());
+        assert_eq!(loaded.hash(), hash);
+        assert_eq!(loaded.manifest().plugin().id(), plugin);
+        elapsed
+    });
+    samples.sort_unstable();
+    writeln!(
+        std::io::stdout().lock(),
+        "bytes={} load_p50={:?} load_max={:?}",
+        package.bytes().len(),
+        samples[25],
+        samples[50]
+    )
+    .unwrap();
+}
