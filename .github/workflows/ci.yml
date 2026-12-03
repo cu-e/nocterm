@@ -314,12 +314,20 @@ jobs:
           workspaces: |
             vendor/alacritty_terminal -> target
             vendor/gpui-component -> target
+            vendor/gpui-base -> target
       - name: Test the vendored terminal emulator
         if: ${{ !cancelled() }}
         run: cargo test --manifest-path vendor/alacritty_terminal/Cargo.toml --lib
       - name: Verify native menu patch
         if: ${{ !cancelled() }}
         run: cargo test --manifest-path vendor/gpui-component/Cargo.toml --locked --features test-support --lib menu::app_menu_bar
+      - name: Verify calendar and time controls
+        if: ${{ !cancelled() }}
+        run: |
+          cargo test --manifest-path vendor/gpui-base/Cargo.toml --locked --features test-support --lib calendar
+          cargo test --manifest-path vendor/gpui-base/Cargo.toml --locked --features test-support --lib time_field
+          cargo test --manifest-path vendor/gpui-component/Cargo.toml --locked --features test-support --lib time::
+          cargo test --locked -p gpui-pre-scheduler --lib clock::tests
 
   # Installers ship for Windows, so a pull request also checks that the whole application
   # builds there; release validation would otherwise be the first to compile it.
