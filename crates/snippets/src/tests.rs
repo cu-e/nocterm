@@ -66,6 +66,92 @@ fn partition_filters_and_orders_context_before_other_snippets() {
 }
 
 #[test]
+fn literal_search_preserves_unicode_case_and_context_order() {
+    let library = Library {
+        snippets: vec![
+            Snippet {
+                name: "Run [check]".into(),
+                description: "ΟΣ".into(),
+                content: "x".repeat(130) + " MarkerUNIQUE",
+                ..Snippet::new(Uuid::from_u128(1))
+            },
+            Snippet {
+                name: "Linux Service".into(),
+                description: "ος".into(),
+                content: "Kelvin and İSTANBUL".into(),
+                profiles: vec!["selected".into()],
+                ..Snippet::new(Uuid::from_u128(2))
+            },
+            Snippet {
+                name: "Other".into(),
+                content: "ΑΟΣΑ".into(),
+                groups: vec!["Ops".into()],
+                ..Snippet::new(Uuid::from_u128(3))
+            },
+        ],
+    };
+    for (query, current, other) in [
+        ("  ", vec![1, 2], vec![0]),
+        ("[CHECK]", vec![], vec![0]),
+        ("markerunique", vec![], vec![0]),
+        ("linux service", vec![1], vec![]),
+        ("ος", vec![1], vec![0]),
+        ("οσ", vec![2], vec![]),
+        ("KELVIN", vec![1], vec![]),
+        ("i\u{307}stanbul", vec![1], vec![]),
+        ("[", vec![], vec![0]),
+        ("markeruniquE!", vec![], vec![]),
+    ] {
+        assert_eq!(
+            library.partition_indices(Some("selected"), Some("Ops"), query),
+            (current, other),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "manual release benchmark for a large snippet library"]
+fn search_large_library_benchmark() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+
+    let mut library = Library::default();
+    let body = "Linux Service CLI and diagnostic text. ".repeat(104);
+    for index in 0..1500 {
+        let mut record = Snippet::new(Uuid::from_u128(index + 1));
+        record.name = format!("Audit snippet {index:04}");
+        record.description = "Read-only diagnostics fixture".into();
+        record.content = body.clone();
+        if index == 1499 {
+            record.content.push_str(" MarkerUnique Café ΣΟΣ");
+        }
+        library.snippets.push(record);
+    }
+    for (query, count) in [
+        ("Audit", 1500),
+        ("linux service", 1500),
+        ("markerunique", 1),
+        ("Linux Service CLI and diagnostic text unknown text", 0),
+        ("é σος", 1),
+    ] {
+        let mut samples = [0.; 7];
+        for sample in &mut samples {
+            let start = Instant::now();
+            for _ in 0..50 {
+                let (_, matches) = black_box(library.partition_indices(None, None, query));
+                assert_eq!(matches.len(), count);
+                if count == 1 {
+                    assert_eq!(matches[0], 1499);
+                }
+            }
+            *sample = start.elapsed().as_secs_f64() * 1000. / 50.;
+        }
+        samples.sort_by(f64::total_cmp);
+        writeln!(std::io::stderr(), "{query}: {:.3} ms/query", samples[3]).unwrap();
+    }
+}
+
+#[test]
 fn supplied_identities_and_validation_errors_remain_distinct() {
     let mut one = Snippet::new(uuid::Uuid::from_u128(1));
     let two = Snippet::new(uuid::Uuid::from_u128(2));

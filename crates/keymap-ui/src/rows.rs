@@ -76,10 +76,34 @@ pub(crate) fn rows(keymap: &KeymapHandle, cx: &App) -> Vec<Row> {
     rows
 }
 
-/// Whether `row` matches `query`: every word of it appears in the command's
-/// name, description, shortcut or context, ignoring case. A query that reads
-/// as a shortcut (`ctrl-shift-p`, `shift-ctrl-p`) also matches the shortcut
-/// however its modifiers are ordered.
+/// Search data prepared once per authoritative binding revision.
+pub(crate) struct SearchTerms {
+    text: String,
+    keys: Option<String>,
+}
+
+impl SearchTerms {
+    pub(crate) fn new(row: &Row) -> Self {
+        let text = format!(
+            "{} {} {} {} {}",
+            row.label,
+            row.action,
+            row.description,
+            row.keystrokes.as_deref().unwrap_or("unbound"),
+            row.context.as_deref().unwrap_or_default(),
+        )
+        .to_lowercase();
+        let keys = row
+            .keystrokes
+            .as_deref()
+            .and_then(|keys| normalize(keys).ok())
+            .map(|keys| keys.to_lowercase());
+        Self { text, keys }
+    }
+}
+
+/// All query words must appear somewhere in the row. A normalized shortcut
+/// also matches regardless of the order of its modifiers.
 pub(crate) struct Query {
     text: String,
     keys: Option<String>,
@@ -94,27 +118,14 @@ impl Query {
             .map(|keys| keys.to_lowercase());
         Self { text, keys }
     }
-    pub(crate) fn matches(&self, row: &Row) -> bool {
-        if self.text.is_empty() {
-            return true;
-        }
-        if let (Some(wanted), Some(keys)) = (&self.keys, &row.keystrokes)
-            && normalize(keys).is_ok_and(|keys| keys.to_lowercase() == *wanted)
-        {
-            return true;
-        }
-        let haystack = format!(
-            "{} {} {} {} {}",
-            row.label,
-            row.action,
-            row.description,
-            row.keystrokes.as_deref().unwrap_or("unbound"),
-            row.context.as_deref().unwrap_or_default(),
-        )
-        .to_lowercase();
-        self.text
-            .split_whitespace()
-            .all(|word| haystack.contains(word))
+    pub(crate) fn matches(&self, row: &SearchTerms) -> bool {
+        self.keys
+            .as_ref()
+            .is_some_and(|keys| row.keys.as_ref() == Some(keys))
+            || self
+                .text
+                .split_whitespace()
+                .all(|word| row.text.contains(word))
     }
 }
 
@@ -122,7 +133,7 @@ impl Query {
 mod tests {
     use super::*;
     fn matches(row: &Row, query: &str) -> bool {
-        Query::new(query).matches(row)
+        Query::new(query).matches(&SearchTerms::new(row))
     }
 
     fn row(keys: Option<&str>) -> Row {

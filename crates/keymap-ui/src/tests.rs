@@ -24,6 +24,13 @@ context = "Workspace"
 "#;
 
 fn setup(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<KeymapView>, KeymapHandle) {
+    setup_with_defaults(DEFAULTS, cx)
+}
+
+fn setup_with_defaults(
+    defaults: &str,
+    cx: &mut TestAppContext,
+) -> (gpui_kit::AnyWindowHandle, Entity<KeymapView>, KeymapHandle) {
     cx.update(|cx| {
         gpui_kit::init(cx);
         nocterm_ui::init(
@@ -31,7 +38,7 @@ fn setup(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<KeymapVi
             (SettingsConfig::in_memory(SettingsDocument::default())).install(cx),
             cx,
         );
-        let keymap = KeymapHandle::install(DEFAULTS, None, cx);
+        let keymap = KeymapHandle::install(defaults, None, cx);
         let (window, view) = gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
             cx.new(|cx| KeymapView::new(keymap.clone(), window, cx))
         })
@@ -193,4 +200,93 @@ fn commands_a_keymap_entry_cannot_build_are_not_offered_for_binding(cx: &mut Tes
     });
     assert!(actions.contains(&"workspace::KeyBindable".to_owned()));
     assert!(!actions.contains(&"workspace::MenuOnly".to_owned()));
+}
+
+fn expanded_keymap() -> String {
+    use std::fmt::Write as _;
+
+    let mut defaults = DEFAULTS.to_owned();
+    for first in 'a'..='j' {
+        for last in 'a'..='z' {
+            writeln!(
+                defaults,
+                "\"ctrl-alt-f11 {first} {last}\" = \"workspace::ToggleSidebar\""
+            )
+            .unwrap();
+        }
+    }
+    defaults
+}
+
+#[gpui_kit::test]
+fn scrolling_leaves_search_reachable_and_a_filtered_shortcut_can_be_rebound(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{ScrollDelta, point, px};
+
+    let (handle, _, keymap) = setup_with_defaults(&expanded_keymap(), cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let search_bounds = window.find("keymap-search").bounds();
+        assert!(window.try_find(("keymap-row", 0usize)).is_some());
+        for _ in 0..10 {
+            window.scroll(
+                "keymap-results",
+                ScrollDelta::Pixels(point(px(0.), px(-120.))),
+                cx,
+            );
+        }
+        assert!(window.try_find(("keymap-row", 0usize)).is_none());
+        assert_eq!(window.find("keymap-search").bounds(), search_bounds);
+
+        window.click("keymap-search", cx);
+        window.input("ctrl-alt-f11 j z", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("keymap-row", 1usize)).is_none());
+        window.click(("keymap-keys", 0usize), cx);
+        window.press("alt-s", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("keymap-row", 0usize)).is_none());
+    })
+    .unwrap();
+    assert_eq!(bound(&keymap, cx, "alt-s"), ["workspace::ToggleSidebar"]);
+    assert!(bound(&keymap, cx, "ctrl-alt-f11 j z").is_empty());
+}
+
+#[gpui_kit::test]
+#[ignore = "expanded keymap rendering performance fixture; run in isolation"]
+fn measure_expanded_keymap_filtering(cx: &mut TestAppContext) {
+    use std::{io::Write as _, time::Instant};
+
+    let defaults = expanded_keymap();
+    for _ in 0..3 {
+        let (handle, _, _) = setup_with_defaults(&defaults, cx);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("keymap-search", cx);
+        })
+        .unwrap();
+        let start = Instant::now();
+        for letter in "toggle sidebar".chars() {
+            cx.simulate_input(handle, letter.encode_utf8(&mut [0; 4]));
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        let elapsed = start.elapsed();
+        cx.update_window(handle, |_, window, cx| {
+            // The broad query still shows editable shortcut rows.
+            assert!(window.try_find(("keymap-keys", 0usize)).is_some());
+            window.press("ctrl-a", cx);
+            window.input("ctrl-alt-f11 j z", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("keymap-keys", 0usize)).is_some());
+            assert!(window.try_find(("keymap-keys", 1usize)).is_none());
+        })
+        .unwrap();
+        writeln!(
+            std::io::stdout().lock(),
+            "260 shortcuts, 14 edits: {elapsed:.2?}"
+        )
+        .unwrap();
+    }
 }

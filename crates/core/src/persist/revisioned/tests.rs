@@ -50,6 +50,46 @@ fn unowned_external_tables_survive_while_owned_edits_conflict() {
 }
 
 #[test]
+fn a_later_owner_checks_the_unowned_table_as_last_published() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    fs::write(&path, "[future]\nflag = true\n[terminal]\nsize = 14\n").unwrap();
+    let file = RevisionedFile::new(&path);
+    file.load::<toml::Table>().unwrap();
+    let changed = "# External edit\n[[future.entries]]\nformat = { enabled = true } # keep\n";
+    fs::write(&path, format!("{changed}\n[terminal]\nsize = 14\n")).unwrap();
+    file.save_preserving_owned(&values("[future]\nflag = true\n"), |key| key == "terminal")
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(&path).unwrap().trim_end(),
+        changed.trim_end()
+    );
+
+    // The external version is now the revision to compare when the owner changes.
+    file.save_preserving_owned(&values("[future]\nflag = false\n"), |key| key == "future")
+        .unwrap();
+    fs::write(&path, "[future]\nflag = true\n").unwrap();
+    assert!(matches!(
+        file.save_preserving_owned(&values("[future]\nflag = false\n"), |key| key == "future"),
+        Err(PersistError::Conflict { .. })
+    ));
+}
+
+#[test]
+fn first_publication_keeps_fallback_tables_and_tracks_their_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.toml");
+    let file = RevisionedFile::new(&path);
+    let snapshot = values("[future]\nflag = true\n[terminal]\nsize = 14\n");
+    assert!(file.load::<toml::Table>().unwrap().is_none());
+    file.save_preserving_owned(&snapshot, |key| key == "terminal")
+        .unwrap();
+    assert_eq!(values(&fs::read_to_string(&path).unwrap()), snapshot);
+    file.save_preserving_owned(&snapshot, |key| key == "future")
+        .unwrap();
+}
+
+#[test]
 fn clones_share_a_publication_revision_and_missing_file_creation_is_observed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("new/settings.toml");

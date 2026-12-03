@@ -10,6 +10,8 @@ use serde::{Serialize, de::DeserializeOwned};
 /// The crate that uses a section defines it; this crate only reads and
 /// writes the tables. Each section is read on its own, so a mistake in one
 /// leaves the others working.
+/// A section is a value: published snapshots are immutable, and changes go
+/// through the document’s edit operations, not through shared references.
 pub trait SettingsSection:
     Serialize
     + DeserializeOwned

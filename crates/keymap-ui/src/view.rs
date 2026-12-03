@@ -7,7 +7,7 @@ use gpui_kit::{
 use nocterm_keymap::{KeymapError, KeymapHandle, humanize};
 use nocterm_ui::SettingsPage;
 
-use crate::rows::default_context;
+use crate::{listing::Listing, rows::default_context};
 
 #[path = "render.rs"]
 mod render;
@@ -35,8 +35,7 @@ pub struct KeymapView {
     _subscription: Subscription,
     keymap: KeymapHandle,
     _keymap_subscription: Subscription,
-    rows: std::rc::Rc<Vec<crate::rows::Row>>,
-    rows_revision: u64,
+    listing: Listing,
 }
 
 impl KeymapView {
@@ -53,8 +52,6 @@ impl KeymapView {
         let keymap_subscription = keymap.observe(cx, move |cx| {
             let _ = view.update(cx, |_, cx| cx.notify());
         });
-        let rows = std::rc::Rc::new(crate::rows::rows(&keymap, cx));
-        let rows_revision = keymap.revision(cx);
         Self {
             keymap,
             _keymap_subscription: keymap_subscription,
@@ -64,8 +61,7 @@ impl KeymapView {
             message: None,
             interceptor: None,
             _subscription: subscription,
-            rows,
-            rows_revision,
+            listing: Listing::default(),
         }
     }
 

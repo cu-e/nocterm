@@ -23,7 +23,10 @@ mod settings;
 mod shutdown;
 mod worker;
 
-pub use append::{AppendHandle, AppendPersisted, AppendStatus, CapturedAppend, RecordingRegistry};
+pub use append::{
+    AppendHandle, AppendMetadataChanged, AppendPersisted, AppendStatus, CapturedAppend,
+    RecordingRegistry,
+};
 pub use captured::{Captured, CapturedFeed, CapturedOutcome, CommitPhase, Committed};
 pub use error::StoreError;
 pub use persisted::{Persisted, Publication, Receipt, Revision, SnapshotWriter};

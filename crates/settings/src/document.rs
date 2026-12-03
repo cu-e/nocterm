@@ -4,7 +4,7 @@ use std::{
     any::{Any, TypeId},
     collections::{BTreeMap, HashMap},
     fmt,
-    sync::{Mutex, OnceLock, PoisonError},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
 };
 
 use crate::SettingsSection;
@@ -16,20 +16,27 @@ use crate::SettingsSection;
 /// by [`errors`](Self::errors) and is written back unchanged until the
 /// section is changed. Tables that no registered section claims are kept as
 /// they are.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct SettingsDocument {
-    raw: toml::Table,
-    sections: BTreeMap<&'static str, Box<dyn AnySection>>,
+    // Original tables are immutable and shared by every snapshot of this load.
+    raw: Arc<toml::Table>,
+    // Each registered value is immutable until its own section is edited.
+    sections: BTreeMap<&'static str, Arc<dyn AnySection>>,
     /// Tables that could not be read and have not been changed since.
     broken: BTreeMap<&'static str, String>,
+    // Shared across value-only edits; registration and repairing a broken section
+    // detach it before it can describe a different document.
+    errors: Arc<OnceLock<Arc<[SectionError]>>>,
 }
 
 impl SettingsDocument {
     /// A document over the tables of a settings file. No section is read yet.
     pub fn from_table(raw: toml::Table) -> Self {
         Self {
-            raw,
-            ..Self::default()
+            raw: Arc::new(raw),
+            sections: BTreeMap::new(),
+            broken: BTreeMap::new(),
+            errors: Arc::default(),
         }
     }
 
@@ -48,7 +55,8 @@ impl SettingsDocument {
             }),
         };
         section.sanitize();
-        self.sections.insert(S::KEY, Box::new(section));
+        self.sections.insert(S::KEY, Arc::new(section));
+        self.invalidate_errors();
     }
 
     /// Whether section `S` was registered.
@@ -77,34 +85,69 @@ impl SettingsDocument {
         }
     }
 
+    /// Retains an immutable typed value across document publications.
+    /// Registered values share their allocation until the section is replaced.
+    pub fn section_snapshot<S: SettingsSection>(&self) -> Arc<S> {
+        match self.sections.get(S::KEY) {
+            Some(section) => {
+                let typed: Arc<dyn Any + Send + Sync> = section.clone();
+                typed
+                    .downcast::<S>()
+                    .unwrap_or_else(|_| panic!("two settings sections share the key `{}`", S::KEY))
+            }
+            None => Arc::new(self.get::<S>().clone()),
+        }
+    }
+
     /// Changes section `S`, then sanitizes it. A broken table that is
     /// changed is rewritten, so its error is cleared. Returns whether the
     /// section changed.
     pub fn update<S: SettingsSection>(&mut self, edit: impl FnOnce(&mut S)) -> bool {
         self.register::<S>();
-        let section = self
-            .sections
-            .get_mut(S::KEY)
-            .and_then(|section| section.as_any_mut().downcast_mut::<S>())
-            .unwrap_or_else(|| panic!("two settings sections share the key `{}`", S::KEY));
-        let before = section.clone();
-        edit(section);
-        section.sanitize();
-        let changed = *section != before;
-        if changed {
-            self.broken.remove(S::KEY);
-        }
-        changed
+        let mut value = self.get::<S>().clone();
+        edit(&mut value);
+        self.replace_registered(value)
     }
 
     /// Replaces section `S`.
     pub fn set<S: SettingsSection>(&mut self, value: S) -> bool {
-        self.update::<S>(|section| *section = value)
+        self.register::<S>();
+        self.replace_registered(value)
+    }
+
+    fn replace_registered<S: SettingsSection>(&mut self, mut value: S) -> bool {
+        value.sanitize();
+        let changed = value != *self.get::<S>();
+        self.sections.insert(S::KEY, Arc::new(value));
+        if changed && self.broken.remove(S::KEY).is_some() {
+            self.invalidate_errors();
+        }
+        changed
     }
 
     /// Tables that could not be read and have not been changed since,
     /// followed by tables no registered section claims, by name.
     pub fn errors(&self) -> Vec<SectionError> {
+        self.error_snapshot().to_vec()
+    }
+
+    /// The shared diagnostic projection, sorted by section name. Value-only edits retain
+    /// it; registering a section or repairing a broken table replaces it.
+    pub fn error_snapshot(&self) -> Arc<[SectionError]> {
+        self.errors
+            .get_or_init(|| self.collect_errors().into())
+            .clone()
+    }
+
+    fn invalidate_errors(&mut self) {
+        if let Some(cache) = Arc::get_mut(&mut self.errors) {
+            cache.take();
+        } else {
+            self.errors = Arc::default();
+        }
+    }
+
+    fn collect_errors(&self) -> Vec<SectionError> {
         let mut errors: Vec<_> = self
             .broken
             .iter()
@@ -114,21 +157,24 @@ impl SettingsDocument {
             })
             .collect();
         if !self.sections.is_empty() {
-            let known = self
-                .sections
+            let mut known = None;
+            for key in self
+                .raw
                 .keys()
-                .copied()
-                .collect::<Vec<_>>()
-                .join("`, `");
-            errors.extend(
-                self.raw
-                    .keys()
-                    .filter(|key| !self.sections.contains_key(key.as_str()))
-                    .map(|key| SectionError {
-                        key: key.clone(),
-                        error: format!("unknown section, expected one of `{known}`"),
-                    }),
-            );
+                .filter(|key| !self.sections.contains_key(key.as_str()))
+            {
+                let known = known.get_or_insert_with(|| {
+                    self.sections
+                        .keys()
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join("`, `")
+                });
+                errors.push(SectionError {
+                    key: key.clone(),
+                    error: format!("unknown section, expected one of `{known}`"),
+                });
+            }
         }
         errors.sort_by(|left, right| left.key.cmp(&right.key));
         errors
@@ -147,7 +193,7 @@ impl SettingsDocument {
                 table.insert((*key).to_owned(), toml::Value::Table(values));
             }
         }
-        for (key, value) in &self.raw {
+        for (key, value) in self.raw.iter() {
             if !self.owns(key) {
                 table.insert(key.clone(), value.clone());
             }
@@ -158,20 +204,6 @@ impl SettingsDocument {
     /// Whether `key` is a readable registered section, written from its value.
     pub(crate) fn owns(&self, key: &str) -> bool {
         self.sections.contains_key(key) && !self.broken.contains_key(key)
-    }
-}
-
-impl Clone for SettingsDocument {
-    fn clone(&self) -> Self {
-        Self {
-            raw: self.raw.clone(),
-            sections: self
-                .sections
-                .iter()
-                .map(|(key, section)| (*key, section.clone_box()))
-                .collect(),
-            broken: self.broken.clone(),
-        }
     }
 }
 
@@ -211,21 +243,15 @@ impl fmt::Display for SectionError {
     }
 }
 
-/// A section behind a type-erased box.
+/// An immutable section behind a type-erased shared value.
 trait AnySection: Any + Send + Sync + fmt::Debug {
-    fn clone_box(&self) -> Box<dyn AnySection>;
     fn same(&self, other: &dyn AnySection) -> bool;
     /// The section's values that differ from its defaults.
     fn to_pruned_table(&self) -> toml::Table;
     fn as_any(&self) -> &dyn Any;
-    fn as_any_mut(&mut self) -> &mut dyn Any;
 }
 
 impl<S: SettingsSection> AnySection for S {
-    fn clone_box(&self) -> Box<dyn AnySection> {
-        Box::new(self.clone())
-    }
-
     fn same(&self, other: &dyn AnySection) -> bool {
         other.as_any().downcast_ref::<S>() == Some(self)
     }
@@ -237,10 +263,6 @@ impl<S: SettingsSection> AnySection for S {
     }
 
     fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    fn as_any_mut(&mut self) -> &mut dyn Any {
         self
     }
 }

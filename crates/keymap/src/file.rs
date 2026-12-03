@@ -71,11 +71,8 @@ pub fn normalize(keystrokes: &str) -> Result<String, KeymapError> {
     Ok(parts.join(" "))
 }
 
-fn key(context: &Option<String>, keystrokes: &str) -> (Option<String>, String) {
-    (
-        context.clone(),
-        normalize(keystrokes).unwrap_or_else(|_| keystrokes.to_owned()),
-    )
+fn canonical_keys(keystrokes: &str) -> String {
+    normalize(keystrokes).unwrap_or_else(|_| keystrokes.to_owned())
 }
 
 impl KeymapFile {
@@ -94,9 +91,9 @@ impl KeymapFile {
 
     /// The action `keystrokes` runs in `context`, if this file binds it.
     pub fn action_for(&self, context: &Option<String>, keystrokes: &str) -> Option<&str> {
-        let wanted = key(context, keystrokes);
+        let wanted = canonical_keys(keystrokes);
         self.here()
-            .filter(|(c, k, _)| key(c, k) == wanted)
+            .filter(|(c, k, _)| *c == context && canonical_keys(k) == wanted)
             .last()
             .map(|(_, _, action)| action.as_str())
     }
@@ -122,19 +119,19 @@ impl KeymapFile {
     /// Binds `keystrokes` to `action` in `context`, replacing what it ran.
     pub fn set(&mut self, context: &Option<String>, keystrokes: &str, action: &str) {
         self.remove(context, keystrokes);
-        let keystrokes = key(context, keystrokes).1;
+        let keystrokes = canonical_keys(keystrokes);
         self.bindings_mut(context)
             .insert(keystrokes, action.to_owned());
     }
 
     /// Forgets what this file says about `keystrokes` in `context`.
     pub fn remove(&mut self, context: &Option<String>, keystrokes: &str) {
-        let wanted = key(context, keystrokes);
+        let wanted = canonical_keys(keystrokes);
         for section in &mut self.sections {
-            if section.context == wanted.0 {
+            if section.context == *context {
                 section
                     .bindings
-                    .retain(|keys, _| key(context, keys).1 != wanted.1);
+                    .retain(|keys, _| canonical_keys(keys) != wanted);
             }
         }
         self.sections.retain(|section| !section.bindings.is_empty());
@@ -155,26 +152,36 @@ impl KeymapFile {
 /// The bindings in effect: the defaults, with the user's entries replacing
 /// or removing the ones with the same keystrokes and context.
 pub fn merge(defaults: &KeymapFile, user: &KeymapFile) -> Vec<Binding> {
-    let mut bindings: Vec<Binding> = Vec::new();
-    let mut apply = |context: &Option<String>, keys: &String, action: &String, source| {
-        let wanted = key(context, keys);
-        bindings.retain(|binding| key(&binding.context, &binding.keystrokes) != wanted);
+    let mut bindings = Vec::new();
+    let mut positions: BTreeMap<_, Vec<usize>> = BTreeMap::new();
+    let entries = defaults
+        .here()
+        .map(|entry| (entry, Source::Default))
+        .chain(user.here().map(|entry| (entry, Source::User)));
+    for ((context, keys, action), source) in entries {
+        let wanted = (context.as_deref(), canonical_keys(keys));
+        if let Some(replaced) = positions.remove(&wanted) {
+            for position in replaced {
+                bindings[position] = None;
+            }
+        }
         if action != UNBOUND {
-            bindings.push(Binding {
+            // GPUI can serialize a key override into a spelling whose next
+            // normalization changes it. Compare against the published spelling,
+            // as if we had read it back from each previous binding.
+            positions
+                .entry((wanted.0, canonical_keys(&wanted.1)))
+                .or_default()
+                .push(bindings.len());
+            bindings.push(Some(Binding {
                 context: context.clone(),
                 keystrokes: wanted.1,
                 action: action.clone(),
                 source,
-            });
+            }));
         }
-    };
-    for (context, keys, action) in defaults.here() {
-        apply(context, keys, action, Source::Default);
     }
-    for (context, keys, action) in user.here() {
-        apply(context, keys, action, Source::User);
-    }
-    bindings
+    bindings.into_iter().flatten().collect()
 }
 
 #[cfg(test)]
@@ -210,6 +217,87 @@ context = "Workspace"
         assert!(find("ctrl-e").is_none());
         assert_eq!(find("alt-e").unwrap().source, Source::User);
         assert_eq!(find("ctrl-j").unwrap().source, Source::Default);
+    }
+
+    #[test]
+    fn unbinding_a_normalized_override_removes_all_matches_in_its_context() {
+        let defaults = file(
+            r#"
+[[section]]
+[section.bindings]
+"A->global" = "global"
+[[section]]
+context = "Workspace"
+[section.bindings]
+"A->x" = "first"
+"A->y" = "second"
+"ctrl-j" = "keep"
+"ctrl-k" = "old"
+"invalid-key" = "legacy"
+[[section]]
+os = ["unavailable-test-platform"]
+context = "Workspace"
+[section.bindings]
+"ctrl-q" = "unavailable"
+"#,
+        );
+        let mut user = file(
+            r#"
+[[section]]
+context = "Workspace"
+[section.bindings]
+"ctrl-k" = "new"
+"invalid-key" = "none"
+"#,
+        );
+        let actions = |user: &KeymapFile| {
+            merge(&defaults, user)
+                .into_iter()
+                .map(|binding| binding.action)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(actions(&user), ["global", "first", "second", "keep", "new"]);
+        user.set(&Some("Workspace".into()), "shift-a", UNBOUND);
+        assert_eq!(actions(&user), ["global", "keep", "new"]);
+    }
+
+    #[test]
+    #[ignore = "manual performance measurement"]
+    fn measure_large_keymap_merge() {
+        use std::{hint::black_box, io::Write as _, time::Instant};
+
+        let section = |start, end| Section {
+            context: Some("Workspace".into()),
+            bindings: (start..end)
+                .map(|index| (format!("ctrl-alt-f11 k{index} z"), format!("Action{index}")))
+                .collect(),
+            ..Section::default()
+        };
+        for size in [64, 260, 1024] {
+            let defaults = KeymapFile {
+                sections: vec![section(0, size / 3)],
+            };
+            let user = KeymapFile {
+                sections: vec![section(size / 6, size)],
+            };
+            let mut durations = [std::time::Duration::ZERO; 11];
+            for duration in &mut durations {
+                let start = Instant::now();
+                let bindings = black_box(merge(black_box(&defaults), black_box(&user)));
+                *duration = start.elapsed();
+                assert_eq!(bindings.len(), size);
+                assert_eq!(bindings.first().unwrap().action, "Action0");
+                assert_eq!(bindings[size / 6 - 1].source, Source::Default);
+                assert_eq!(bindings[size / 6].source, Source::User);
+            }
+            durations.sort_unstable();
+            writeln!(
+                std::io::stdout().lock(),
+                "{size} bindings, median {:?}",
+                durations[durations.len() / 2]
+            )
+            .unwrap();
+        }
     }
 
     #[test]

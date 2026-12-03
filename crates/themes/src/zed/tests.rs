@@ -245,3 +245,37 @@ fn alternate_sources_and_player_priority_refine_the_palette() {
     assert_eq!(ui["selection.background"], parse_color("#2348").unwrap());
     assert_eq!(palette.terminal.foreground.unwrap().a, 255);
 }
+
+#[test]
+fn style_parsing_preserves_unknown_colors_and_explicit_alias_targets() {
+    let family = parse_family(
+        br##"{
+      "themes": [
+        null,
+        {"name":"ignored", "appearance":"dark", "style":false},
+        {"name":" Trimmed ", "appearance":"dark", "style":{
+            "custom.color":"#123", "scrollbar_thumb.background":"#456",
+            "scrollbar.thumb.background":"#abc", "players":"#fed", "ignored":{"a":"#789"}
+        }},
+        {"name":"Light", "appearance":"light", "style":{
+            "players":[{"cursor":"#444"}, {"cursor":"#555"}]
+        }}
+      ]
+    }"##,
+    )
+    .unwrap();
+    let [dark, light] = family.themes.as_slice() else {
+        panic!("two usable variants");
+    };
+    assert_eq!(dark.name, "Trimmed");
+    assert_eq!(dark.colors.len(), 4);
+    assert_eq!(dark.colors["custom.color"], parse_color("#123").unwrap());
+    assert_eq!(
+        dark.colors["scrollbar.thumb.background"],
+        parse_color("#abc").unwrap()
+    );
+    assert_eq!(dark.colors["players"], parse_color("#fed").unwrap());
+    assert!(dark.players.is_empty());
+    assert_eq!(light.players.len(), 1);
+    assert_eq!(light.players[0].cursor, parse_color("#444"));
+}

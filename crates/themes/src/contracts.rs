@@ -1,7 +1,7 @@
 //! Blocking library ports. Callers dispatch them on their executor.
 use crate::{Appearance, ThemeCatalog, ThemeOperationError};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtensionInfo {
     pub id: String,
@@ -33,6 +33,7 @@ pub enum ThemeMutation {
 #[derive(Debug, Clone)]
 pub struct ThemeChange {
     pub operation: ThemeMutation,
-    pub catalog: ThemeCatalog,
+    /// The committed catalog shared by the receipt and its observers.
+    pub catalog: Arc<ThemeCatalog>,
     pub removed: Vec<(String, Appearance)>,
 }
