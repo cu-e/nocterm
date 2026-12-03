@@ -10,7 +10,7 @@ use nocterm_ai::model::{
     diagnostic::ModelError,
     ids::{ModeId, SessionId},
     plan::{Plan, PlanEntry, PlanPriority, PlanStatus},
-    session::{SessionInfo, SessionNotice, SessionUpdate},
+    session::{SessionActivity, SessionInfo, SessionNotice, SessionUpdate},
     usage::{ContextUsage, Cost},
 };
 
@@ -55,6 +55,21 @@ fn title(value: MaybeUndefined<String>) -> Change<String> {
         _ => Change::Keep,
     }
 }
+// codex-acp reports autonomous app-server turns through this session-info extension.
+// Other provider metadata remains inert; unknown or malformed statuses do not change liveness.
+fn session_activity(meta: Option<&wire::Meta>) -> Option<SessionActivity> {
+    match meta?
+        .get("codex")?
+        .get("threadStatus")?
+        .get("type")?
+        .as_str()?
+    {
+        "active" => Some(SessionActivity::Active),
+        "idle" => Some(SessionActivity::Idle),
+        _ => None,
+    }
+}
+
 fn update(value: wire::SessionUpdate) -> Result<SessionUpdate, ModelError> {
     Ok(match value {
         wire::SessionUpdate::UserMessageChunk(chunk) => {
@@ -85,6 +100,7 @@ fn update(value: wire::SessionUpdate) -> Result<SessionUpdate, ModelError> {
         wire::SessionUpdate::SessionInfoUpdate(value) => {
             SessionUpdate::SessionInfoUpdate(SessionInfo {
                 title: title(value.title),
+                activity: session_activity(value.meta.as_ref()),
                 meta: extensions(value.meta),
             })
         }

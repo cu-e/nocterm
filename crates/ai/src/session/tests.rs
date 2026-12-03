@@ -173,3 +173,60 @@ fn a_turn_the_agent_runs_for_another_device_shows_and_ends_on_its_own() {
     );
     assert!(state.finish_turn(ticket, true));
 }
+
+#[test]
+fn reported_activity_survives_an_earlier_prompt_response() {
+    let mut state = ready();
+    let local = state.start_turn().unwrap();
+    assert!(!state.observe_activity(SessionActivity::Active));
+    assert!(!state.observe_activity(SessionActivity::Idle));
+    assert!(
+        state.generating(),
+        "idle never completes the client's request"
+    );
+    assert!(!state.observe_activity(SessionActivity::Active));
+    assert!(state.finish_turn(local, true));
+    assert!(state.resume_observed_turn());
+    assert!(state.generating() && state.busy() && state.external_turn());
+    assert!(!state.finish_turn(local, true));
+    assert!(!state.observe_activity(SessionActivity::Active));
+    assert!(state.start_turn().is_none());
+    assert!(state.observe_activity(SessionActivity::Idle));
+    assert!(!state.generating());
+    assert!(!state.observe_activity(SessionActivity::Idle));
+    assert!(state.start_turn().is_some());
+}
+
+#[test]
+fn reported_activity_can_be_cancelled_and_cannot_survive_session_replacement() {
+    let mut state = ready();
+    assert!(state.observe_activity(SessionActivity::Active));
+    assert!(state.stop());
+    assert!(!state.observe_activity(SessionActivity::Active));
+    assert!(state.observe_activity(SessionActivity::Idle));
+    assert!(!state.generating() && state.stopped());
+    assert!(state.observe_activity(SessionActivity::Active));
+    state.detach();
+    assert!(!state.observe_activity(SessionActivity::Active));
+    state.closed();
+    assert!(state.queue());
+    state.leased();
+    state.opened();
+    assert!(!state.resume_observed_turn());
+    assert!(!state.generating());
+}
+
+#[test]
+fn normal_prompt_completion_and_cancel_do_not_invent_a_continuation() {
+    let mut state = ready();
+    let turn = state.start_turn().unwrap();
+    state.observe_activity(SessionActivity::Active);
+    state.observe_activity(SessionActivity::Idle);
+    assert!(state.finish_turn(turn, true));
+    assert!(!state.resume_observed_turn());
+    let turn = state.start_turn().unwrap();
+    state.observe_activity(SessionActivity::Active);
+    assert!(state.stop());
+    assert!(state.finish_turn(turn, false));
+    assert!(!state.resume_observed_turn());
+}

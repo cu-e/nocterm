@@ -126,10 +126,18 @@ impl AgentThread {
         cx.notify();
     }
 
+    pub(super) fn clear_settled_disabled_document(&mut self, cx: &gpui::App) {
+        if !self.deps.enabled(cx) && self.state.release_disabled() {
+            self.config.disabled();
+            self.composer.reset_after_disable();
+        }
+    }
+
     pub(super) fn configured(&mut self, cx: &mut Context<Self>) {
         self.session.opened();
         self.sync_config(true, cx);
         self.remember_options(cx);
+        self.resume_observed_turn();
         self.dispatch_next(cx);
         cx.notify();
     }

@@ -5,7 +5,7 @@
 //! session" or "failed but still accepting updates" cannot be built. The
 //! transitions only decide; the chat performs the side effects they ask for
 //! and drops async results whose [`Ticket`] is no longer current.
-use crate::AgentError;
+use crate::{AgentError, model::session::SessionActivity};
 
 /// Where a chat's agent session is.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,6 +69,8 @@ pub struct SessionState {
     failures: u32,
     /// The running turn was started by the agent for another device.
     external: bool,
+    /// Latest explicit provider activity, including events racing a prompt response.
+    observed_active: bool,
 }
 
 impl SessionState {
@@ -216,6 +218,31 @@ impl SessionState {
         self.phase = SessionPhase::Ready;
         true
     }
+    /// Observe session-wide activity without completing a client-owned prompt.
+    /// Returns whether the visible turn changed; duplicate observations do not redraw.
+    pub fn observe_activity(&mut self, activity: SessionActivity) -> bool {
+        if !matches!(
+            self.phase,
+            SessionPhase::Opening
+                | SessionPhase::Ready
+                | SessionPhase::Prompting
+                | SessionPhase::Cancelling
+        ) {
+            return false;
+        }
+        let was_active = self.observed_active;
+        self.observed_active = activity == SessionActivity::Active;
+        if self.observed_active {
+            self.resume_observed_turn()
+        } else {
+            was_active && self.finish_external_turn()
+        }
+    }
+    /// A provider may start another turn before the preceding prompt response arrives.
+    /// Reconcile after the client has settled its own turn and its tool bookkeeping.
+    pub fn resume_observed_turn(&mut self) -> bool {
+        self.observed_active && self.start_external_turn()
+    }
     /// The running turn is the agent's own, not one of this chat's prompts.
     pub fn external_turn(&self) -> bool {
         self.external && self.generating()
@@ -234,19 +261,22 @@ impl SessionState {
     /// The turn of `ticket` finished. Returns whether it was the running
     /// one; a stale result changes nothing.
     pub fn finish_turn(&mut self, ticket: Ticket, completed: bool) -> bool {
-        if !self.turn_current(ticket) || !self.generating() {
+        if !self.turn_current(ticket) || !self.generating() || self.external {
             return false;
         }
         self.external = false;
         self.phase = SessionPhase::Ready;
         if completed {
             self.failures = 0;
+        } else {
+            self.observed_active = false;
         }
         true
     }
     /// The agent asks the user to sign in.
     pub fn require_sign_in(&mut self) {
         self.phase = SessionPhase::SignInRequired;
+        self.observed_active = false;
     }
     /// Returns whether signing in may start.
     pub fn begin_sign_in(&mut self) -> bool {
@@ -271,6 +301,7 @@ impl SessionState {
     /// The session ended with an error. Results of its requests are dropped.
     pub fn fail(&mut self) {
         self.external = false;
+        self.observed_active = false;
         self.phase = SessionPhase::Failed;
         self.epoch += 1;
         self.stopped = false;
@@ -280,6 +311,8 @@ impl SessionState {
     /// The chat let its connection go. A failed chat stays failed, so the
     /// user still sees why; otherwise it is detached until needed again.
     pub fn detach(&mut self) {
+        self.external = false;
+        self.observed_active = false;
         self.epoch += 1;
         self.closing = true;
         if self.phase != SessionPhase::Failed {
@@ -288,6 +321,8 @@ impl SessionState {
     }
     /// The chat released everything it held, a failure included.
     pub fn release(&mut self) {
+        self.external = false;
+        self.observed_active = false;
         self.phase = SessionPhase::Detached;
         self.stopped = false;
         self.discarding = false;

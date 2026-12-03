@@ -82,6 +82,7 @@ fn update(value: serde_json::Value) -> SessionUpdate {
                 Some(serde_json::Value::Null) => Change::Clear,
                 Some(title) => Change::Set(title.as_str().unwrap().into()),
             },
+            activity: None,
             meta: None,
         }),
         "usage_update" => SessionUpdate::UsageUpdate(ContextUsage::new(

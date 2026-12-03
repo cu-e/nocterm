@@ -236,3 +236,105 @@ fn terminal_authentication_uses_host_callback_and_retries_after_cancel_or_failur
             .ends_with(&["--setup".into(), "$(literal_argument)".into()])
     );
 }
+
+fn report_activity(
+    f: &Fixture,
+    session: SessionId,
+    activity: nocterm_ai::model::session::SessionActivity,
+    cx: &mut TestAppContext,
+) {
+    f.events
+        .try_send(AgentEvent::Session(SessionNotice::new(
+            session,
+            SessionUpdate::SessionInfoUpdate(nocterm_ai::model::session::SessionInfo {
+                activity: Some(activity),
+                ..Default::default()
+            }),
+        )))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn autonomous_agent_activity_shows_stop_and_returns_to_idle(cx: &mut TestAppContext) {
+    use nocterm_ai::model::session::SessionActivity::{Active, Idle};
+    let f = fixture(cx);
+    new_chat(&f, cx);
+    let session = cx.update(|cx| {
+        f.panel
+            .read(cx)
+            .current()
+            .unwrap()
+            .read(cx)
+            .session()
+            .clone()
+            .unwrap()
+    });
+    report_activity(&f, SessionId::new("another-session"), Active, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("agent-thinking").is_none());
+    })
+    .unwrap();
+    report_activity(&f, session.clone(), Active, cx);
+    report_activity(&f, session.clone(), Active, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("agent-thinking").is_some());
+        window.click("agent-send", cx);
+    })
+    .unwrap();
+    assert_eq!(f.commands.cancels.load(Ordering::SeqCst), 1);
+    assert!(f.commands.prompts.lock().unwrap().is_empty());
+    report_activity(&f, session, Idle, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        // Stopped remains a status notice, but the busy indicator and stop action are gone.
+        assert!(window.try_find("agent-thinking").is_none());
+        let thread = f.panel.read(cx).current().unwrap();
+        assert_eq!(thread.read(cx).status(), "Stopped");
+        assert!(!thread.read(cx).session_generating());
+        window.click("agent-send", cx);
+    })
+    .unwrap();
+    assert_eq!(f.commands.cancels.load(Ordering::SeqCst), 1);
+}
+
+#[gpui_kit::test]
+fn autonomous_continuation_keeps_the_composer_busy_and_queues_the_next_message(
+    cx: &mut TestAppContext,
+) {
+    use nocterm_ai::model::session::{
+        PromptOutcome,
+        SessionActivity::{Active, Idle},
+        StopReason,
+    };
+    let f = fixture(cx);
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    let session = thread.read_with(cx, |thread, _| thread.session().clone().unwrap());
+    thread.update(cx, |thread, cx| thread.send("first".into(), cx));
+    cx.run_until_parked();
+    report_activity(&f, session.clone(), Active, cx);
+    report_activity(&f, session.clone(), Idle, cx);
+    report_activity(&f, session.clone(), Active, cx);
+    f.commands
+        .pending
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(PromptOutcome::new(StopReason::EndTurn))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("agent-thinking").is_some());
+    })
+    .unwrap();
+    thread.update(cx, |thread, cx| thread.send("second".into(), cx));
+    cx.run_until_parked();
+    assert_eq!(f.commands.prompts.lock().unwrap().len(), 1);
+    report_activity(&f, session, Idle, cx);
+    assert_eq!(f.commands.prompts.lock().unwrap().len(), 2);
+}

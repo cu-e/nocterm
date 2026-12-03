@@ -309,9 +309,11 @@ authentication, EOF, registration revocation and bridge shutdown without recordi
 tokens or protocol contents.
 
 The ACP adapter maps the connected agent's context usage, token totals and usage
-metadata into AI's neutral records. No adapter in Nocterm reads provider sign-in
-tokens or session logs, or requests private provider account endpoints. The agent
-owns its authentication, requests and state files
+metadata into AI's neutral records. The Codex ACP session-info extension
+`_meta.codex.threadStatus` is mapped to an optional typed active/idle observation;
+other metadata and unknown status values do not decide activity. No adapter in
+Nocterm reads provider sign-in tokens or session logs, or requests private
+provider account endpoints. The agent owns its authentication, requests and state files
 ([ADR 0105](../adr/0105-provider-usage-through-acp-only.md)).
 
 ## Agent workspace and sandbox
