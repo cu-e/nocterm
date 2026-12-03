@@ -3,6 +3,27 @@ use super::*;
 use crate::model::content::Content;
 use crate::testing::{ScriptedImageCodec, images::png_header_fixture};
 use std::sync::Arc;
+#[test]
+fn preview_pixels_require_bounded_dimensions_and_exact_owned_bytes() {
+    let bounds = PreviewBounds::new(4, 3).unwrap();
+    assert!(PreviewPixels::new(0, 3, Vec::new(), bounds).is_err());
+    assert!(PreviewPixels::new(5, 1, vec![0; 20], bounds).is_err());
+    assert!(PreviewPixels::new(4, 3, vec![0; 47], bounds).is_err());
+    assert!(PreviewPixels::new(4, 3, vec![0; 49], bounds).is_err());
+    let mut overallocated = Vec::with_capacity(MAX_PREVIEW_BYTES + 1);
+    overallocated.extend_from_slice(&[0; 4]);
+    assert!(PreviewPixels::new(1, 1, overallocated, bounds).is_err());
+    let frame = PreviewPixels::new(4, 3, vec![5; 48], bounds).unwrap();
+    assert_eq!(frame.dimensions(), (4, 3));
+    assert_eq!(frame.into_rgba(), vec![5; 48]);
+    let frame = PreviewImage::Pixels(PreviewPixels::new(4, 3, vec![5; 48], bounds).unwrap());
+    assert!(
+        frame
+            .check_bounds(PreviewBounds::new(3, 3).unwrap())
+            .is_err()
+    );
+}
+
 fn codec(bytes: &[u8]) -> ScriptedImageCodec {
     let codec = ScriptedImageCodec::default();
     codec.inspection(bytes, Ok(preflight(bytes).unwrap()));

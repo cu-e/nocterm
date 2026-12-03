@@ -15,7 +15,7 @@ use nocterm_ui::IconName;
 use super::{
     AgentPanel,
     image_pipeline::PreviewState,
-    message_actions::{MESSAGE_GROUP, escape_markdown, message_text},
+    message_actions::{CopyExtent, MESSAGE_GROUP, MessageCopy, MessageRowActions, escape_markdown},
     widgets::{chat_markdown, chat_markdown_in, disclosure_header, safe_markdown},
 };
 
@@ -25,6 +25,8 @@ pub(super) enum PreviewError {
     Base64(#[from] base64::DecodeError),
     #[error("{0}")]
     Codec(#[from] nocterm_ai::images::ImageCodecError),
+    #[error("Could not decode the preview for rendering")]
+    Render(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
 mod literal_viewport;
 pub(super) mod tool_input;
@@ -33,6 +35,7 @@ pub(super) mod tool_output;
 pub(super) struct RowPresentation {
     chat: gpui_kit::EntityId,
     binding: Option<super::message_list::ActiveListBinding>,
+    generation: u64,
     index: usize,
     expanded: bool,
     live: bool,
@@ -45,7 +48,7 @@ pub(super) struct EntryRenderer;
 impl EntryRenderer {
     pub(super) fn image(state: Option<&PreviewState>) -> gpui_kit::AnyElement {
         match state {
-            Some(PreviewState::Ready(image)) => img(image.clone())
+            Some(PreviewState::Ready(image)) => img(image.rendered().clone())
                 .max_w_full()
                 .h(rems(10.))
                 .into_any_element(),
@@ -74,21 +77,12 @@ impl EntryRenderer {
             .text_sm();
         let mut pending = Vec::new();
         let row = match entry {
-            Entry::User(parts) => Self::user(
-                row,
-                &frame,
-                parts,
-                messages,
-                &mut pending,
-                message_text(entry).unwrap_or_default(),
-                cx,
-            ),
+            Entry::User(parts) => Self::user(row, &frame, parts, messages, &mut pending, cx),
             Entry::Agent(text) => Self::agent(row, &frame, text, messages, cx),
             Entry::Thought(text) => Self::thought(row, &frame, text, messages, cx),
             Entry::Tool(call) => Self::tool(row, &frame, call, cx),
             Entry::Content(Content::Image(image)) => {
-                let key = Self::pending_image(image, messages, &mut pending);
-                row.child(Self::image(messages.preview_state(&key)))
+                row.child(Self::pending_image(image, messages, &mut pending))
             }
             Entry::Content(_) => row.child("Agent supplied additional content."),
         };
@@ -98,13 +92,13 @@ impl EntryRenderer {
         image: &nocterm_ai::model::content::Image,
         messages: &super::message_list::MessageList,
         pending: &mut Vec<super::image_pipeline::PreviewSource>,
-    ) -> super::image_pipeline::ImageKey {
+    ) -> gpui_kit::AnyElement {
         let source = super::image_pipeline::PreviewSource::Encoded(image.data.clone());
-        let key = source.key();
-        if !messages.has_preview(&key) {
+        let state = messages.preview_state(&source.key());
+        if matches!(state, None | Some(PreviewState::Loading(_))) {
             pending.push(source);
         }
-        key
+        Self::image(state)
     }
     fn user(
         mut row: gpui_kit::Stateful<gpui_kit::Div>,
@@ -112,7 +106,6 @@ impl EntryRenderer {
         parts: &[Content],
         messages: &super::message_list::MessageList,
         pending: &mut Vec<super::image_pipeline::PreviewSource>,
-        text: String,
         cx: &Context<AgentPanel>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         row = row.items_end().group(MESSAGE_GROUP);
@@ -142,9 +135,8 @@ impl EntryRenderer {
                     ));
                 }
                 Content::Image(image) => {
-                    let key = Self::pending_image(image, messages, pending);
                     has_images = true;
-                    images = images.child(Self::image(messages.preview_state(&key)));
+                    images = images.child(Self::pending_image(image, messages, pending));
                 }
                 Content::ResourceReference(link) => {
                     has_files = true;
@@ -159,16 +151,8 @@ impl EntryRenderer {
         if has_files {
             bubble = bubble.child(files);
         }
-        row.child(bubble).child(
-            super::message_actions::MessageRowActions::new(
-                frame.can_fork.then_some(frame.chat),
-                frame.index,
-                text,
-                frame.time,
-                true,
-            )
-            .render(cx),
-        )
+        row.child(bubble)
+            .child(frame.actions(CopyExtent::UserParts(parts.len()), true, cx))
     }
     /// A file the message carried: its name beside a paperclip.
     fn file(name: &str, cx: &Context<AgentPanel>) -> gpui_kit::Div {
@@ -205,16 +189,7 @@ impl EntryRenderer {
             .group(MESSAGE_GROUP)
             .child(markdown.stream_fade(frame.generating || messages.revealing()));
         if !frame.live {
-            row = row.child(
-                super::message_actions::MessageRowActions::new(
-                    frame.can_fork.then_some(frame.chat),
-                    frame.index,
-                    text.to_owned(),
-                    frame.time,
-                    false,
-                )
-                .render(cx),
-            );
+            row = row.child(frame.actions(CopyExtent::AgentBytes(text.len()), false, cx));
         }
         row
     }
@@ -324,6 +299,7 @@ impl RowPresentation {
     pub(super) fn new(
         chat: gpui_kit::EntityId,
         binding: Option<super::message_list::ActiveListBinding>,
+        generation: u64,
         index: usize,
         expanded: bool,
         live: bool,
@@ -334,6 +310,7 @@ impl RowPresentation {
         Self {
             chat,
             binding,
+            generation,
             index,
             expanded,
             live,
@@ -346,5 +323,19 @@ impl RowPresentation {
     pub(super) fn with_fork_available(mut self, available: bool) -> Self {
         self.can_fork = available;
         self
+    }
+    fn actions(
+        &self,
+        extent: CopyExtent,
+        user: bool,
+        cx: &Context<AgentPanel>,
+    ) -> gpui_kit::AnyElement {
+        MessageRowActions::new(
+            self.can_fork.then_some(self.chat),
+            MessageCopy::new(self.binding.clone(), self.generation, self.index, extent),
+            self.time,
+            user,
+        )
+        .render(cx)
     }
 }

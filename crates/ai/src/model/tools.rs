@@ -45,8 +45,7 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 }
 
 #[serde_as]
-#[skip_serializing_none]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ToolRecord {
     #[serde(rename = "toolCallId")]
@@ -56,16 +55,16 @@ pub struct ToolRecord {
     #[serde(default)]
     pub name: Option<String>,
     #[serde_as(deserialize_as = "DefaultOnError")]
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(default)]
     pub kind: ToolKind,
     #[serde_as(deserialize_as = "DefaultOnError")]
-    #[serde(default, skip_serializing_if = "is_default")]
+    #[serde(default)]
     pub status: ToolStatus,
     #[serde_as(deserialize_as = "DefaultOnError<VecSkipError<_>>")]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub content: Vec<ToolContent>,
     #[serde_as(deserialize_as = "DefaultOnError<VecSkipError<_>>")]
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub locations: Vec<Location>,
     #[serde_as(deserialize_as = "DefaultOnError")]
     #[serde(default)]
@@ -77,7 +76,68 @@ pub struct ToolRecord {
     #[serde(default, rename = "_meta")]
     pub meta: Option<Extensions>,
 }
+/// Canonical borrowed serialization of a tool row, including a projected
+/// sparse patch. The owned row and pre-admission projection share this shape.
+#[skip_serializing_none]
+#[derive(Serialize)]
+#[serde(rename = "ToolRecord", rename_all = "camelCase")]
+struct ToolRecordView<'a> {
+    #[serde(rename = "toolCallId")]
+    id: &'a ToolId,
+    title: &'a str,
+    name: Option<&'a str>,
+    #[serde(skip_serializing_if = "is_default")]
+    kind: ToolKind,
+    #[serde(skip_serializing_if = "is_default")]
+    status: ToolStatus,
+    #[serde(skip_serializing_if = "<[ToolContent]>::is_empty")]
+    content: &'a [ToolContent],
+    #[serde(skip_serializing_if = "<[Location]>::is_empty")]
+    locations: &'a [Location],
+    raw_input: Option<&'a Value>,
+    raw_output: Option<&'a Value>,
+    #[serde(rename = "_meta")]
+    meta: Option<&'a Extensions>,
+}
+
+impl Serialize for ToolRecord {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.view().serialize(serializer)
+    }
+}
 impl ToolRecord {
+    fn view(&self) -> ToolRecordView<'_> {
+        ToolRecordView {
+            id: &self.id,
+            title: &self.title,
+            name: self.name.as_deref(),
+            kind: self.kind,
+            status: self.status,
+            content: &self.content,
+            locations: &self.locations,
+            raw_input: self.raw_input.as_ref(),
+            raw_output: self.raw_output.as_ref(),
+            meta: self.meta.as_ref(),
+        }
+    }
+
+    /// Borrow the same canonical fields that would result from applying the
+    /// patch, without copying the accepted row or the incoming data.
+    pub(crate) fn projected<'a>(&'a self, changes: &'a ToolChanges) -> impl Serialize + 'a {
+        let view = self.view();
+        ToolRecordView {
+            title: changes.title.as_deref().unwrap_or(view.title),
+            name: changes.name.as_deref().or(view.name),
+            kind: changes.kind.unwrap_or(view.kind),
+            status: changes.status.unwrap_or(view.status),
+            content: changes.content.as_deref().unwrap_or(view.content),
+            locations: changes.locations.as_deref().unwrap_or(view.locations),
+            raw_input: changes.raw_input.as_ref().or(view.raw_input),
+            raw_output: changes.raw_output.as_ref().or(view.raw_output),
+            ..view
+        }
+    }
+
     pub fn new(id: impl Into<ToolId>, title: impl Into<String>) -> Self {
         Self {
             id: id.into(),

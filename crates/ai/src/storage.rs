@@ -160,6 +160,14 @@ pub trait ChatRepository: Send + Sync {
             })
         }
     }
+    /// Reads the catalog already available on this device. A repository that also
+    /// refreshes from a remote source must leave that refresh out of this read.
+    fn catalog_cached_in(
+        &self,
+        scope: crate::local_environment::ChatScope,
+    ) -> StorageFuture<Vec<ChatSummary>> {
+        self.catalog_in(scope)
+    }
     fn load_in(
         &self,
         scope: crate::local_environment::ChatScope,

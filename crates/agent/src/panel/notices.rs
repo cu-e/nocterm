@@ -81,8 +81,11 @@ impl PanelNotices {
         {
             return false;
         }
-        self.redraw = None;
+        self.cancel_redraw();
         true
+    }
+    pub(super) fn cancel_redraw(&mut self) {
+        self.redraw = None;
     }
 }
 
@@ -95,7 +98,7 @@ mod tests {
         let mut notices = PanelNotices::default();
         let original = notices.request_redraw().unwrap();
         assert!(notices.request_redraw().is_none());
-        assert!(notices.finish_redraw(&original));
+        notices.cancel_redraw();
         let replacement = notices.request_redraw().unwrap();
         assert!(!notices.finish_redraw(&original));
         assert!(notices.request_redraw().is_none());

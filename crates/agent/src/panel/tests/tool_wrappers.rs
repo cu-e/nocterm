@@ -281,3 +281,33 @@ fn truncated_preview_proof_requires_the_exact_count_and_one_successful_raw_text(
         );
     }
 }
+
+#[test]
+fn nested_owned_and_retained_provider_wrappers_have_identical_literal_parts() {
+    let payload = exec_result("exited");
+    let args = json!({"terminal_id":"t1","program":"sh"});
+    let nested = json!({"result":{"content":[
+        {"type":"text","text":payload.to_string()},
+        {"type":"text","text":"literal 界\n"},
+        {"isError":true,"result":{"text":"denied"}},
+        {"future":{"nested":[1,2]}}
+    ]}});
+    for wrapper in [nested.clone(), json!(nested.to_string())] {
+        let output = source(&call("exec_command", args.clone(), wrapper, false), false).unwrap();
+        let parts = output
+            .sections
+            .iter()
+            .map(|part| (part.label, part.text.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            parts,
+            vec![
+                ("Standard output", payload["stdout"].as_str().unwrap()),
+                ("Standard error", payload["stderr"].as_str().unwrap()),
+                ("Tool output", "literal 界\n"),
+                ("Error", "text: denied"),
+                ("Tool output", "future: nested: 1\n\n2"),
+            ]
+        );
+    }
+}

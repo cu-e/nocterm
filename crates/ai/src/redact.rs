@@ -42,11 +42,16 @@ static AUTHORIZATION: LazyLock<Regex> = LazyLock::new(|| {
     )
     .expect("authorization pattern")
 });
+const SECRET_NAMES: &str = concat!(
+    "(?:password|passwd|passphrase|secret|api[_-]?key|access[_-]?key|",
+    "private[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|token)"
+);
+// A necessary substring of every assignment key, with the same Unicode case folding.
+static SECRET_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(&format!("(?i){SECRET_NAMES}")).expect("secret names"));
 static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r#"(?i)\b([a-z0-9_.-]*(?:password|passwd|passphrase|secret|api[_-]?key|access[_-]?key|"#,
-        r#"private[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|token)[a-z0-9_.-]*)"#,
-        r#"(["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:bearer\s+)?[^\s,;"']+)"#,
+    Regex::new(&format!(
+        r#"(?i)\b([a-z0-9_.-]*{SECRET_NAMES}[a-z0-9_.-]*)(["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|(?:bearer\s+)?[^\s,;"']+)"#,
     ))
     .expect("secret pattern")
 });
@@ -57,9 +62,36 @@ pub fn redact(text: &str) -> String {
     let value = TOKEN.replace_all(&value, "[REDACTED TOKEN]");
     let value = URL_CREDENTIALS.replace_all(&value, "${1}[REDACTED]@");
     let value = AUTHORIZATION.replace_all(&value, "$1: [REDACTED]");
-    ASSIGNMENT
-        .replace_all(&value, "$1$2[REDACTED]")
-        .into_owned()
+    let mut redacted = String::new();
+    let mut copied = 0;
+    let mut locations = None;
+    while let Some(name) = SECRET_NAME.find_at(&value, copied) {
+        // A key cannot start before the line containing the next required
+        // name or before the end of the preceding assignment match.
+        let start = value[copied..name.start()]
+            .rfind('\n')
+            .map_or(copied, |line| copied + line + 1);
+        let locations = locations.get_or_insert_with(|| ASSIGNMENT.capture_locations());
+        let Some(matched) = ASSIGNMENT.captures_read_at(locations, &value, start) else {
+            break;
+        };
+        let (key_start, key_end) = locations.get(1).expect("assignment key");
+        let (separator_start, separator_end) = locations.get(2).expect("assignment separator");
+        if copied == 0 {
+            redacted.reserve(value.len());
+        }
+        redacted.push_str(&value[copied..matched.start()]);
+        redacted.push_str(&value[key_start..key_end]);
+        redacted.push_str(&value[separator_start..separator_end]);
+        redacted.push_str("[REDACTED]");
+        copied = matched.end();
+    }
+    if copied == 0 {
+        value.into_owned()
+    } else {
+        redacted.push_str(&value[copied..]);
+        redacted
+    }
 }
 
 #[cfg(test)]
@@ -127,5 +159,81 @@ mod tests {
     fn leaves_ordinary_output_alone() {
         let text = "total 12\ndrwxr-xr-x 2 root root 4096 token_count.rs\nssh user@host -p 22";
         assert_eq!(redact(text), text);
+    }
+
+    #[test]
+    fn masks_case_folded_assignment_names_after_long_unicode_output() {
+        let prefix = "Процесс ▸ fixture completed: no change\n".repeat(800);
+        let text = format!("{prefix}DATA_PAſſWORD=example API_KEY: \"dummy\"");
+        assert_eq!(
+            redact(&text),
+            format!("{prefix}DATA_PAſſWORD=[REDACTED] API_KEY: [REDACTED]")
+        );
+    }
+
+    #[test]
+    fn preserves_complete_lines_before_the_first_assignment() {
+        let prefix = "ordinary output: ready\r\nПроцесс ▸ completed\n".repeat(20);
+        let text = format!("{prefix}CLIENT_SECRET=fixture-only\napi_key: 'value'\nfinished");
+        assert_eq!(
+            redact(&text),
+            format!("{prefix}CLIENT_SECRET=[REDACTED]\napi_key: [REDACTED]\nfinished")
+        );
+    }
+
+    #[test]
+    fn keeps_name_mentions_without_assignments_and_masks_later_fields() {
+        let text = "ordinary output\npassword info\nstatus completed\nsecret=fixture-only";
+        assert_eq!(
+            redact(text),
+            "ordinary output\npassword info\nstatus completed\nsecret=[REDACTED]"
+        );
+        assert_eq!(
+            redact("ordinary output\npassword info"),
+            "ordinary output\npassword info"
+        );
+    }
+
+    #[test]
+    fn masks_separated_assignments_and_preserves_long_plain_output() {
+        let middle = "Процесс ▸ fixture completed: no change\n".repeat(100);
+        let text = format!("CLIENT_SECRET=fixture-only\n{middle}api_key: 'value'\n{middle}");
+        assert_eq!(
+            redact(&text),
+            format!("CLIENT_SECRET=[REDACTED]\n{middle}api_key: [REDACTED]\n{middle}")
+        );
+    }
+
+    #[test]
+    #[ignore = "manual large tool and terminal output fixture"]
+    fn measure_redacting_long_unicode_output() {
+        use std::{hint::black_box, io::Write as _, time::Instant};
+
+        let plain = "Процесс ▸ fixture completed: no change\n".repeat(800);
+        let with_secret = format!("{plain}CLIENT_SECRET=fixture-only");
+        let masked = format!("{plain}CLIENT_SECRET=[REDACTED]");
+        let early = format!("CLIENT_SECRET=fixture-only\n{plain}");
+        let early_masked = format!("CLIENT_SECRET=[REDACTED]\n{plain}");
+        let dense = "Status fixture CLIENT_SECRET=fixture-only\n".repeat(800);
+        let dense_masked = "Status fixture CLIENT_SECRET=[REDACTED]\n".repeat(800);
+        for (input, expected) in [
+            (&plain, &plain),
+            (&with_secret, &masked),
+            (&early, &early_masked),
+            (&dense, &dense_masked),
+        ] {
+            assert_eq!(&redact(input), expected);
+            let start = Instant::now();
+            for _ in 0..120 {
+                black_box(redact(black_box(input)));
+            }
+            writeln!(
+                std::io::stdout().lock(),
+                "120 redactions of {} bytes in {:?}",
+                input.len(),
+                start.elapsed()
+            )
+            .unwrap();
+        }
     }
 }

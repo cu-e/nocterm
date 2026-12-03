@@ -321,3 +321,205 @@ fn old_hermes_server_names_are_display_only() {
     assert!(requested_call(&call).is_none());
     assert!(envelope(&call, "nocterm-3").is_none());
 }
+
+#[test]
+fn borrowed_requests_match_the_exact_registration_and_original_json() {
+    let arguments = json!({"fixture":["a",{"nested":17}]});
+    let request = ("fixture".into(), arguments.clone());
+    for title in [
+        "mcp.nocterm-03.fixture",
+        "mcp__nocterm-03__fixture",
+        "mcp_nocterm_03_fixture",
+    ] {
+        for input in [
+            arguments.clone(),
+            json!({"server":"nocterm-03","tool":"fixture","arguments":arguments}),
+        ] {
+            let call = ToolRecord::new("row", title).raw_input(input);
+            let borrowed = RawEnvelope::from_call(&call).unwrap();
+            assert!(borrowed.matches("nocterm-03", &request));
+            assert!(!borrowed.matches("nocterm-3", &request));
+            assert!(!borrowed.matches("nocterm-03", &("other".into(), arguments.clone())));
+            assert_eq!(raw_envelope(&call, "nocterm-03"), Some(request.clone()));
+        }
+    }
+    let call = ToolRecord::new("row", "activity")
+        .raw_input(json!({"server":"nocterm-03","tool":"fixture","arguments":null}));
+    let borrowed = RawEnvelope::from_call(&call).unwrap();
+    assert!(borrowed.matches("nocterm-03", &("fixture".into(), json!(null))));
+    assert!(!borrowed.matches("nocterm-03", &("fixture".into(), json!({}))));
+}
+
+#[test]
+fn borrowed_requests_distinguish_empty_arguments_from_conflicting_envelopes() {
+    let request = ("fixture".into(), json!({}));
+    for input in [None, Some(json!(null)), Some(json!({}))] {
+        let call = ToolRecord::new("row", "mcp.nocterm-3.fixture").raw_input(input);
+        assert!(
+            RawEnvelope::from_call(&call)
+                .unwrap()
+                .matches("nocterm-3", &request)
+        );
+    }
+    for input in [
+        json!({"server":"nocterm-4","tool":"fixture","arguments":{}}),
+        json!({"server":"nocterm-3","tool":"other","arguments":{}}),
+        json!({"server":"nocterm-3","tool":"fixture"}),
+        json!({"server":"nocterm","tool":"fixture","arguments":{}}),
+    ] {
+        let call = ToolRecord::new("row", "mcp.nocterm-3.fixture").raw_input(input);
+        assert!(RawEnvelope::from_call(&call).is_none());
+        assert!(raw_envelope(&call, "nocterm-3").is_none());
+    }
+}
+
+#[test]
+#[ignore = "manual collapsed tool header projection workload"]
+fn measure_tool_header_projection() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+    let bytes = std::env::var("NOCTERM_PROFILE_HEADER_BYTES")
+        .unwrap_or_else(|_| "65536".into())
+        .parse::<usize>()
+        .unwrap();
+    let mode = std::env::var("NOCTERM_PROFILE_HEADER_MODE").unwrap_or_else(|_| "saved".into());
+    let input = json!({"terminal_id":"t1","command":"x".repeat(bytes)});
+    let title = if mode == "legacy" {
+        "mcp_nocterm_run_command"
+    } else {
+        "mcp.nocterm-3.run_command"
+    };
+    let mut call = ToolRecord::new("fixture", title)
+        .status(ToolStatus::Succeeded)
+        .raw_input(input.clone());
+    let expected = if mode == "saved" {
+        let mut display = ToolDisplay::requested("run_command".into(), input);
+        display.destination = Some("Fixture terminal".into());
+        display.finish(Ok(json!({"output":"x".repeat(bytes)})));
+        display.attach(&mut call);
+        "Fixture terminal · Run command · Completed"
+    } else {
+        "Nocterm · Run command · Completed"
+    };
+    let repeats = 10_000;
+    let start = Instant::now();
+    for _ in 0..repeats {
+        assert_eq!(black_box(header(black_box(&call))), expected);
+    }
+    let elapsed = start.elapsed();
+    writeln!(
+        std::io::stdout().lock(),
+        "mode={mode} bytes={bytes} repeats={repeats} elapsed_ns={}",
+        elapsed.as_nanos()
+    )
+    .unwrap();
+}
+
+fn assert_projections_match_owned_metadata(value: Value) {
+    let mut call = ToolRecord::new("row", "Provider row");
+    call.meta = Some(
+        [(META_KEY.into(), value.clone())]
+            .into_iter()
+            .collect::<serde_json::Map<_, _>>()
+            .into(),
+    );
+    let owned = ToolDisplay::from_call(&call);
+    assert_eq!(
+        ToolDisplay::has_valid_metadata(&call),
+        owned.is_some(),
+        "{value}"
+    );
+    let projected = ToolDisplay::view(&call);
+    assert_eq!(
+        projected
+            .as_ref()
+            .map(|display| serde_json::to_value(display).unwrap()),
+        owned
+            .as_ref()
+            .map(|display| serde_json::to_value(display).unwrap()),
+        "{value}"
+    );
+    assert_eq!(
+        projected
+            .and_then(|display| display.display_request())
+            .as_ref()
+            .map(request),
+        owned
+            .as_ref()
+            .and_then(ToolDisplay::display_request)
+            .as_ref()
+            .map(request),
+        "{value}"
+    );
+    let expected = owned
+        .map(|display| display.title())
+        .unwrap_or_else(|| call.title.clone());
+    assert_eq!(header(&call), format!("{expected} · Pending"), "{value}");
+}
+
+#[test]
+fn projections_preserve_owned_metadata_validation() {
+    for version in [0, 1, 2, 3] {
+        for arguments in [
+            json!({}),
+            json!({"unexpected":true}),
+            json!("text"),
+            json!(null),
+        ] {
+            for outcome in [
+                json!(null),
+                json!("Pending"),
+                json!({"Ok":{"nested":[1,2]}}),
+                json!({"Err":"error"}),
+                json!({"Err":17}),
+                json!({"foreign":1}),
+            ] {
+                let value = json!({"version":version,"tool":"list_terminals","arguments":arguments,"destination":"Fixture","outcome":outcome});
+                assert_projections_match_owned_metadata(value);
+            }
+        }
+    }
+}
+
+#[test]
+fn projections_reject_or_accept_the_same_unusual_wire_shapes() {
+    let valid = json!({"version":2,"tool":"unknown","arguments":{},"destination":null});
+    for field in ["version", "tool", "arguments", "destination"] {
+        let mut value = valid.clone();
+        value.as_object_mut().unwrap().remove(field);
+        assert_projections_match_owned_metadata(value);
+    }
+    for (key, field) in [
+        ("extra", json!(true)),
+        ("version", json!("2")),
+        ("tool", json!(17)),
+        ("destination", json!(["bad"])),
+        ("redacted", json!(1)),
+        ("outcome", json!({"Ok":1,"Err":"bad"})),
+        (
+            "arguments",
+            json!({"$serde_json::private::RawValue":"invalid"}),
+        ),
+        (
+            "arguments",
+            json!([{"$serde_json::private::Number":"invalid"}]),
+        ),
+        (
+            "outcome",
+            json!({"Ok":{"$serde_json::private::RawValue":17}}),
+        ),
+    ] {
+        let mut value = valid.clone();
+        value[key] = field;
+        assert_projections_match_owned_metadata(value);
+    }
+    for value in [
+        json!([2, "list_terminals", {}, null, false, "Pending"]),
+        json!([2, "list_terminals", {}, null]),
+        json!([2,"list_terminals",{},null,false,{"Ok":{"data":"x"}}]),
+        json!([1, "list_terminals", {}, null, false, null]),
+        json!([]),
+        json!(null),
+    ] {
+        assert_projections_match_owned_metadata(value);
+    }
+}

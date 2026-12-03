@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_with::{DefaultOnError, VecSkipError, serde_as, skip_serializing_none};
 #[path = "image_data.rs"]
 mod image_data;
-pub use image_data::ImageData;
+pub use image_data::{ImageData, ImageIdentity};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]

@@ -7,16 +7,16 @@ pub(super) fn image_bytes() -> Vec<u8> {
 }
 pub(super) fn image_codec() -> Arc<ScriptedImageCodec> {
     let codec = Arc::new(ScriptedImageCodec::default());
-    let bytes = image_bytes();
-    codec.inspection(&bytes, Ok(ImageFacts::new(ImageFormat::Png, 2, 2).unwrap()));
-    codec.preview(
-        &bytes,
-        Ok(
-            EncodedPreview::new(bytes.clone().into(), PreviewBounds::new(640, 640).unwrap())
-                .unwrap(),
-        ),
-    );
+    supply_small_png(&codec, &image_bytes());
     codec
+}
+
+pub(super) fn supply_small_png(codec: &ScriptedImageCodec, bytes: &[u8]) {
+    codec.inspection(bytes, Ok(ImageFacts::new(ImageFormat::Png, 2, 2).unwrap()));
+    codec.preview(
+        bytes,
+        Ok(EncodedPreview::new(bytes.into(), PreviewBounds::new(640, 640).unwrap()).unwrap()),
+    );
 }
 pub(super) fn image_deps() -> crate::ImageDeps {
     let codec = image_codec();

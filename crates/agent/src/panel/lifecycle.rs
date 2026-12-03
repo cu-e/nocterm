@@ -513,6 +513,10 @@ impl AgentPanel {
     }
     /// Redraws the history once the changes of the next frames have arrived.
     fn schedule_history_redraw(&mut self, cx: &mut Context<Self>) {
+        // Without an open chat, history is the whole panel regardless of the split setting.
+        if !self.layout.history() && self.current().is_some() {
+            return;
+        }
         let Some(ticket) = self.notices.request_redraw() else {
             return;
         };

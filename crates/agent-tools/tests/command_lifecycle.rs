@@ -329,3 +329,57 @@ fn dropping_the_registry_cancels_a_runner_even_when_its_read_waiter_is_gone() {
         assert!(sink.is_closed());
     });
 }
+
+#[test]
+#[ignore = "manual release timing of command status with retained output"]
+fn measure_command_activity_with_retained_output() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+
+    futures::executor::block_on(async {
+        for size in [0, 4096, 65536] {
+            let stdout = "x".repeat(size);
+            let stderr = "e".repeat(size / 16);
+            let executor: Arc<dyn HostExec> = Arc::new(FakeExec::new(vec![(
+                "program",
+                Ok((stdout.as_str(), 0, stderr.as_str())),
+            )]));
+            let mut jobs = JobsFactory.create();
+            let mut oldest_id = None;
+            for _ in 0..15 {
+                let (id, run) = start(&mut *jobs, executor.clone(), "t");
+                run.await;
+                oldest_id.get_or_insert(id);
+            }
+            let (last_id, run) = start(&mut *jobs, executor.clone(), "t");
+            run.await;
+            let (active_id, active) = start(&mut *jobs, executor.clone(), "t");
+            let current = [("t".to_string(), Some(executor.clone()))];
+            assert!(matches!(
+                jobs.snapshot(&oldest_id.unwrap(), "t"),
+                Err(JobError::Unknown)
+            ));
+
+            let start = Instant::now();
+            let repetitions = 4_000;
+            for _ in 0..repetitions {
+                assert!(black_box(&jobs).has_active());
+                jobs.revoke_replaced(black_box(&current));
+            }
+            let ns = start.elapsed().as_nanos() / repetitions;
+            writeln!(
+                std::io::stdout().lock(),
+                "{size} stdout bytes per command, {ns} ns per activity and revocation pair"
+            )
+            .unwrap();
+
+            let retained = jobs.snapshot(&last_id, "t").unwrap();
+            assert_eq!(retained.state(), CommandState::Exited);
+            assert_eq!(retained.stdout(), stdout.as_bytes());
+            assert_eq!(retained.exit().unwrap().stderr.as_str(), stderr);
+            assert!(jobs.snapshot(&active_id, "t").unwrap().active());
+            jobs.cancel(&active_id, "t").unwrap();
+            active.await;
+            assert!(!jobs.has_active());
+        }
+    });
+}

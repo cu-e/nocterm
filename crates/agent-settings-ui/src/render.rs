@@ -2,7 +2,7 @@
 //! agents themselves.
 use super::{
     AgentSettingsPage,
-    agents::{edit_agent, save_checked},
+    agents::{edit_agent, ensure_agent_fields, save_checked},
     controls::{text_row, toggle},
     field::{FieldError, optional},
 };
@@ -15,46 +15,84 @@ use gpui_kit::{
         input::Input,
         v_flex,
     },
-    div,
+    div, list,
     prelude::*,
+    px,
 };
 use nocterm_ai::{
     AgentCatalog, AgentServerSettings, AiSettings, ApprovalPolicy, SandboxMode,
     agents::AgentProfile, sandbox::Availability, validate_agent,
 };
-use nocterm_ui::{IconName, form};
-pub(super) fn render(
-    view: &mut AgentSettingsPage,
-    cx: &mut Context<AgentSettingsPage>,
+use nocterm_ui::{IconName, PickerOption, form, open_choice_picker};
+pub(super) fn render(view: &AgentSettingsPage, cx: &Context<AgentSettingsPage>) -> AnyElement {
+    div()
+        .id("ai-settings-list")
+        .test_support()
+        .size_full()
+        .min_h_0()
+        .relative()
+        .child(
+            list(
+                view.ai.list.scroll(),
+                cx.processor(|this, index, _, cx| render_item(this, index, cx)),
+            )
+            .size_full(),
+        )
+        .child(view.ai.list.wheel_scroll())
+        .into_any_element()
+}
+
+fn render_item(
+    view: &AgentSettingsPage,
+    index: usize,
+    cx: &Context<AgentSettingsPage>,
 ) -> AnyElement {
-    let ai = view.settings().setting::<AiSettings>(cx).clone();
+    let ai = view.settings().setting::<AiSettings>(cx);
     let off = !ai.enabled;
+    let content = match index {
+        0 => general(view, ai, off, cx),
+        i if i == view.ai.agents.len() + 1 => add_agent(view, off, cx),
+        i => agent(view, &view.ai.agents[i - 1], ai, off, cx),
+    };
+    div()
+        .w_full()
+        .track_focus(view.ai.list.focus(index, &view.ai.agents))
+        .when(index > 1, |row| {
+            row.border_t_1()
+                .border_color(cx.theme().border.opacity(0.5))
+        })
+        .child(content)
+        .into_any_element()
+}
+
+fn general(
+    view: &AgentSettingsPage,
+    ai: &AiSettings,
+    off: bool,
+    cx: &Context<AgentSettingsPage>,
+) -> AnyElement {
     let available = view.agents().available(cx);
-    let mut page = v_flex()
+    v_flex()
         .w_full()
         .child(form::page_header(
             "AI agents",
             Some("Chat with coding agents about your terminals. Agents run on this computer as your user.".into()),
             cx,
         ))
-        .child(general_section(view, &ai, off, cx))
-        .child(permissions_section(&ai, off, cx))
-        .child(terminal_access_section(&ai, off, cx))
-        .child(form::section("Isolation", [isolation(view, &ai, off, cx)], cx))
-        .when_some(view.ai.error.clone(), |page, error| page.child(form::error_text(error, cx)));
-    let mut agents: Vec<AnyElement> = Vec::new();
-    for id in view.ai.agents.clone() {
-        agents.push(agent(view, &id, &ai, &available, off, cx));
-    }
-    agents.push(add_agent(view, off, cx));
-    page = page.child(form::section("Agents", agents, cx));
-    page.into_any_element()
+        .child(general_section(view, ai, &available, off, cx))
+        .child(permissions_section(ai, off, cx))
+        .child(terminal_access_section(ai, off, cx))
+        .child(form::section("Isolation", [isolation(view, ai, off, cx)], cx))
+        .when_some(view.ai.error.clone(), |page, error| page.child(form::error_text(error, cx)))
+        .child(form::section("Agents", [], cx))
+        .into_any_element()
 }
 fn general_section(
     view: &AgentSettingsPage,
     ai: &AiSettings,
+    available: &nocterm_ai::AvailableAgents,
     off: bool,
-    cx: &mut Context<AgentSettingsPage>,
+    cx: &Context<AgentSettingsPage>,
 ) -> AnyElement {
     form::section(
         "General",
@@ -74,7 +112,7 @@ fn general_section(
             form::row(
                 "Default agent",
                 "The agent a new chat starts with.",
-                default_agent(view, ai, off, cx),
+                default_agent(ai, available, off, cx),
                 cx,
             ),
             text_row(
@@ -88,11 +126,7 @@ fn general_section(
         cx,
     )
 }
-fn permissions_section(
-    ai: &AiSettings,
-    off: bool,
-    cx: &mut Context<AgentSettingsPage>,
-) -> AnyElement {
+fn permissions_section(ai: &AiSettings, off: bool, cx: &Context<AgentSettingsPage>) -> AnyElement {
     form::section(
         "Agent permissions",
         [form::row(
@@ -113,7 +147,7 @@ fn permissions_section(
 fn terminal_access_section(
     ai: &AiSettings,
     off: bool,
-    cx: &mut Context<AgentSettingsPage>,
+    cx: &Context<AgentSettingsPage>,
 ) -> AnyElement {
     form::section(
         "Terminal access",
@@ -168,16 +202,19 @@ fn policy(ask: bool) -> ApprovalPolicy {
 }
 
 fn default_agent(
-    view: &AgentSettingsPage,
     ai: &AiSettings,
+    agents: &nocterm_ai::AvailableAgents,
     disabled: bool,
-    cx: &mut Context<AgentSettingsPage>,
+    cx: &Context<AgentSettingsPage>,
 ) -> AnyElement {
-    let agents = view.agents().available(cx);
     let current = ai
         .default_agent
         .clone()
         .filter(|id| agents.get(id).is_some());
+    // Match the shared settings convention: at most four inline choices.
+    if agents.iter().nth(3).is_some() {
+        return default_agent_picker(agents, current.as_deref(), disabled, cx);
+    }
     let options = std::iter::once((None, SharedString::from("Ask"), None))
         .chain(agents.iter().map(|agent| {
             (
@@ -212,11 +249,66 @@ fn default_agent(
         .into_any_element()
 }
 
+fn default_agent_picker(
+    agents: &nocterm_ai::AvailableAgents,
+    current: Option<&str>,
+    disabled: bool,
+    cx: &Context<AgentSettingsPage>,
+) -> AnyElement {
+    let selected = current.and_then(|id| agents.get(id));
+    Button::new("ai-default-agent-choose")
+        .small()
+        .outline()
+        .max_w(px(220.))
+        .label(selected.map_or("Ask", |agent| agent.name()).to_owned())
+        .dropdown_caret(true)
+        .disabled(disabled)
+        .on_click(cx.listener(|this, _, window, cx| {
+            let ai = this.settings().setting::<AiSettings>(cx);
+            if !ai.enabled {
+                return;
+            }
+            let agents = this.agents().available(cx);
+            let current = ai
+                .default_agent
+                .as_deref()
+                .filter(|id| agents.get(id).is_some());
+            let options = std::iter::once(PickerOption::new("Ask", current.is_none(), None))
+                .chain(agents.iter().map(|agent| {
+                    PickerOption::new(
+                        agent.name(),
+                        current == Some(agent.id()),
+                        Some(agent.id().to_owned()),
+                    )
+                }))
+                .collect();
+            let page = cx.weak_entity();
+            open_choice_picker(
+                "Choose an agent…",
+                options,
+                move |id, _, cx| {
+                    let _ = page.update(cx, |this, cx| {
+                        if this.settings().setting::<AiSettings>(cx).enabled
+                            && id
+                                .as_deref()
+                                .is_none_or(|id| this.agents().get(id, cx).is_some())
+                        {
+                            this.save(move |s: &mut AiSettings| s.default_agent = id, cx);
+                        }
+                    });
+                },
+                window,
+                cx,
+            );
+        }))
+        .into_any_element()
+}
+
 fn isolation(
     view: &AgentSettingsPage,
     ai: &AiSettings,
     off: bool,
-    cx: &mut Context<AgentSettingsPage>,
+    cx: &Context<AgentSettingsPage>,
 ) -> AnyElement {
     let on = ai.sandbox == SandboxMode::Workspace;
     let (available, status) = match view.ai.sandbox.clone().unwrap_or(Availability::Unsupported) {
@@ -253,39 +345,42 @@ fn agent(
     view: &AgentSettingsPage,
     id: &str,
     ai: &AiSettings,
-    available: &nocterm_ai::AvailableAgents,
     off: bool,
-    cx: &mut Context<AgentSettingsPage>,
+    cx: &Context<AgentSettingsPage>,
 ) -> AnyElement {
     let mut block = v_flex()
         .w_full()
-        .child(agent_heading(view, id, ai, available, off, cx));
+        .child(agent_heading(view, id, ai, off, cx));
     if view.ai.expanded.contains(id) {
         block = block.child(agent_details(view, id, cx));
     }
     block.into_any_element()
 }
 fn agent_label(catalog: &AgentCatalog, id: &str, ai: &AiSettings) -> (String, String, bool) {
-    let setting = ai.agents.get(id).cloned().unwrap_or_default();
+    let setting = ai.agents.get(id);
     let default = catalog.get(id);
     let name = setting
-        .name
-        .clone()
+        .and_then(|setting| setting.name.clone())
         .or_else(|| default.map(|profile| profile.name().to_owned()))
         .unwrap_or_else(|| id.to_owned());
     let description = match default.map(AgentProfile::launch_defaults) {
         Some(launch) => format!("{} {}", launch.command(), launch.args().join(" ")),
-        None => setting.command.clone().unwrap_or_default(),
+        None => setting
+            .and_then(|setting| setting.command.clone())
+            .unwrap_or_default(),
     };
-    (name, description, setting.enabled)
+    (
+        name,
+        description,
+        setting.is_none_or(|setting| setting.enabled),
+    )
 }
 fn agent_heading(
     view: &AgentSettingsPage,
     id: &str,
     ai: &AiSettings,
-    available: &nocterm_ai::AvailableAgents,
     off: bool,
-    cx: &mut Context<AgentSettingsPage>,
+    cx: &Context<AgentSettingsPage>,
 ) -> AnyElement {
     let (name, description, enabled) = agent_label(view.agents().catalog(), id, ai);
     let expanded = view.ai.expanded.contains(id);
@@ -312,7 +407,7 @@ fn agent_heading(
                     .small()
                     .text_color(cx.theme().muted_foreground),
                 )
-                .child(agent_icon(view.agents().profile_in(available, id)).small())
+                .child(agent_icon(view.agents().profile(id, cx)).small())
                 .child(div().text_sm().font_medium().child(name))
                 .child(
                     div()
@@ -321,10 +416,12 @@ fn agent_heading(
                         .truncate()
                         .child(description),
                 )
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     if !this.ai.expanded.remove(&toggle_id) {
+                        ensure_agent_fields(this, &toggle_id, window, cx);
                         this.ai.expanded.insert(toggle_id.clone());
                     }
+                    this.ai.list.remeasure_agent(&toggle_id, &this.ai.agents);
                     cx.notify();
                 })),
         )
@@ -355,7 +452,7 @@ fn agent_heading(
 fn agent_details(
     view: &AgentSettingsPage,
     id: &str,
-    cx: &mut Context<AgentSettingsPage>,
+    cx: &Context<AgentSettingsPage>,
 ) -> AnyElement {
     let default = view.agents().catalog().get(id);
     let key = |name: &str| format!("agent.{id}.{name}");
@@ -402,11 +499,7 @@ fn agent_details(
     details.into_any_element()
 }
 
-fn add_agent(
-    view: &AgentSettingsPage,
-    off: bool,
-    cx: &mut Context<AgentSettingsPage>,
-) -> AnyElement {
+fn add_agent(view: &AgentSettingsPage, off: bool, cx: &Context<AgentSettingsPage>) -> AnyElement {
     let (Some(id), Some(command)) = (view.ai.new_id.clone(), view.ai.new_command.clone()) else {
         return div().into_any_element();
     };

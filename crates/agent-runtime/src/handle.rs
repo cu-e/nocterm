@@ -442,6 +442,25 @@ impl RuntimeHandle {
             runtime.try_scoped_reload_history(self.chat_scope()?, cx)
         })
     }
+    /// Refresh after an external change. A running read retains one follow-up for this scope.
+    pub fn history_changed(&self, cx: &mut App) -> Result<(), crate::CatalogLoadError> {
+        self.history_hint(crate::catalog::CatalogRead::Refresh, cx)
+    }
+    /// Read history after a cache publication without requesting another network refresh.
+    pub fn history_cache_changed(&self, cx: &mut App) -> Result<(), crate::CatalogLoadError> {
+        self.history_hint(crate::catalog::CatalogRead::Cached, cx)
+    }
+    fn history_hint(
+        &self,
+        read: crate::catalog::CatalogRead,
+        cx: &mut App,
+    ) -> Result<(), crate::CatalogLoadError> {
+        let source = self.captured_source()?;
+        let scope = ChatScope::new(source.environment().clone(), self.scope);
+        self.runtime.update(cx, |runtime, cx| {
+            runtime.chats.history_changed(scope, source, read, cx)
+        })
+    }
     pub fn reload_history(&self, cx: &mut App) {
         if self.check_current().is_err() {
             return;

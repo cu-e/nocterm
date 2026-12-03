@@ -26,6 +26,7 @@ pub(super) enum MarkdownUpdate {
 #[derive(Default)]
 pub(super) struct MessageMarkdown {
     rows: HashMap<usize, RowMarkdown>,
+    generation: Option<u64>,
 }
 impl MessageMarkdown {
     /// The Markdown a row draws now: an agent message as revealed so far, or expanded
@@ -53,12 +54,15 @@ impl MessageMarkdown {
     pub(super) fn source_len(&self, row: usize) -> Option<usize> {
         self.rows.get(&row)?.source_len
     }
-    pub(super) fn invalidate(&mut self, dirty: &[usize]) {
-        for row in dirty {
-            if let Some(kept) = self.rows.get_mut(row) {
+    pub(super) fn observe_transcript(&mut self, generation: u64) -> bool {
+        let previous = self.generation.replace(generation);
+        let replaced = previous.is_some_and(|previous| previous != generation);
+        if replaced {
+            for kept in self.rows.values_mut() {
                 kept.source_len = None;
             }
         }
+        replaced
     }
     /// Shows `text` in the row's state, appending when it extends what the row showed.
     pub(super) fn prepare(
@@ -117,5 +121,6 @@ impl MessageMarkdown {
     }
     pub(super) fn clear(&mut self) {
         self.rows.clear();
+        self.generation = None;
     }
 }

@@ -1,5 +1,6 @@
 //! Exact provider spellings for the registered Nocterm bridge.
-use serde_json::json;
+use serde_json::{Value, json};
+use std::borrow::Cow;
 
 use crate::{TerminalCall, model::tools::ToolRecord};
 
@@ -79,56 +80,81 @@ pub fn envelope(call: &ToolRecord, server: &str) -> Option<TerminalCall> {
 
 /// Exact provider identity and original arguments, including rejected requests.
 pub fn raw_envelope(call: &ToolRecord, server: &str) -> Option<(String, serde_json::Value)> {
-    let registration = registration(server)?;
-    let named = explicit_identity(call)?;
-    if named.is_some_and(|named| named.registration != registration) {
-        return None;
+    let envelope = RawEnvelope::from_call(call)?;
+    (registration(server) == Some(envelope.registration))
+        .then(|| (envelope.tool.into(), envelope.arguments.into_owned()))
+}
+
+/// A borrowed provider request, with consistent explicit name and envelope.
+/// It establishes request identity only, never an execution destination.
+pub struct RawEnvelope<'a> {
+    registration: &'a str,
+    tool: &'a str,
+    arguments: Cow<'a, Value>,
+}
+
+impl<'a> RawEnvelope<'a> {
+    pub fn from_call(call: &'a ToolRecord) -> Option<Self> {
+        Self::from_identity(call, explicit_identity(call)?)
     }
-    let Some(input) = call.raw_input.as_ref().filter(|input| !input.is_null()) else {
-        return Some((named?.tool.into(), json!({})));
-    };
-    if ["server", "tool", "arguments"]
-        .iter()
-        .any(|key| input.get(key).is_some())
-    {
-        let envelope_server = input.get("server")?.as_str()?;
-        let tool = input.get("tool")?.as_str()?;
-        if self::registration(envelope_server) != Some(registration)
-            || named.is_some_and(|named| named.tool != tool)
+
+    fn from_identity(call: &'a ToolRecord, named: Option<Identity<'a>>) -> Option<Self> {
+        let Some(input) = call.raw_input.as_ref().filter(|input| !input.is_null()) else {
+            let named = named?;
+            return Some(Self {
+                registration: named.registration,
+                tool: named.tool,
+                arguments: Cow::Owned(json!({})),
+            });
+        };
+        if ["server", "tool", "arguments"]
+            .iter()
+            .any(|key| input.get(key).is_some())
         {
-            return None;
+            let registration = registration(input.get("server")?.as_str()?)?;
+            let tool = input.get("tool")?.as_str()?;
+            if named.is_some_and(|named| named.registration != registration || named.tool != tool) {
+                return None;
+            }
+            return Some(Self {
+                registration,
+                tool,
+                arguments: Cow::Borrowed(input.get("arguments")?),
+            });
         }
-        return Some((tool.into(), input.get("arguments")?.clone()));
+        let named = named?;
+        Some(Self {
+            registration: named.registration,
+            tool: named.tool,
+            arguments: Cow::Borrowed(input),
+        })
     }
-    Some((named?.tool.into(), input.clone()))
+
+    /// Compare the exact original request without copying its JSON or name.
+    pub fn matches(&self, server: &str, request: &(String, Value)) -> bool {
+        server.strip_prefix(SERVER_PREFIX) == Some(self.registration)
+            && self.tool == request.0
+            && self.arguments.as_ref() == &request.1
+    }
 }
 
 /// Presentation identity remains useful even when its arguments are malformed.
 pub fn fallback_tool(call: &ToolRecord) -> Option<&str> {
-    requested_arguments(call).map(|(tool, _)| tool)
+    borrowed_arguments(call).map(|(tool, _)| tool)
 }
 
 /// Original request arguments for display, without executor shape validation.
 /// Explicit provider names and any server envelope must still agree.
-pub fn requested_arguments(call: &ToolRecord) -> Option<(&str, serde_json::Value)> {
+pub fn requested_arguments(call: &ToolRecord) -> Option<(&str, Value)> {
+    let (tool, arguments) = borrowed_arguments(call)?;
+    Some((tool, arguments.into_owned()))
+}
+
+fn borrowed_arguments(call: &ToolRecord) -> Option<(&str, Cow<'_, Value>)> {
     match explicit_identity(call) {
-        Some(Some(named)) => {
-            if operation(named.tool) == "Tool" {
-                return None;
-            }
-            let server = format!("{SERVER_PREFIX}{}", named.registration);
-            let (_, arguments) = raw_envelope(call, &server)?;
-            Some((named.tool, arguments))
-        }
-        Some(None) => {
-            let input = call.raw_input.as_ref()?;
-            let server = input.get("server")?.as_str()?;
-            let tool = input.get("tool")?.as_str()?;
-            if operation(tool) == "Tool" {
-                return None;
-            }
-            let (_, arguments) = raw_envelope(call, server)?;
-            Some((tool, arguments))
+        Some(named) => {
+            let envelope = RawEnvelope::from_identity(call, named)?;
+            (operation(envelope.tool) != "Tool").then_some((envelope.tool, envelope.arguments))
         }
         None => legacy_arguments(call),
     }
@@ -163,13 +189,11 @@ fn legacy_tool(call: &ToolRecord) -> Option<&str> {
     }
 }
 
-fn legacy_arguments(call: &ToolRecord) -> Option<(&str, serde_json::Value)> {
+fn legacy_arguments(call: &ToolRecord) -> Option<(&str, Cow<'_, Value>)> {
     let tool = legacy_tool(call)?;
-    let input = call
-        .raw_input
-        .clone()
-        .filter(|input| !input.is_null())
-        .unwrap_or(json!({}));
+    let Some(input) = call.raw_input.as_ref().filter(|input| !input.is_null()) else {
+        return Some((tool, Cow::Owned(json!({}))));
+    };
     if ["server", "tool", "arguments"]
         .iter()
         .any(|key| input.get(key).is_some())
@@ -177,7 +201,7 @@ fn legacy_arguments(call: &ToolRecord) -> Option<(&str, serde_json::Value)> {
         if input.get("server")?.as_str()? != "nocterm" || input.get("tool")?.as_str()? != tool {
             return None;
         }
-        return Some((tool, input.get("arguments")?.clone()));
+        return Some((tool, Cow::Borrowed(input.get("arguments")?)));
     }
-    Some((tool, input))
+    Some((tool, Cow::Borrowed(input)))
 }

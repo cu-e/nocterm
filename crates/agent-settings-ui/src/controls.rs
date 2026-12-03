@@ -10,7 +10,7 @@ pub(crate) fn toggle<S: SettingsSection>(
     checked: bool,
     disabled: bool,
     set: fn(&mut S, bool),
-    cx: &mut Context<AgentSettingsPage>,
+    cx: &Context<AgentSettingsPage>,
 ) -> Switch {
     Switch::new(id)
         .checked(checked)

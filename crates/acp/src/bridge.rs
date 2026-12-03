@@ -417,18 +417,17 @@ pub(crate) fn bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> io::Resu
                 ))
             };
         }
-        let end = available.iter().position(|&b| b == b'\n');
-        let count = end.map_or(available.len(), |end| end + 1);
-        if bytes.len() + count > limit + 1 {
+        let end = memchr::memchr(b'\n', available);
+        let payload_len = end.unwrap_or(available.len());
+        if payload_len > limit - bytes.len() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Protocol line too large",
             ));
         }
-        bytes.extend_from_slice(&available[..count]);
-        reader.consume(count);
+        bytes.extend_from_slice(&available[..payload_len]);
+        reader.consume(payload_len + usize::from(end.is_some()));
         if end.is_some() {
-            bytes.pop();
             if bytes.last() == Some(&b'\r') {
                 bytes.pop();
             }

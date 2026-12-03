@@ -7,6 +7,7 @@ use super::{
 };
 use gpui_kit::AnyElement;
 use nocterm_ai::usage::{Breakdown, RateLimit};
+use std::time::Duration;
 
 impl AgentPanel {
     /// The open chat's footer: approvals, status, queue, commands and the composer.
@@ -22,7 +23,8 @@ impl AgentPanel {
         let approvals = self.render_approvals(&thread, window, cx);
         let status = self.chat_status(&thread, cx);
         let labels = attachments::AttachmentLabels::new(thread.read(cx).workspace_seat(), cx);
-        let queue = self.render_queue(&thread, &labels, cx);
+        let queue =
+            (!thread.read(cx).composer().queue().is_empty()).then(|| self.layout.parts().queue());
         let commands = self.render_commands(window, cx);
         let composer = self.render_composer(&frame, &thread, &labels, cx);
         v_flex()
@@ -33,6 +35,16 @@ impl AgentPanel {
             .children(queue)
             .children(commands)
             .child(composer)
+            .into_any_element()
+    }
+    pub(super) fn render_queue_part(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(thread) = self.current() else {
+            return div().into_any_element();
+        };
+        let labels = attachments::AttachmentLabels::new(thread.read(cx).workspace_seat(), cx);
+        v_flex()
+            .w_full()
+            .children(self.render_queue(&thread, &labels, cx))
             .into_any_element()
     }
     pub(super) fn sync_approval_attention(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -169,15 +181,19 @@ impl AgentPanel {
     pub(super) fn on_reveal_tick(
         &mut self,
         binding: message_list::ActiveListBinding,
+        elapsed: Duration,
         cx: &mut Context<Self>,
     ) {
         let Some(thread) = self.messages.thread() else {
             return;
         };
         let reduced = cx.reduce_motion();
-        let changed =
-            self.messages
-                .advance_reveal(&binding, &thread.read(cx).transcript().entries, reduced);
+        let changed = self.messages.advance_reveal(
+            &binding,
+            &thread.read(cx).transcript().entries,
+            reduced,
+            elapsed,
+        );
         if let Some(changed) = changed {
             self.messages.apply_reveal(changed, cx);
             // The reveal animates the transcript's rows only.
@@ -188,15 +204,17 @@ impl AgentPanel {
         &mut self,
         binding: message_list::ActiveListBinding,
         ticket: image_pipeline::PreviewTicket,
-        row: Option<usize>,
         image: Option<image_pipeline::CompletedPreview>,
         cx: &mut Context<Self>,
     ) {
-        if self
-            .messages
-            .accept_preview(&binding, ticket, row, image, cx)
-        {
-            cx.notify();
+        if let Some(regions) = self.messages.accept_preview(&binding, ticket, image, cx) {
+            let parts = self.layout.parts();
+            if regions.transcript() {
+                parts.notify(parts::PartKind::Transcript, cx);
+            }
+            if regions.footer() {
+                parts.notify(parts::PartKind::Footer, cx);
+            }
         }
     }
     pub(super) fn on_message_expanded(
@@ -294,6 +312,7 @@ impl AgentPanel {
         let frame = RowPresentation::new(
             identity,
             self.messages.binding(),
+            state.document().transcript_generation(),
             index,
             self.messages.expanded(index),
             entry_is_live(
@@ -333,6 +352,7 @@ impl AgentPanel {
         let state = thread.read(cx);
         let rows = self.messages.observe_rows(
             thread.entity_id(),
+            state.document().transcript_generation(),
             &state.transcript().entries,
             dirty,
             state.session_generating(),

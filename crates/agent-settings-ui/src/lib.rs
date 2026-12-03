@@ -16,6 +16,7 @@
 mod agents;
 mod controls;
 mod field;
+mod listing;
 mod render;
 use gpui_kit::Entity;
 use gpui_kit::component::input::InputState;
@@ -28,6 +29,7 @@ struct AiPage {
     expanded: BTreeSet<String>,
     /// Agents with fields, in display order.
     agents: Vec<String>,
+    list: listing::AgentList,
     new_id: Option<Entity<InputState>>,
     new_command: Option<Entity<InputState>>,
     add_error: Option<SharedString>,
@@ -60,6 +62,7 @@ pub fn settings_page(
         cx.new(|cx| AgentSettingsPage::new(settings, agents, probe, context, window, cx))
     })
     .with_icon(nocterm_ui::IconName::Bot)
+    .with_viewport()
 }
 struct AgentSettingsPage {
     settings: SettingsHandle,
@@ -91,12 +94,13 @@ impl AgentSettingsPage {
             let _ = original_window.update(cx, |_, window, cx| {
                 let _ = weak.update(cx, |this, cx| {
                     agents::sync(this, window, cx);
+                    this.ai.list.remeasure();
                     cx.notify();
                 });
             });
         });
         let mut this = Self {
-            ai: AiPage::new(probe),
+            ai: AiPage::new(probe, cx),
             settings,
             agents,
             fields: BTreeMap::new(),

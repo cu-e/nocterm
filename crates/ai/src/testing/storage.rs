@@ -19,6 +19,7 @@ pub enum StorageOperation {
     LoadState,
     SaveState,
     Catalog,
+    CachedCatalog,
     Load(String),
     /// Pause after materialization while the actual decoded body retains its lease.
     Decoded(String),
@@ -127,6 +128,39 @@ impl InMemoryAgentRepository {
     pub fn clear_rejection(&self, operation: &StorageOperation) {
         self.state.lock().unwrap().rejected.remove(operation);
     }
+    fn read_catalog(
+        &self,
+        scope: ChatScope,
+        operation: StorageOperation,
+    ) -> StorageFuture<Vec<ChatSummary>> {
+        let this = self.clone();
+        Box::pin(async move {
+            this.begin(operation).await?;
+            let state = this.state.lock().unwrap();
+            let mut rows = state
+                .chats
+                .get(&scope)
+                .into_iter()
+                .flat_map(BTreeMap::iter)
+                .filter_map(|(id, bytes)| {
+                    history::decode_summary(
+                        bytes,
+                        id,
+                        FileStamp {
+                            bytes: bytes.len() as u64,
+                            modified_nanos: 0,
+                        },
+                    )
+                    .ok()
+                    .flatten()
+                })
+                .filter(|row| row.chat_scope() == scope)
+                .collect::<Vec<_>>();
+            rows.sort_by_key(|row| std::cmp::Reverse((row.pinned, row.updated)));
+            rows.truncate(history::MAX_RESTORED);
+            Ok(rows)
+        })
+    }
     async fn begin(&self, operation: StorageOperation) -> Result<(), AgentStorageError> {
         let barrier = {
             let mut state = self.state.lock().unwrap();
@@ -203,33 +237,10 @@ impl ChatRepository for InMemoryAgentRepository {
         self.delete_in(scope.into(), id)
     }
     fn catalog_in(&self, scope: ChatScope) -> StorageFuture<Vec<ChatSummary>> {
-        let this = self.clone();
-        Box::pin(async move {
-            this.begin(StorageOperation::Catalog).await?;
-            let state = this.state.lock().unwrap();
-            let mut rows = state
-                .chats
-                .get(&scope)
-                .into_iter()
-                .flat_map(BTreeMap::iter)
-                .filter_map(|(id, bytes)| {
-                    history::decode_summary(
-                        bytes,
-                        id,
-                        FileStamp {
-                            bytes: bytes.len() as u64,
-                            modified_nanos: 0,
-                        },
-                    )
-                    .ok()
-                    .flatten()
-                })
-                .filter(|row| row.chat_scope() == scope)
-                .collect::<Vec<_>>();
-            rows.sort_by_key(|row| std::cmp::Reverse((row.pinned, row.updated)));
-            rows.truncate(history::MAX_RESTORED);
-            Ok(rows)
-        })
+        self.read_catalog(scope, StorageOperation::Catalog)
+    }
+    fn catalog_cached_in(&self, scope: ChatScope) -> StorageFuture<Vec<ChatSummary>> {
+        self.read_catalog(scope, StorageOperation::CachedCatalog)
     }
     fn load_in(&self, scope: ChatScope, id: String) -> StorageFuture<SavedChat> {
         let this = self.clone();
