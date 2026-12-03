@@ -82,14 +82,17 @@ Use [port-design](.claude/skills/port-design/SKILL.md) for contracts and
 
 ## Performance
 
-For changed hot paths, assess frequency × work per event and retained memory.
+Before committing every coherent runtime-code change, apply the post-change
+review in [performance](.claude/skills/performance/SKILL.md) as part of design
+review. Fix blocking performance findings and recheck affected behavior. For
+changed hot paths, assess frequency × work per event and retained memory.
 Keep blocking I/O and expensive computation off render/input callbacks. Remove
 redundant work, repeated parsing/scans and unchanged-state notifications; use bounded,
 coalesced background work with cancellation. Check the affected visible behavior.
 Cache worthwhile repeated work with an explicit owner, complete key, invalidation,
 memory bound and teardown; never use a cache as authorization or a second source
-of truth. Follow [performance](.claude/skills/performance/SKILL.md) for rendering,
-cache and cost evidence. Measure representative before/after cases for optimization
+of truth. Use the performance procedure for rendering, cache and cost
+evidence. Measure representative before/after cases for optimization
 claims; describe unmeasured expectations honestly. Routine edits need no benchmark suite.
 
 ## Tests
