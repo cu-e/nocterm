@@ -63,20 +63,58 @@ pub struct AvailableAgents {
 impl AvailableAgents {
     /// Catalog agents, overridden, disabled or extended by `settings`.
     pub fn resolve(catalog: &AgentCatalog, settings: &AiSettings) -> Self {
-        let mut launches: BTreeMap<String, (AgentLaunch, AgentSource)> = catalog
-            .iter()
+        Self::resolve_entries(
+            catalog,
+            catalog.iter(),
+            settings.agents.iter(),
+            settings.enabled,
+        )
+    }
+
+    /// One local agent under the same settings and rules as the complete
+    /// directory, without resolving unrelated entries or their warnings.
+    pub fn resolve_one(
+        catalog: &AgentCatalog,
+        settings: &AiSettings,
+        id: &str,
+    ) -> Option<AvailableAgent> {
+        if !settings.enabled {
+            return None;
+        }
+        let Some(override_entry) = settings.agents.get_key_value(id) else {
+            let profile = catalog.get(id).copied()?;
+            return Some(AvailableAgent {
+                launch: profile.default_launch(),
+                source: AgentSource::Builtin,
+                profile: Some(profile),
+            });
+        };
+        Self::resolve_entries(catalog, catalog.get(id), [override_entry], true)
+            .agents
+            .into_values()
+            .next()
+    }
+
+    fn resolve_entries<'a>(
+        catalog: &AgentCatalog,
+        profiles: impl IntoIterator<Item = &'a AgentProfile>,
+        overrides: impl IntoIterator<Item = (&'a String, &'a AgentServerSettings)>,
+        enabled: bool,
+    ) -> Self {
+        let mut launches: BTreeMap<String, (AgentLaunch, AgentSource)> = profiles
+            .into_iter()
             .map(|profile| {
                 let launch = profile.default_launch();
                 (launch.id.clone(), (launch, AgentSource::Builtin))
             })
             .collect();
         let mut warnings = Vec::new();
-        for (id, setting) in &settings.agents {
+        for (id, setting) in overrides {
             if let Err(warning) = apply(&mut launches, id, setting) {
                 warnings.push(warning);
             }
         }
-        if !settings.enabled {
+        if !enabled {
             launches.clear();
         }
         let agents = launches

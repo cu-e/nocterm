@@ -53,6 +53,7 @@ fn shutdown_runtime(installed: &crate::Installed, cx: &mut TestAppContext) {
 mod builders;
 mod config_responses;
 mod process_commands;
+mod provider_history;
 mod scripted_agent;
 use scripted_agent::{Bridge, Commands, Connector};
 
@@ -501,6 +502,7 @@ mod history;
 mod invalidation;
 mod labels;
 mod lifecycle;
+mod message_copy;
 mod navigation;
 mod other_windows;
 mod persistence;
@@ -515,6 +517,7 @@ mod routing;
 mod scroll_geometry;
 mod seat_binding;
 mod servers;
+mod streamed_markdown;
 mod tool_corpus;
 mod tool_input;
 mod tool_output;

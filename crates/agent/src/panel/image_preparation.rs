@@ -1,51 +1,60 @@
 //! Finite result work owns its injected inspector and retains original completion authority.
-use super::{AgentPanel, composer_view::ComposerBinding, images::ImageAttachError};
+use super::{
+    AgentPanel,
+    composer_view::ComposerBinding,
+    images::{ImageAttachError, PreparedImages},
+};
 use crate::thread::AgentThread;
 use futures::future::BoxFuture;
-use gpui_kit::{Context, WeakEntity};
-use nocterm_ai::{images::PromptImage, session::Ticket};
+use gpui_kit::{Context, Task, WeakEntity};
+use nocterm_ai::session::Ticket;
+
+/// The result drops before its permit if the view never receives it.
+pub(super) type PreparedImageWork = (
+    Result<PreparedImages, ImageAttachError>,
+    crate::image_deps::ImageWorkPermit,
+);
 
 pub(super) struct ImagePreparation {
     binding: ComposerBinding,
     thread: WeakEntity<AgentThread>,
     ticket: Ticket,
-    work: BoxFuture<'static, Result<Vec<PromptImage>, ImageAttachError>>,
-    permit: crate::image_deps::ImageWorkPermit,
+    work: BoxFuture<'static, Result<PreparedImages, ImageAttachError>>,
+    reservation: crate::image_deps::ImageWorkReservation,
 }
 impl ImagePreparation {
     pub(super) fn new(
         binding: ComposerBinding,
         thread: WeakEntity<AgentThread>,
         ticket: Ticket,
-        work: BoxFuture<'static, Result<Vec<PromptImage>, ImageAttachError>>,
-        permit: crate::image_deps::ImageWorkPermit,
+        work: BoxFuture<'static, Result<PreparedImages, ImageAttachError>>,
+        reservation: crate::image_deps::ImageWorkReservation,
     ) -> Self {
         Self {
             binding,
             thread,
             ticket,
             work,
-            permit,
+            reservation,
         }
     }
-    pub(super) fn launch(self, cx: &mut Context<AgentPanel>) {
+    pub(super) fn launch(self, cx: &mut Context<AgentPanel>) -> Task<()> {
         let Self {
             binding,
             thread,
             ticket,
             work,
-            permit,
+            reservation,
         } = self;
         let future = cx.background_executor().spawn(async move {
-            let _permit = permit;
-            work.await
+            let permit = reservation.acquire().await;
+            (work.await, permit)
         });
         cx.spawn(async move |panel, cx| {
-            let result = future.await;
+            let work = future.await;
             let _ = panel.update(cx, |panel, cx| {
-                panel.on_composer_images_prepared(binding, thread, ticket, result, cx)
+                panel.on_composer_images_prepared(binding, thread, ticket, work, cx)
             });
         })
-        .detach();
     }
 }

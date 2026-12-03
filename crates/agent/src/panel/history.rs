@@ -88,15 +88,22 @@ impl HistoryRowRenderer {
         }
     }
     fn details(row: &HistoryRow, name: gpui_kit::AnyElement, cx: &gpui_kit::App) -> gpui_kit::Div {
-        let icon = if row.generating {
-            gpui_kit::component::spinner::Spinner::new()
+        let icon = match (row.generating, row.elsewhere) {
+            // The status is visible without driving frames in the window that only lists it.
+            (true, true) => div()
+                .child(
+                    gpui_kit::component::Icon::new(IconName::Loader)
+                        .small()
+                        .text_color(cx.theme().muted_foreground),
+                )
+                .into_any_element(),
+            (true, false) => gpui_kit::component::spinner::Spinner::new()
                 .small()
                 .color(cx.theme().muted_foreground)
-                .into_any_element()
-        } else {
-            crate::agent_icon::agent_icon(row.agent)
+                .into_any_element(),
+            (false, _) => crate::agent_icon::agent_icon(row.agent)
                 .small()
-                .into_any_element()
+                .into_any_element(),
         };
         v_flex()
             .flex_1()
@@ -280,6 +287,16 @@ impl HistoryRowRenderer {
 }
 
 pub(super) struct HistoryProjection;
+
+fn history_chat<'a>(thread: &Entity<AgentThread>, elsewhere: bool, cx: &'a App) -> &'a AgentThread {
+    if elsewhere {
+        // Cross-window history is updated by its own coalesced observation of the thread.
+        thread.read_untracked(cx)
+    } else {
+        thread.read(cx)
+    }
+}
+
 impl HistoryProjection {
     /// The chats to list, in order, matching the search, each with whether another window
     /// holds it; in a hub window only those of the side shown.
@@ -304,24 +321,21 @@ impl HistoryProjection {
             .collect();
         let keys: Vec<(bool, u64)> = threads
             .iter()
-            .map(|(thread, _)| {
-                let document = thread.read(cx).document();
+            .map(|(thread, elsewhere)| {
+                let document = history_chat(thread, *elsewhere, cx).document();
                 (document.pinned(), document.updated())
             })
             .collect();
         order(&keys)
             .into_iter()
             .map(|index| threads[index].clone())
-            .filter(|(thread, _)| {
-                let thread = thread.read(cx);
-                !hub_window || HistorySide::of(thread.document().agent_id()) == side
-            })
-            .filter(|(thread, _)| {
-                let thread = thread.read(cx);
-                query.is_empty()
-                    || thread.title().to_lowercase().contains(&query)
-                    || thread.transcript().mentions(&query)
-                    || history.matches(thread.document().chat_id())
+            .filter(|(thread, elsewhere)| {
+                let thread = history_chat(thread, *elsewhere, cx);
+                (!hub_window || HistorySide::of(thread.document().agent_id()) == side)
+                    && (query.is_empty()
+                        || thread.title().to_lowercase().contains(&query)
+                        || thread.transcript().mentions(&query)
+                        || history.matches(thread.document().chat_id()))
             })
             .collect()
     }
@@ -344,8 +358,12 @@ impl HistoryProjection {
             .map(|current| current.entity_id())
             .hash(&mut hasher);
         let others = history.others().listed(cx);
-        for thread in chats.iter().chain(&others) {
-            let chat = thread.read(cx);
+        for (thread, elsewhere) in chats
+            .iter()
+            .map(|thread| (thread, false))
+            .chain(others.iter().map(|thread| (thread, true)))
+        {
+            let chat = history_chat(thread, elsewhere, cx);
             (
                 thread.entity_id(),
                 chat.title(),
@@ -549,15 +567,15 @@ impl HistoryProjection {
                             let Some(thread) = entry.thread.upgrade() else {
                                 return div().into_any_element();
                             };
-                            let mut row = Self::local_row(
+                            let row = Self::row(
                                 &thread,
+                                entry.elsewhere,
                                 &panel.chats,
                                 &panel.history,
                                 (panel.host.agents(), &agents),
                                 now,
                                 cx,
                             );
-                            row.elsewhere = entry.elsewhere;
                             div()
                                 .w_full()
                                 .pb_1()
@@ -583,8 +601,9 @@ impl HistoryProjection {
             .into_any_element()
     }
 
-    fn local_row(
+    fn row(
         thread: &Entity<AgentThread>,
+        elsewhere: bool,
         chats: &crate::roster::ChatRoster,
         history: &super::history_column::HistoryColumn,
         (agents, available): (&AgentsHandle, &AvailableAgents),
@@ -592,7 +611,7 @@ impl HistoryProjection {
         cx: &App,
     ) -> HistoryRow {
         let id = thread.entity_id();
-        let chat = thread.read(cx);
+        let chat = history_chat(thread, elsewhere, cx);
         let when = if chat.archive_summary().is_none_or(|row| !row.has_content)
             && chat.history_entries().is_empty()
             && chat.draft_text().is_none()
@@ -615,7 +634,7 @@ impl HistoryProjection {
             generating: chat.session_generating(),
             agent: agents.profile_in(available, chat.document().agent_id()),
             rename: history.rename_input(id),
-            elsewhere: false,
+            elsewhere,
         }
     }
 }

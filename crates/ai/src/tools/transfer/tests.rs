@@ -41,7 +41,7 @@ fn progress(errors: Vec<TransferIssue>) -> Progress {
         total_bytes: 1_048_576,
         sent_bytes: 524_288,
         discovery_complete: true,
-        errors,
+        errors: errors.into(),
     }
 }
 

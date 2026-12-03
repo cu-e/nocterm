@@ -77,6 +77,7 @@ impl Driver {
         } = self;
         let models = Arc::new(Mutex::new(Models::default()));
         let (stop, stopped) = async_channel::bounded(1);
+        let (prompts, prompt_writer) = lines::PromptHandoff::channel();
         let session = Session {
             handshake,
             ready,
@@ -86,10 +87,11 @@ impl Driver {
             secrets: process.secrets.clone(),
             models: models.clone(),
             events: events.clone(),
+            prompts,
         };
         let protocol = client_builder_with_models(events.sender(), models).connect_with(
             Lines::new(
-                Box::pin(lines::outgoing(stdin)),
+                Box::pin(lines::outgoing(stdin, prompt_writer)),
                 Box::pin(lines::incoming(stdout)),
             ),
             async move |connection: ConnectionTo<Agent>| session.serve(connection).await,
@@ -128,6 +130,7 @@ struct Session {
     secrets: Arc<Vec<String>>,
     models: Arc<Mutex<Models>>,
     events: EventQueue,
+    prompts: lines::PromptHandoff,
 }
 impl Session {
     async fn serve(self, connection: ConnectionTo<Agent>) -> Result<(), acp::Error> {
@@ -146,6 +149,7 @@ impl Session {
             support,
             self.models,
             self.events.sender(),
+            self.prompts,
         ));
         let connected = AgentConnection {
             info,

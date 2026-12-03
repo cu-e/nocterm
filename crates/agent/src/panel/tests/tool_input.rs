@@ -312,6 +312,60 @@ fn click_reveals_literal_source_copy_and_collapse_without_changing_result(cx: &m
 }
 
 #[gpui_kit::test]
+#[ignore = "expanded ACP tool rendering performance fixture"]
+fn measure_expanded_tool_during_output_updates(cx: &mut TestAppContext) {
+    let script = "printf '%s\\n' 'stable command'";
+    let f = tool_fixture(cx, "Running a script", Some(json!({"command":script})));
+    let session = cx.update(|cx| {
+        f.panel
+            .read(cx)
+            .current()
+            .unwrap()
+            .read(cx)
+            .session()
+            .clone()
+            .unwrap()
+    });
+    cx.update_window(f.handle, |_, window, cx| {
+        window.click(("tool-call", 0usize), cx)
+    })
+    .unwrap();
+    settle(&f, cx);
+    let start = std::time::Instant::now();
+    for index in 0..120 {
+        let output = format!("Line {index:04} ▸ output from a tool\n").repeat(750);
+        f.events
+            .try_send(AgentEvent::Session(SessionNotice::new(
+                session.clone(),
+                SessionUpdate::ToolCallUpdate(Box::new(ToolPatch::new(
+                    "script",
+                    ToolChanges::default().raw_output(json!({"stdout":output})),
+                ))),
+            )))
+            .unwrap();
+        settle(&f, cx);
+    }
+    let elapsed = start.elapsed();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.click(("copy-tool-input", 0usize), cx);
+        assert_eq!(cx.read_from_clipboard().unwrap().text().unwrap(), script);
+        window.click(("copy-tool-output-extra-0", 0usize), cx);
+        let output = cx.read_from_clipboard().unwrap().text().unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&output).unwrap()["stdout"],
+            "Line 0119 ▸ output from a tool\n".repeat(750)
+        );
+    })
+    .unwrap();
+    use std::io::Write as _;
+    writeln!(
+        std::io::stdout().lock(),
+        "120 visible tool output updates in {elapsed:?}"
+    )
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn actual_hover_tooltip_is_short_and_bounded(cx: &mut TestAppContext) {
     let f = tool_fixture(cx, &"very long tool title\n".repeat(400), None);
     cx.update_window(f.handle, |_, window, cx| {

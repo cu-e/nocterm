@@ -1,11 +1,12 @@
 //! Literal tool input, separate from the tool's result.
 use gpui_kit::{
-    App, ClipboardItem, IntoElement, SharedString, StyledText, TestSupportExt as _,
+    App, ClipboardItem, HighlightStyle, IntoElement, RenderOnce, SharedString, StyledText,
+    TestSupportExt as _, Window,
     component::{
         ActiveTheme as _, Rope, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex,
-        highlighter::SyntaxHighlighter,
+        highlighter::{HighlightTheme, SyntaxHighlighter},
         v_flex,
     },
     div,
@@ -19,6 +20,7 @@ use nocterm_ai::{
 };
 use nocterm_ui::IconName;
 use serde_json::Value;
+use std::{ops::Range, sync::Arc};
 
 pub(in crate::panel) struct Source {
     pub label: &'static str,
@@ -87,7 +89,7 @@ fn parameters_source(arguments: &Value) -> Source {
 }
 
 pub(in crate::panel) fn source(call: &ToolRecord) -> Option<Source> {
-    if let Some(display) = ToolDisplay::from_call(call) {
+    if let Some(display) = ToolDisplay::view(call) {
         let mut source = if let Some(request) = display.display_request() {
             let mut source = request_source(request);
             if matches!(
@@ -98,7 +100,7 @@ pub(in crate::panel) fn source(call: &ToolRecord) -> Option<Source> {
             }
             source
         } else {
-            parameters_source(&display.arguments)
+            parameters_source(display.arguments.as_ref())
         };
         if display.redacted {
             source.parameters.push("Secrets hidden".into());
@@ -323,7 +325,6 @@ pub(super) fn render(index: usize, source: Source, cx: &App) -> impl IntoElement
         source.label,
         source.text,
         source.language,
-        cx,
     ));
     if !source.parameters.is_empty() {
         container = container.child(
@@ -342,7 +343,6 @@ pub(super) fn render(index: usize, source: Source, cx: &App) -> impl IntoElement
             extra.label,
             extra.text,
             extra.language,
-            cx,
         ));
     }
     container
@@ -354,7 +354,6 @@ fn section(
     label: &'static str,
     text: String,
     language: Option<&'static str>,
-    cx: &App,
 ) -> impl IntoElement {
     let copy_label = match label {
         "Command" | "Requested command" => "Copy command",
@@ -375,7 +374,6 @@ fn section(
         },
         copy_label,
         None,
-        cx,
     )
 }
 
@@ -386,7 +384,6 @@ pub(super) fn literal_section(
     section: Section,
     copy_label: &'static str,
     limit: Option<usize>,
-    cx: &App,
 ) -> impl IntoElement {
     let key = |name: String| -> (SharedString, usize) {
         (
@@ -404,23 +401,12 @@ pub(super) fn literal_section(
         text,
         language,
     } = section;
-    let copied = text.clone();
     let mut end = limit.unwrap_or(text.len()).min(text.len());
     while !text.is_char_boundary(end) {
         end -= 1;
     }
     let truncated = end < text.len();
-    let text = text[..end].to_owned();
-    let mut highlighter = language
-        .filter(|_| text.len() <= 64 * 1024)
-        .map(SyntaxHighlighter::new);
-    let highlights = highlighter
-        .as_mut()
-        .map(|highlighter| {
-            highlighter.update(None, &Rope::from(text.as_str()), None);
-            highlighter.styles(&(0..text.len()), cx.theme().highlight_theme.as_ref())
-        })
-        .unwrap_or_default();
+    let preview = SharedString::from(&text[..end]);
     v_flex()
         .w_full()
         .min_w_0()
@@ -439,23 +425,78 @@ pub(super) fn literal_section(
                         .label("Copy")
                         .accessibility_label(copy_label)
                         .on_click(move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
                         }),
                 ),
         )
         .child(super::literal_viewport::LiteralViewport::new(
             scroll_id,
-            div()
-                .id(code_id)
-                .test_support()
-                .flex_shrink_0()
-                .font_family(cx.theme().mono_font_family.clone())
-                .text_color(cx.theme().foreground)
-                .text_xs()
-                .whitespace_nowrap()
-                .child(StyledText::new(text).with_highlights(highlights)),
+            LiteralCode {
+                id: code_id,
+                text: preview,
+                language,
+            },
         ))
         .when(truncated, |section| {
             section.child("Preview limited to 200 KiB. Copy includes the full text.")
         })
+}
+
+#[derive(IntoElement)]
+struct LiteralCode {
+    id: (SharedString, usize),
+    text: SharedString,
+    language: Option<&'static str>,
+}
+
+struct LiteralHighlights {
+    text: SharedString,
+    language: &'static str,
+    theme: Arc<HighlightTheme>,
+    styles: Vec<(Range<usize>, HighlightStyle)>,
+}
+
+impl LiteralCode {
+    fn highlights(&self, window: &mut Window, cx: &mut App) -> Vec<(Range<usize>, HighlightStyle)> {
+        let Some(language) = self.language.filter(|_| self.text.len() <= 64 * 1024) else {
+            return Vec::new();
+        };
+        let theme = cx.theme().highlight_theme.clone();
+        // This belongs to the rendered section and expires with it.
+        let cache = window.use_keyed_state(self.id.clone(), cx, |_, _| None::<LiteralHighlights>);
+        cache.update(cx, |cached, _| {
+            if let Some(hit) = cached.as_ref()
+                && hit.language == language
+                && hit.text == self.text
+                && Arc::ptr_eq(&hit.theme, &theme)
+            {
+                return hit.styles.clone();
+            }
+            let mut highlighter = SyntaxHighlighter::new(language);
+            highlighter.update(None, &Rope::from(self.text.as_ref()), None);
+            let styles = highlighter.styles(&(0..self.text.len()), theme.as_ref());
+            *cached = (styles.len() <= 4096).then(|| LiteralHighlights {
+                text: self.text.clone(),
+                language,
+                theme,
+                styles: styles.clone(),
+            });
+            styles
+        })
+    }
+}
+
+impl RenderOnce for LiteralCode {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let highlights = self.highlights(window, cx);
+        div()
+            .id(self.id)
+            .test_support()
+            .flex_shrink_0()
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_color(cx.theme().foreground)
+            .text_xs()
+            .whitespace_nowrap()
+            .child(StyledText::new(self.text).with_highlights(highlights))
+    }
 }

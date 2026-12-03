@@ -5,7 +5,7 @@ use gpui::{Context, Task};
 use nocterm_ai::{
     execution_origin::ChatKey,
     history::{ChatSummary, ContextId, HistoryGate, SavedChat},
-    local_environment::ChatScope,
+    local_environment::{ChatScope, LocalEnvironmentAccess},
     storage::{AgentStorageError, ChatRepository, require_local_scope},
 };
 use std::sync::Arc;
@@ -133,7 +133,15 @@ struct ScopeCatalog {
     snapshot: Option<CatalogSnapshot>,
     generation: u64,
     loading: Option<Task<()>>,
+    hinted_reload: Option<(LocalEnvironmentAccess, CatalogRead)>,
 }
+
+#[derive(Clone, Copy)]
+pub(super) enum CatalogRead {
+    Cached,
+    Refresh,
+}
+
 pub(super) struct Catalog {
     saved: PreparedRecords,
     scopes: std::collections::HashMap<ChatScope, ScopeCatalog>,
@@ -277,7 +285,7 @@ impl Catalog {
             ScopeCatalog {
                 snapshot: Some(CatalogSnapshot { payload }),
                 generation,
-                loading: None,
+                ..ScopeCatalog::default()
             },
         );
         Ok(())
@@ -303,15 +311,29 @@ impl Catalog {
         scope: ChatScope,
         cx: &mut Context<Runtime>,
     ) -> Result<(), CatalogLoadError> {
+        self.read(scope, CatalogRead::Refresh, cx)
+    }
+
+    fn read(
+        &mut self,
+        scope: ChatScope,
+        read: CatalogRead,
+        cx: &mut Context<Runtime>,
+    ) -> Result<(), CatalogLoadError> {
         let (generation, allocation) = self.reserve(scope.clone(), allocation::WORK_BYTES, cx)?;
         let entry = self.scopes.entry(scope.clone()).or_default();
         entry.generation = generation;
+        entry.hinted_reload = None;
         let repository = self.repository.clone();
         let captured = scope.clone();
         let (complete, loading) = futures::channel::oneshot::channel();
         cx.background_executor()
             .spawn(async move {
-                let rows = CatalogAllocation::check(repository.catalog_in(captured).await);
+                let rows = match read {
+                    CatalogRead::Cached => repository.catalog_cached_in(captured),
+                    CatalogRead::Refresh => repository.catalog_in(captured),
+                };
+                let rows = CatalogAllocation::check(rows.await);
                 // The detached bounded read owns its allocation independently of a
                 // cancelled viewer. An abandoned result drops bytes and proof together.
                 let _ = complete.send((rows, allocation));
@@ -322,11 +344,37 @@ impl Catalog {
                 return;
             };
             let _ = runtime.update(cx, |runtime, cx| {
-                runtime.chats.loaded(scope, generation, rows, allocation);
+                runtime
+                    .chats
+                    .loaded(scope, generation, rows, allocation, cx);
                 cx.notify();
             });
         }));
         Ok(())
+    }
+    pub(super) fn history_changed(
+        &mut self,
+        scope: ChatScope,
+        source: LocalEnvironmentAccess,
+        read: CatalogRead,
+        cx: &mut Context<Runtime>,
+    ) -> Result<(), CatalogLoadError> {
+        if self.closing {
+            return Err(CatalogLoadError::Closed);
+        }
+        if let Some(entry) = self.scopes.get_mut(&scope)
+            && entry.loading.is_some()
+        {
+            if matches!(read, CatalogRead::Cached)
+                && let Some((pending_source, CatalogRead::Refresh)) = &entry.hinted_reload
+                && pending_source.check_current().is_ok()
+            {
+                return Ok(());
+            }
+            entry.hinted_reload = Some((source, read));
+            return Ok(());
+        }
+        self.read(scope, read, cx)
     }
     pub(super) fn complete(
         &mut self,
@@ -334,6 +382,7 @@ impl Catalog {
         generation: u64,
         rows: Result<Vec<ChatSummary>, AgentStorageError>,
         allocation: CatalogAllocation,
+        cx: &mut Context<Runtime>,
     ) {
         if self.closing {
             return;
@@ -344,46 +393,28 @@ impl Catalog {
         if entry.generation != generation {
             return;
         }
-        let (mut rows, error): (Vec<ChatSummary>, _) = match rows {
-            Ok(mut rows) => {
-                rows.retain(|row| {
-                    require_local_scope(&scope, &row.chat_scope()).is_ok() && row.validate().is_ok()
-                });
-                rows.truncate(nocterm_ai::history::MAX_RESTORED);
-                (rows, None)
-            }
-            Err(error) => {
-                tracing::warn!(%error, "could not load agent catalog");
-                (Vec::new(), Some(error))
-            }
-        };
-        if scope == ContextId::General.into()
-            && let Some(prepared) = self.saved.rows()
-        {
-            for row in prepared {
-                rows.retain(|known| known.id != row.id);
-                rows.push(row);
-            }
-            rows.sort_by_key(|row| std::cmp::Reverse((row.pinned, row.updated)));
-            rows.truncate(nocterm_ai::history::MAX_RESTORED);
-        }
-        let allocation = match allocation.finish(&self.admission, &rows, rows.capacity()) {
-            Ok(allocation) => allocation,
-            Err(error) => {
-                entry.loading.take();
-                tracing::warn!(%error, "could not retain catalog metadata");
-                return;
-            }
-        };
-        let payload = Arc::new(CatalogPayload {
-            scope,
-            generation,
-            rows,
-            error,
-            allocation,
-        });
-        entry.snapshot = Some(CatalogSnapshot { payload });
         entry.loading.take();
+        let hinted_reload = entry.hinted_reload.take();
+        let (rows, error) = checked_catalog_rows(&scope, rows, &self.saved);
+        match allocation.finish(&self.admission, &rows, rows.capacity()) {
+            Ok(allocation) => {
+                let payload = Arc::new(CatalogPayload {
+                    scope: scope.clone(),
+                    generation,
+                    rows,
+                    error,
+                    allocation,
+                });
+                entry.snapshot = Some(CatalogSnapshot { payload });
+            }
+            Err(error) => tracing::warn!(%error, "could not retain catalog metadata"),
+        }
+        if let Some((source, read)) = hinted_reload
+            && source.check_current().is_ok()
+            && let Err(error) = self.read(scope, read, cx)
+        {
+            tracing::warn!(%error, "could not refresh changed agent history");
+        }
     }
     pub(super) fn invalidate(&mut self, scope: ChatScope) {
         self.scopes.remove(&scope);
@@ -431,8 +462,40 @@ impl Catalog {
         self.closing = true;
         for entry in self.scopes.values_mut() {
             entry.loading.take();
+            entry.hinted_reload.take();
         }
     }
+}
+
+fn checked_catalog_rows(
+    scope: &ChatScope,
+    rows: Result<Vec<ChatSummary>, AgentStorageError>,
+    saved: &PreparedRecords,
+) -> (Vec<ChatSummary>, Option<AgentStorageError>) {
+    let (mut rows, error): (Vec<ChatSummary>, _) = match rows {
+        Ok(mut rows) => {
+            rows.retain(|row| {
+                require_local_scope(scope, &row.chat_scope()).is_ok() && row.validate().is_ok()
+            });
+            rows.truncate(nocterm_ai::history::MAX_RESTORED);
+            (rows, None)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "could not load agent catalog");
+            (Vec::new(), Some(error))
+        }
+    };
+    if *scope == ContextId::General.into()
+        && let Some(prepared) = saved.rows()
+    {
+        for row in prepared {
+            rows.retain(|known| known.id != row.id);
+            rows.push(row);
+        }
+        rows.sort_by_key(|row| std::cmp::Reverse((row.pinned, row.updated)));
+        rows.truncate(nocterm_ai::history::MAX_RESTORED);
+    }
+    (rows, error)
 }
 
 fn catalog_admission_error(error: HistoryAdmissionError) -> CatalogLoadError {

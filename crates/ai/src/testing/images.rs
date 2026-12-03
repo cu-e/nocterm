@@ -1,7 +1,7 @@
 //! Byte-keyed supplied image evidence; never decodes or infers successful evidence.
 use crate::images::{
-    EncodedPreview, ImageCodecError, ImageFacts, ImageInspector, ImageThumbnailer, InspectedImage,
-    PreviewBounds,
+    DecodedPreviewSource, EncodedPreview, ImageCodecError, ImageFacts, ImageInspector,
+    ImageThumbnailer, InspectedImage, PreviewBounds,
 };
 use std::{
     collections::{HashMap, HashSet},
@@ -18,6 +18,7 @@ struct Script {
     previews: HashMap<Vec<u8>, Result<EncodedPreview, ImageCodecError>>,
     requests: Vec<ImageRequest>,
     replaced: HashSet<Vec<u8>>,
+    reuse_inspected_decode: bool,
 }
 #[derive(Clone, Default)]
 pub struct ScriptedImageCodec {
@@ -48,6 +49,12 @@ impl ScriptedImageCodec {
     pub fn requests(&self) -> Vec<ImageRequest> {
         self.script.lock().expect("image script").requests.clone()
     }
+    pub fn reuse_inspected_decode(&self) {
+        self.script
+            .lock()
+            .expect("image script")
+            .reuse_inspected_decode = true;
+    }
 }
 impl ImageInspector for ScriptedImageCodec {
     fn inspect(&self, bytes: Arc<[u8]>) -> Result<InspectedImage, ImageCodecError> {
@@ -69,6 +76,29 @@ impl ImageInspector for ScriptedImageCodec {
             bytes
         };
         InspectedImage::new(bytes, result?)
+    }
+
+    fn inspect_for_preview(
+        &self,
+        bytes: Arc<[u8]>,
+    ) -> Result<(InspectedImage, Option<Box<dyn DecodedPreviewSource>>), ImageCodecError> {
+        let image = self.inspect(bytes)?;
+        let script = self.script.lock().expect("image script");
+        let decoded = script
+            .reuse_inspected_decode
+            .then(|| script.previews.get(image.bytes().as_ref()))
+            .flatten()
+            .map(|result| {
+                Box::new(SuppliedPreview(result.clone())) as Box<dyn DecodedPreviewSource>
+            });
+        Ok((image, decoded))
+    }
+}
+
+struct SuppliedPreview(Result<EncodedPreview, ImageCodecError>);
+impl DecodedPreviewSource for SuppliedPreview {
+    fn thumbnail(self: Box<Self>, _: PreviewBounds) -> Result<EncodedPreview, ImageCodecError> {
+        self.0
     }
 }
 impl ImageThumbnailer for ScriptedImageCodec {

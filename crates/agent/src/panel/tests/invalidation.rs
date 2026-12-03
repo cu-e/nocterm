@@ -266,7 +266,7 @@ fn late_image_preparation_cannot_cross_chat_or_overwrite_its_draft(cx: &mut Test
         panel.prepare_images(
             async move {
                 receive.await.unwrap();
-                Ok(vec![prompt_image()])
+                Ok(vec![prompt_image()].into())
             },
             cx,
         )
@@ -275,8 +275,8 @@ fn late_image_preparation_cannot_cross_chat_or_overwrite_its_draft(cx: &mut Test
     cx.update(|cx| assert!(f.panel.read(cx).preparing_images()));
     new_chat(&f, cx);
     set_input(&f, "second chat draft", cx);
-    send.send(()).unwrap();
     cx.run_until_parked();
+    assert!(send.send(()).is_err());
     cx.update(|cx| {
         let panel = f.panel.read(cx);
         assert!(!panel.preparing_images());
@@ -395,7 +395,7 @@ async fn ai_off_clears_edit_drafts_stream_and_queue_measurements(cx: &mut TestAp
     .unwrap();
 }
 
-fn count_panel_notifications(
+pub(super) fn count_panel_notifications(
     f: &Fixture,
     cx: &mut TestAppContext,
 ) -> (Rc<Cell<usize>>, gpui_kit::Subscription) {
@@ -447,6 +447,46 @@ fn a_streamed_chunk_draws_in_the_open_chat_without_redrawing_the_whole_panel(
         0,
         "a chunk redraws the chat's regions, not the whole panel"
     );
+}
+
+#[gpui_kit::test]
+fn reopening_history_search_finds_text_streamed_while_closed(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    new_chat(&f, cx);
+    let source = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    source.update(cx, |thread, cx| thread.send("question".into(), cx));
+    cx.run_until_parked();
+    let id = source.entity_id().as_u64();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        replace_textbox("agent-history-search", "new fragment", window, cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("history-thread", id)).is_none());
+        window.click("agent-history", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("agent-history-column").is_none());
+    })
+    .unwrap();
+
+    let session = cx.update(|cx| source.read(cx).session().clone().unwrap());
+    f.events
+        .try_send(AgentEvent::Session(SessionNotice::new(
+            session,
+            SessionUpdate::AgentMessageChunk(Content::text("This is a new fragment.")),
+        )))
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(window.try_find("agent-history-column").is_none());
+        window.click("agent-history", cx);
+        window.draw(cx).clear(cx);
+        assert!(window.find(("history-thread", id)).visible());
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

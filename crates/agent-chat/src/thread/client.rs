@@ -15,7 +15,7 @@ use nocterm_ai::model::ids::{PermissionOptionId, SessionId};
 use nocterm_ai::model::session::{PromptOutcome, SessionNotice, SessionUpdate, StopReason};
 use nocterm_ai::{
     AgentCommands, AgentInfo, BridgeCall, BridgeRejection, TerminalCall, ToolFailure,
-    thread::{Entry, ThreadChange},
+    thread::ThreadChange,
     tool_display::{self, ToolDisplay},
 };
 
@@ -267,8 +267,16 @@ impl AgentThread {
 
     pub fn apply_presented_update(
         &mut self,
-        mut update: SessionUpdate,
+        update: SessionUpdate,
     ) -> Result<ThreadChange, nocterm_ai::history::HistoryCodecError> {
+        self.apply_presented_update_with_row(update)
+            .map(|(change, _)| change)
+    }
+
+    fn apply_presented_update_with_row(
+        &mut self,
+        mut update: SessionUpdate,
+    ) -> Result<(ThreadChange, Option<usize>), nocterm_ai::history::HistoryCodecError> {
         self.tools
             .prepare_displays(self.session.turn(), self.state.entries().len());
         tool_display::strip_provider_meta(&mut update);
@@ -277,7 +285,7 @@ impl AgentThread {
             SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_)
         );
         let change = if self.config.report_control(&update) {
-            ThreadChange::Controls
+            (ThreadChange::Controls, None)
         } else {
             self.state.apply_transcript(update, self.deps.timestamp())?
         };
@@ -374,25 +382,18 @@ impl AgentThread {
         {
             return;
         }
-        let index = match &notification.update {
-            SessionUpdate::ToolCallUpdate(update) => self
-                .state
-                .entries()
-                .iter()
-                .position(|entry| matches!(entry, Entry::Tool(call) if call.id == update.id)),
-            _ => self.state.entries().len().checked_sub(1),
-        };
         let configuration = matches!(
             notification.update,
             SessionUpdate::ConfigOptionUpdate(_) | SessionUpdate::CurrentModeUpdate(_)
         );
-        let change = match self.apply_presented_update(notification.update.clone()) {
-            Ok(change) => change,
-            Err(error) => {
-                self.fail(&error.to_string(), cx);
-                return;
-            }
-        };
+        let (change, index) =
+            match self.apply_presented_update_with_row(notification.update.clone()) {
+                Ok(change) => change,
+                Err(error) => {
+                    self.fail(&error.to_string(), cx);
+                    return;
+                }
+            };
         match change {
             ThreadChange::Transcript => {
                 if let Some(index) = index {

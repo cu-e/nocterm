@@ -61,12 +61,28 @@ impl AgentsHandle {
     }
 
     pub fn get(&self, id: &str, cx: &App) -> Option<AvailableAgent> {
-        self.available(cx).get(id).cloned()
+        let settings = self.settings.setting::<AiSettings>(cx);
+        if !settings.enabled {
+            return None;
+        }
+        AvailableAgents::resolve_one(&self.catalog, settings, id).or_else(|| {
+            let hubs = self.hubs.as_ref()?;
+            let launch = hubs(cx)
+                .into_iter()
+                .find(|launch| launch.id == id && launch.hub.is_some())?;
+            AvailableAgents::default()
+                .with_hub_agents([launch])
+                .get(id)
+                .cloned()
+        })
     }
 
     /// The profile of agent `id`: its own when available, else the catalog's.
     pub fn profile(&self, id: &str, cx: &App) -> Option<AgentProfile> {
-        self.profile_in(&self.available(cx), id)
+        match self.get(id, cx) {
+            Some(agent) => agent.profile().copied(),
+            None => self.catalog.get(id).copied(),
+        }
     }
 
     /// The profile of agent `id` among agents already resolved by [`Self::available`],

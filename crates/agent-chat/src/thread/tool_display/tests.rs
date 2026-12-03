@@ -382,3 +382,152 @@ fn an_execution_completed_before_its_provider_row_binds_the_saved_outcome() {
     };
     assert_eq!(value, json!({"text":"completed before row"}));
 }
+
+#[test]
+fn provider_only_rows_are_not_annotated_and_late_bridge_records_still_bind() {
+    let mut displays = ToolDisplays::default();
+    displays.prepare(1, 0);
+    let mut entries = vec![
+        Entry::Tool(ToolRecord::new("provider", "Provider activity")),
+        row("c1"),
+    ];
+    assert!(normalize(&mut displays, &mut entries).is_empty());
+    assert!(
+        entries.iter().all(
+            |entry| matches!(entry, Entry::Tool(call) if ToolDisplay::from_call(call).is_none())
+        )
+    );
+    displays.records.push(record());
+    assert_eq!(normalize(&mut displays, &mut entries), vec![1]);
+    assert!(matches!(&entries[0], Entry::Tool(call) if ToolDisplay::from_call(call).is_none()));
+    assert!(matches!(&entries[1], Entry::Tool(call) if ToolDisplay::from_call(call).is_some()));
+}
+
+#[test]
+#[ignore = "manual provider-only and bridge reconciliation workload"]
+fn measure_dense_tool_display_reconciliation() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+    let rows = std::env::var("NOCTERM_PROFILE_TOOL_ROWS")
+        .unwrap_or_else(|_| "16000".into())
+        .parse::<usize>()
+        .unwrap();
+    let bridge = std::env::var("NOCTERM_PROFILE_TOOL_BRIDGE").as_deref() == Ok("1");
+    let mut displays = ToolDisplays::default();
+    displays.prepare(1, 0);
+    let mut entries = (0..rows)
+        .map(|index| {
+            Entry::Tool(ToolRecord::new(
+                format!("provider-{index:05}"),
+                "Provider activity",
+            ))
+        })
+        .collect::<Vec<_>>();
+    if bridge {
+        displays.records.push(record());
+        entries.push(row("local"));
+        assert_eq!(normalize(&mut displays, &mut entries), vec![rows]);
+    }
+    let repeats = if bridge { 200 } else { 5_000 };
+    let start = Instant::now();
+    for _ in 0..repeats {
+        assert!(black_box(displays.normalize(black_box(&entries))).is_empty());
+    }
+    let elapsed = start.elapsed();
+    writeln!(
+        std::io::stdout().lock(),
+        "rows={rows} bridge={bridge} repeats={repeats} elapsed_ns={}",
+        elapsed.as_nanos()
+    )
+    .unwrap();
+}
+
+#[test]
+#[ignore = "manual bridge envelope comparison workload"]
+fn measure_bridge_envelope_comparisons() {
+    use std::{hint::black_box, io::Write as _, time::Instant};
+    let rows = std::env::var("NOCTERM_PROFILE_BRIDGE_ROWS")
+        .unwrap_or_else(|_| "2000".into())
+        .parse::<usize>()
+        .unwrap();
+    let payload = std::env::var("NOCTERM_PROFILE_BRIDGE_BYTES")
+        .unwrap_or_else(|_| "1024".into())
+        .parse::<usize>()
+        .unwrap();
+    let records = std::env::var("NOCTERM_PROFILE_BRIDGE_RECORDS")
+        .unwrap_or_else(|_| "1".into())
+        .parse::<usize>()
+        .unwrap();
+    let mut displays = ToolDisplays::default();
+    displays.prepare(1, 0);
+    let mut entries = (0..rows)
+        .map(|i| {
+            let arguments = json!({"index":i,"fixture":"x".repeat(payload)});
+            if i < records {
+                displays.record_raw(
+                    "nocterm-3".into(),
+                    ("fixture".into(), arguments.clone()),
+                    ToolDisplay::requested("fixture".into(), arguments.clone()),
+                );
+            }
+            Entry::Tool(
+                ToolRecord::new(format!("row-{i:05}"), "mcp.nocterm-3.fixture")
+                    .raw_input(arguments),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        normalize(&mut displays, &mut entries),
+        (0..records).collect::<Vec<_>>()
+    );
+    let repeats = 100;
+    let start = Instant::now();
+    for _ in 0..repeats {
+        assert!(black_box(displays.normalize(black_box(&entries))).is_empty());
+    }
+    let elapsed = start.elapsed();
+    writeln!(
+        std::io::stdout().lock(),
+        "rows={rows} bytes={payload} records={records} repeats={repeats} elapsed_ns={}",
+        elapsed.as_nanos()
+    )
+    .unwrap();
+}
+
+#[test]
+fn an_already_annotated_matching_row_still_makes_an_unbound_request_ambiguous() {
+    let mut displays = ToolDisplays::default();
+    displays.prepare(1, 0);
+    let mut entries = vec![row("annotated"), row("new")];
+    let Entry::Tool(call) = &mut entries[0] else {
+        unreachable!()
+    };
+    let bridge = record();
+    bridge.display.attach(call);
+    displays.records.push(bridge);
+    assert!(normalize(&mut displays, &mut entries).is_empty());
+    let Entry::Tool(new) = &entries[1] else {
+        unreachable!()
+    };
+    assert!(ToolDisplay::from_call(new).is_none());
+}
+
+#[test]
+fn a_bound_id_and_a_different_matching_row_revoke_the_destination_even_after_input_changes() {
+    let mut displays = ToolDisplays::default();
+    displays.prepare(1, 0);
+    displays.records.push(record());
+    let mut entries = vec![row("bound")];
+    assert_eq!(normalize(&mut displays, &mut entries), vec![0]);
+    let Entry::Tool(call) = &mut entries[0] else {
+        unreachable!()
+    };
+    call.raw_input = Some(json!({"unrelated":true}));
+    entries.push(row("other"));
+    assert_eq!(normalize(&mut displays, &mut entries), vec![0]);
+    let Entry::Tool(call) = &entries[0] else {
+        unreachable!()
+    };
+    let display = ToolDisplay::from_call(call).unwrap();
+    assert!(display.destination.is_none());
+    assert_eq!(display.arguments["command"], "echo hello");
+}

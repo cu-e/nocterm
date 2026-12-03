@@ -17,6 +17,7 @@ use std::hash::{Hash, Hasher};
 pub(super) enum PartKind {
     Transcript,
     Footer,
+    Queue,
 }
 
 pub(super) struct PanelPart {
@@ -48,6 +49,7 @@ pub(super) struct PanelParts {
     transcript: Entity<PanelPart>,
     history: Entity<HistoryPart>,
     footer: Entity<PanelPart>,
+    queue: Entity<PanelPart>,
     transcript_seen: Option<u64>,
     history_seen: Option<u64>,
 }
@@ -60,6 +62,7 @@ impl PanelParts {
         };
         let transcript = part(PartKind::Transcript);
         let footer = part(PartKind::Footer);
+        let queue = part(PartKind::Queue);
         let history = cx.new(|_| HistoryPart {
             panel,
             viewport: HistoryViewport::default(),
@@ -68,6 +71,7 @@ impl PanelParts {
             transcript,
             history,
             footer,
+            queue,
             transcript_seen: None,
             history_seen: None,
         }
@@ -103,16 +107,26 @@ impl PanelParts {
                 .into_any_element()
         }
     }
+    /// Keep a static queue available to the status animation's footer redraws.
+    pub(super) fn queue(&self) -> impl IntoElement + use<> {
+        self.queue
+            .clone()
+            .cached_to_content(StyleRefinement::default().w_full())
+    }
     /// Redraws the cached regions: the panel's state changed in a way only it knows.
     pub(super) fn invalidate(&self, cx: &mut App) {
         self.transcript.update(cx, |_, cx| cx.notify());
         self.invalidate_history(cx);
-        self.footer.update(cx, |_, cx| cx.notify());
+        self.notify(PartKind::Footer, cx);
     }
     pub(super) fn notify(&self, kind: PartKind, cx: &mut App) {
         let part = match kind {
             PartKind::Transcript => &self.transcript,
-            PartKind::Footer => &self.footer,
+            PartKind::Footer => {
+                self.queue.update(cx, |_, cx| cx.notify());
+                &self.footer
+            }
+            PartKind::Queue => &self.queue,
         };
         part.update(cx, |_, cx| cx.notify());
     }
@@ -150,6 +164,7 @@ pub(super) fn transcript_stamp(thread: &crate::thread::AgentThread) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     let transcript = thread.transcript();
     (
+        thread.document().transcript_generation(),
         transcript.entries.len(),
         thread.session_generating(),
         thread.session_accepts_updates(),

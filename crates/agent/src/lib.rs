@@ -17,7 +17,9 @@
 //! Owns: panel views and presentation state, the panel's ChatRoster, WorkspaceSeat (the
 //! ChatWorkspace over an original surface and exact ChatKey) and WorkspaceSignIn (the SignInTerminal over the
 //! host's TerminalAuthOpener).
-//! Image previews retain immutable source identity with a 64 MiB source/PNG/RGBA budget and at most 32 cached entries.
+//! Image previews reserve source identities without holding their encoded bytes after decoding.
+//! The 64 MiB working and residency budget and 32-entry limit apply to the preview cache.
+//! It releases rendered images on eviction.
 //! Preparation and preview decoding share four physical work permits across windows, retained through actual background work.
 //! Does not own: chats, sessions and tools (nocterm-agent-chat), ACP transport, connection
 //! admission, filesystem storage or image decoding.

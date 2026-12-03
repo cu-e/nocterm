@@ -1,4 +1,4 @@
-//! Exact compact JSON byte count without allocating the encoded payload.
+//! Exact compact JSON length and conservative retained size without encoding the payload.
 use serde::{
     Serialize,
     ser::{self, SerializeMap, SerializeSeq, SerializeStruct},
@@ -6,14 +6,20 @@ use serde::{
 use std::io;
 
 pub(super) fn encoded_len(value: &impl Serialize) -> Result<usize, serde_json::Error> {
-    let mut counter = Counter(0, 0);
+    let mut counter = Counter {
+        encoded: Some(0),
+        structural: 0,
+    };
     value.serialize(&mut counter)?;
-    Ok(counter.0)
+    Ok(counter.encoded.expect("encoded counting is enabled"))
 }
 pub(super) fn structural_size(value: &impl Serialize) -> Result<usize, serde_json::Error> {
-    let mut counter = Counter(0, 0);
+    let mut counter = Counter {
+        encoded: None,
+        structural: 0,
+    };
     value.serialize(&mut counter)?;
-    Ok(counter.1)
+    Ok(counter.structural)
 }
 /// Examine sixteen bytes at once; ordinary UTF-8 and base64 need no escaping.
 fn string_len(text: &str) -> usize {
@@ -41,7 +47,23 @@ fn string_len(text: &str) -> usize {
     }
     length + remainder.iter().copied().map(extra).sum::<usize>()
 }
-struct Counter(usize, usize);
+struct Counter {
+    encoded: Option<usize>,
+    structural: usize,
+}
+impl Counter {
+    fn add_encoded(&mut self, bytes: usize) {
+        if let Some(encoded) = &mut self.encoded {
+            *encoded += bytes;
+        }
+    }
+
+    fn add_encoded_string(&mut self, text: &str, framing: usize) {
+        if let Some(encoded) = &mut self.encoded {
+            *encoded += string_len(text) + framing;
+        }
+    }
+}
 struct Compound<'a> {
     counter: &'a mut Counter,
     first: bool,
@@ -52,19 +74,21 @@ impl Compound<'_> {
         if self.first {
             self.first = false;
         } else {
-            self.counter.0 += 1;
+            self.counter.add_encoded(1);
         }
     }
     fn finish(self) -> Result<(), serde_json::Error> {
-        self.counter.0 += self.close;
+        self.counter.add_encoded(self.close);
         Ok(())
     }
 }
 macro_rules! number {
     ($name:ident, $ty:ty) => {
         fn $name(self, value: $ty) -> Result<(), Self::Error> {
-            self.1 += 512;
-            self.0 += serde_json::to_string(&value)?.len();
+            self.structural += 512;
+            if let Some(encoded) = &mut self.encoded {
+                *encoded += serde_json::to_string(&value)?.len();
+            }
             Ok(())
         }
     };
@@ -80,8 +104,8 @@ impl<'a> ser::Serializer for &'a mut Counter {
     type SerializeStruct = Compound<'a>;
     type SerializeStructVariant = Compound<'a>;
     fn serialize_bool(self, value: bool) -> Result<(), Self::Error> {
-        self.1 += 512;
-        self.0 += if value { 4 } else { 5 };
+        self.structural += 512;
+        self.add_encoded(if value { 4 } else { 5 });
         Ok(())
     }
     number!(serialize_i8, i8);
@@ -100,8 +124,8 @@ impl<'a> ser::Serializer for &'a mut Counter {
         self.serialize_str(value.encode_utf8(&mut [0; 4]))
     }
     fn serialize_str(self, value: &str) -> Result<(), Self::Error> {
-        self.1 += 512 + value.len() * 2;
-        self.0 += string_len(value);
+        self.structural += 512 + value.len() * 2;
+        self.add_encoded_string(value, 0);
         Ok(())
     }
     fn serialize_bytes(self, value: &[u8]) -> Result<(), Self::Error> {
@@ -118,8 +142,8 @@ impl<'a> ser::Serializer for &'a mut Counter {
         value.serialize(self)
     }
     fn serialize_unit(self) -> Result<(), Self::Error> {
-        self.1 += 512;
-        self.0 += 4;
+        self.structural += 512;
+        self.add_encoded(4);
         Ok(())
     }
     fn serialize_unit_struct(self, _: &'static str) -> Result<(), Self::Error> {
@@ -147,13 +171,13 @@ impl<'a> ser::Serializer for &'a mut Counter {
         variant: &'static str,
         value: &T,
     ) -> Result<(), Self::Error> {
-        self.1 += 1536 + variant.len() * 2;
-        self.0 += string_len(variant) + 3;
+        self.structural += 1536 + variant.len() * 2;
+        self.add_encoded_string(variant, 3);
         value.serialize(self)
     }
     fn serialize_seq(self, _: Option<usize>) -> Result<Compound<'a>, Self::Error> {
-        self.1 += 512;
-        self.0 += 1;
+        self.structural += 512;
+        self.add_encoded(1);
         Ok(Compound {
             counter: self,
             first: true,
@@ -177,8 +201,8 @@ impl<'a> ser::Serializer for &'a mut Counter {
         variant: &'static str,
         _: usize,
     ) -> Result<Compound<'a>, Self::Error> {
-        self.1 += 1536 + variant.len() * 2;
-        self.0 += string_len(variant) + 3;
+        self.structural += 1536 + variant.len() * 2;
+        self.add_encoded_string(variant, 3);
         Ok(Compound {
             counter: self,
             first: true,
@@ -186,8 +210,8 @@ impl<'a> ser::Serializer for &'a mut Counter {
         })
     }
     fn serialize_map(self, _: Option<usize>) -> Result<Compound<'a>, Self::Error> {
-        self.1 += 512;
-        self.0 += 1;
+        self.structural += 512;
+        self.add_encoded(1);
         Ok(Compound {
             counter: self,
             first: true,
@@ -204,8 +228,8 @@ impl<'a> ser::Serializer for &'a mut Counter {
         variant: &'static str,
         _: usize,
     ) -> Result<Compound<'a>, Self::Error> {
-        self.1 += 1536 + variant.len() * 2;
-        self.0 += string_len(variant) + 3;
+        self.structural += 1536 + variant.len() * 2;
+        self.add_encoded_string(variant, 3);
         Ok(Compound {
             counter: self,
             first: true,
@@ -240,8 +264,7 @@ impl SerializeMap for Compound<'_> {
     type Error = serde_json::Error;
     fn serialize_key<T: ?Sized + Serialize>(&mut self, key: &T) -> Result<(), Self::Error> {
         self.comma();
-        let old = self.counter.0;
-        self.counter.0 += match serde_json::to_value(key)? {
+        let encoded_key = match serde_json::to_value(key)? {
             serde_json::Value::String(text) => string_len(&text),
             serde_json::Value::Number(number) => number.to_string().len() + 2,
             serde_json::Value::Bool(value) => {
@@ -256,8 +279,10 @@ impl SerializeMap for Compound<'_> {
                     "invalid JSON map key",
                 )));
             }
-        } + 1;
-        self.counter.1 += 512 + self.counter.0.saturating_sub(old + 3) * 2;
+        };
+        // Map keys retain the existing conservative charge for the escaped spelling.
+        self.counter.structural += 512 + encoded_key.saturating_sub(2) * 2;
+        self.counter.add_encoded(encoded_key + 1);
         Ok(())
     }
     fn serialize_value<T: ?Sized + Serialize>(&mut self, value: &T) -> Result<(), Self::Error> {
@@ -276,8 +301,8 @@ impl SerializeStruct for Compound<'_> {
         value: &T,
     ) -> Result<(), Self::Error> {
         self.comma();
-        self.counter.1 += 512 + key.len() * 2;
-        self.counter.0 += string_len(key) + 1;
+        self.counter.structural += 512 + key.len() * 2;
+        self.counter.add_encoded_string(key, 1);
         value.serialize(&mut *self.counter)
     }
     fn end(self) -> Result<(), Self::Error> {
@@ -301,6 +326,26 @@ impl ser::SerializeStructVariant for Compound<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn retained_size_charges_value_lengths_and_escaped_map_keys() {
+        use std::collections::BTreeMap;
+        let key = "界\u{0000}\n";
+        let value = "x\u{0000}\n\\";
+        assert_eq!(structural_size(&value).unwrap(), 512 + value.len() * 2);
+
+        let record = BTreeMap::from([(key, value)]);
+        let escaped_key = "界\\u0000\\n";
+        assert_eq!(
+            structural_size(&record).unwrap(),
+            3 * 512 + (escaped_key.len() + value.len()) * 2
+        );
+        assert_eq!(
+            encoded_len(&record).unwrap(),
+            serde_json::to_vec(&record).unwrap().len()
+        );
+        assert!(structural_size(&BTreeMap::from([([1, 2], false)])).is_err());
+    }
+
     #[test]
     fn unicode_control_bytes_and_every_chunk_boundary_match_json() {
         for length in 0..80 {

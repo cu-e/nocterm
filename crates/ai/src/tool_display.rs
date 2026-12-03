@@ -1,6 +1,8 @@
 //! Client-owned presentation of requested Nocterm operations. This is saved with
 //! the transcript so a later profile rename or reconnect cannot rewrite history.
-use serde::{Deserialize, Serialize};
+use std::borrow::{Borrow, Cow};
+
+use serde::{Deserialize, Serialize, de::IgnoredAny};
 use serde_json::{Value, json};
 
 use crate::{
@@ -15,24 +17,27 @@ pub const META_KEY: &str = "nocterm/tool-display";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub enum ToolOutcome {
+pub enum ToolOutcome<Text = String, Payload = Value> {
     Pending,
-    Ok(Value),
-    Err(String),
+    Ok(Payload),
+    Err(Text),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ToolDisplay {
+pub struct ToolDisplay<Text = String, Payload = Value> {
     pub version: u8,
-    pub tool: String,
-    pub arguments: Value,
-    pub destination: Option<String>,
+    pub tool: Text,
+    pub arguments: Payload,
+    pub destination: Option<Text>,
     #[serde(default)]
     pub redacted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome: Option<ToolOutcome>,
+    pub outcome: Option<ToolOutcome<Text, Payload>>,
 }
+
+/// Read-only projection of saved metadata; ordinary V2 payloads stay in the record.
+pub type ToolDisplayView<'a> = ToolDisplay<Cow<'a, str>, Cow<'a, Value>>;
 
 impl ToolDisplay {
     pub fn new(call: &TerminalCall, destination: Option<String>) -> Self {
@@ -76,11 +81,16 @@ impl ToolDisplay {
             .then_some(display)
     }
 
-    /// Display data has already been validated before execution. Redaction can
-    /// expand its text beyond execution limits, so only deserialize its shape.
-    /// Never pass this request back to an executor.
-    pub fn display_request(&self) -> Option<TerminalCall> {
-        deserialize(&self.tool, self.arguments.clone())
+    /// Borrow saved presentation data without copying the opposite payload.
+    /// Legacy and unusual JSON representations retain the owned decoding semantics.
+    pub fn view(call: &ToolRecord) -> Option<ToolDisplayView<'_>> {
+        let value = call.meta.as_ref()?.get(META_KEY)?;
+        borrowed_view(value).or_else(|| Self::from_call(call).map(owned_view))
+    }
+
+    /// Whether the saved annotation is valid without projecting its payload.
+    pub fn has_valid_metadata(call: &ToolRecord) -> bool {
+        header_fields(call).is_some()
     }
 
     pub fn redact(&mut self) {
@@ -111,21 +121,106 @@ impl ToolDisplay {
     }
 }
 
+impl<Text: AsRef<str>, Payload: Borrow<Value>> ToolDisplay<Text, Payload> {
+    /// Display data has already been validated before execution. Redaction can
+    /// expand its text beyond execution limits, so only deserialize its shape.
+    /// Never pass this request back to an executor.
+    pub fn display_request(&self) -> Option<TerminalCall> {
+        deserialize(self.tool.as_ref(), self.arguments.borrow().clone())
+    }
+}
+
+fn borrowed_view(value: &Value) -> Option<ToolDisplayView<'_>> {
+    let shape = ToolDisplay::<&str, IgnoredAny>::deserialize(value).ok()?;
+    if shape.version != 2 || !value.is_object() || contains_serde_marker(value) {
+        return None;
+    }
+    let outcome = match shape.outcome {
+        Some(ToolOutcome::Pending) => Some(ToolOutcome::Pending),
+        Some(ToolOutcome::Ok(_)) => Some(ToolOutcome::Ok(Cow::Borrowed(
+            value.get("outcome")?.get("Ok")?,
+        ))),
+        Some(ToolOutcome::Err(error)) => Some(ToolOutcome::Err(Cow::Borrowed(error))),
+        None => None,
+    };
+    Some(ToolDisplay {
+        version: shape.version,
+        tool: Cow::Borrowed(shape.tool),
+        arguments: Cow::Borrowed(value.get("arguments")?),
+        destination: shape.destination.map(Cow::Borrowed),
+        redacted: shape.redacted,
+        outcome,
+    })
+}
+
+fn owned_view<'a>(display: ToolDisplay) -> ToolDisplayView<'a> {
+    ToolDisplay {
+        version: display.version,
+        tool: Cow::Owned(display.tool),
+        arguments: Cow::Owned(display.arguments),
+        destination: display.destination.map(Cow::Owned),
+        redacted: display.redacted,
+        outcome: display.outcome.map(|outcome| match outcome {
+            ToolOutcome::Pending => ToolOutcome::Pending,
+            ToolOutcome::Ok(value) => ToolOutcome::Ok(Cow::Owned(value)),
+            ToolOutcome::Err(error) => ToolOutcome::Err(Cow::Owned(error)),
+        }),
+    }
+}
+
 pub fn operation(tool: &str) -> &'static str {
     crate::tools::catalog::get(tool).map_or("Tool", |spec| spec.label)
 }
 
 mod identity;
 pub use identity::{
-    bridge_server_name, envelope, fallback_tool, raw_envelope, requested_arguments, requested_call,
+    RawEnvelope, bridge_server_name, envelope, fallback_tool, raw_envelope, requested_arguments,
+    requested_call,
 };
 
+/// Decode the same strict wire schema while borrowing only header text and
+/// skipping arbitrary JSON payloads. Legacy version one still requires the
+/// same typed argument shape validation as the owned projection.
+fn header_fields(call: &ToolRecord) -> Option<(&str, Option<&str>)> {
+    let value = call.meta.as_ref()?.get(META_KEY)?;
+    let display = ToolDisplay::<&str, IgnoredAny>::deserialize(value).ok()?;
+    let valid = match display.version {
+        2 if !contains_serde_marker(value) => true,
+        1 | 2 => ToolDisplay::from_call(call).is_some(),
+        _ => false,
+    };
+    valid.then_some((display.tool, display.destination))
+}
+
+// serde_json can interpret its private marker maps specially when a Value
+// is deserialized into another Value. Keep the owned validation for these
+// rare shapes instead of treating an ignored payload as automatically valid.
+fn contains_serde_marker(value: &Value) -> bool {
+    match value {
+        Value::Object(map) => {
+            map.keys().next().is_some_and(|key| {
+                matches!(
+                    key.as_str(),
+                    "$serde_json::private::RawValue" | "$serde_json::private::Number"
+                )
+            }) || map.values().any(contains_serde_marker)
+        }
+        Value::Array(values) => values.iter().any(contains_serde_marker),
+        _ => false,
+    }
+}
+
 pub fn header(call: &ToolRecord) -> String {
-    let title = ToolDisplay::from_call(call)
-        .map(|display| display.title())
-        .or_else(|| fallback_tool(call).map(|tool| format!("Nocterm · {}", operation(tool))))
-        .unwrap_or_else(|| call.title.clone());
-    format!("{title} · {}", status_name(call.status))
+    let status = status_name(call.status);
+    if let Some((tool, destination)) = header_fields(call) {
+        let label = operation(tool);
+        let destination = destination.unwrap_or("Nocterm");
+        format!("{destination} · {label} · {status}")
+    } else if let Some(tool) = fallback_tool(call) {
+        format!("Nocterm · {} · {status}", operation(tool))
+    } else {
+        format!("{} · {status}", call.title)
+    }
 }
 
 /// The status as it has always been shown in a row header.
