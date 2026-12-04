@@ -117,11 +117,10 @@ pub(crate) async fn establish(
     request: &ConnectRequest,
     relay: Option<Arc<dyn RelayDialer>>,
     driver: &SessionDriver,
-    observed: &Arc<Mutex<Observed>>,
-) -> Result<(Handle<Client>, Route), SessionError> {
+) -> Result<(Handle<Client>, Route, Arc<Mutex<Observed>>), SessionError> {
     let mut route = Route::new(relay);
-    match extend(&mut route, config, request, driver, observed).await {
-        Ok(handle) => Ok((handle, route)),
+    match extend(&mut route, config, request, driver).await {
+        Ok((handle, observed)) => Ok((handle, route, observed)),
         Err(error) => {
             route.close().await;
             Err(error)
@@ -134,20 +133,18 @@ async fn extend(
     config: &SshConfig,
     request: &ConnectRequest,
     driver: &SessionDriver,
-    observed: &Arc<Mutex<Observed>>,
-) -> Result<Handle<Client>, SessionError> {
+) -> Result<(Handle<Client>, Arc<Mutex<Observed>>), SessionError> {
     for (index, jump) in request.jumps.iter().enumerate() {
         let login = Login::jump(index, jump);
-        let hop_observed = Arc::new(Mutex::new(Observed::default()));
-        let handle = link(route, &login, config, request, driver, &hop_observed).await?;
+        let (handle, observed) = link(route, &login, config, request, driver).await?;
         route.hops.push(Hop {
             handle,
-            observed: hop_observed,
+            observed,
             target: jump.target.clone(),
         });
     }
     let login = Login::destination(request);
-    link(route, &login, config, request, driver, observed).await
+    link(route, &login, config, request, driver).await
 }
 
 /// One step: reach the host, verify its key, sign in.
@@ -157,39 +154,49 @@ async fn link(
     config: &SshConfig,
     request: &ConnectRequest,
     driver: &SessionDriver,
-    observed: &Arc<Mutex<Observed>>,
-) -> Result<Handle<Client>, SessionError> {
+) -> Result<(Handle<Client>, Arc<Mutex<Observed>>), SessionError> {
     let own = |error| match login.hop() {
         Some(hop) => at_hop(hop.index, &hop.target, error),
         None => error,
     };
-    let host_keys = login::load_host_keys(config, login.target())
-        .await
-        .map_err(own)?;
-    driver
-        .emit(Event::Connecting(ConnectStage::Connecting {
-            hop: login.hop().map(|hop| hop.index),
-        }))
-        .await;
-    let mut handle = reach(route, login, &host_keys, request, observed, driver)
-        .await
-        .map_err(|fault| match fault {
-            Fault::Own(error) => own(error),
-            Fault::Forward(error) => forward_fault(route, error),
-        })?;
-    login::verify_host(&handle, login, host_keys, driver, observed)
-        .await
-        .map_err(own)?;
+    // A server can expire its pending authentication while the user is answering.
+    // Reopen this same route step once, with fresh observations and verification.
+    // The expired question is discarded; authentication asks its new questions.
+    let mut retried = false;
+    loop {
+        let observed = Arc::new(Mutex::new(Observed::default()));
+        let host_keys = login::load_host_keys(config, login.target())
+            .await
+            .map_err(own)?;
+        driver
+            .emit(Event::Connecting(ConnectStage::Connecting {
+                hop: login.hop().map(|hop| hop.index),
+            }))
+            .await;
+        let mut handle = reach(route, login, &host_keys, request, &observed, driver)
+            .await
+            .map_err(|fault| match fault {
+                Fault::Own(error) => own(error),
+                Fault::Forward(error) => forward_fault(route, error),
+            })?;
+        login::verify_host(&handle, login, host_keys, driver, &observed)
+            .await
+            .map_err(own)?;
 
-    driver
-        .emit(Event::Connecting(ConnectStage::Authenticating {
-            hop: login.hop().map(|hop| hop.index),
-        }))
-        .await;
-    auth::authenticate(&mut handle, login, config, driver)
-        .await
-        .map_err(own)?;
-    Ok(handle)
+        driver
+            .emit(Event::Connecting(ConnectStage::Authenticating {
+                hop: login.hop().map(|hop| hop.index),
+            }))
+            .await;
+        match auth::authenticate(&mut handle, login, config, driver).await {
+            Ok(()) => return Ok((handle, observed)),
+            Err(auth::AuthError::ExpiredPrompt) if !retried => retried = true,
+            Err(auth::AuthError::Session(error)) => return Err(own(error)),
+            Err(error @ auth::AuthError::ExpiredPrompt) => {
+                return Err(own(SessionError::ConnectionLost(error.to_string())));
+            }
+        }
+    }
 }
 
 /// Opens the stream to the host and runs the handshake over it.

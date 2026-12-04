@@ -71,17 +71,16 @@ async fn session(
     fs_requests: FsRequests,
     exec_requests: ExecRequests,
 ) -> CloseReason {
-    let observed = Arc::new(Mutex::new(Observed::default()));
     let mut size = request.size;
 
     // Until the shell runs, the only commands that matter are a new size to
     // start it with and the user giving up.
     let established = tokio::select! {
         () = driver.closed() => return CloseReason::ClosedByUser,
-        result = route::establish(config, request, relay, driver, &observed) => result,
+        result = route::establish(config, request, relay, driver) => result,
         () = closed_while_connecting(driver, &mut size) => return CloseReason::ClosedByUser,
     };
-    let (handle, route) = match established {
+    let (handle, route, observed) = match established {
         Ok(established) => established,
         Err(error) => return CloseReason::Failed(error),
     };
