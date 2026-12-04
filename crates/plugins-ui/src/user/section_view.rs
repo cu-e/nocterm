@@ -1,4 +1,4 @@
-//! How the User section looks: the head (the switch, install and the folder, the consent), the
+//! How the User section looks: the header with the permission switch and add action, the
 //! rows of the installed plugins and the detail of the selected one. The Plugins page draws each
 //! part in its place ([`UserPart`]); on its own the section draws them one under the other.
 
@@ -18,7 +18,7 @@ use nocterm_plugin_model::PluginId;
 use nocterm_ui::{IconName, form};
 
 use super::{
-    consent_view::consent_dialog,
+    install_view,
     port::{RowState, UserPluginRow, describe},
     section::{FoldedList, UserPluginsSection},
     switch_view,
@@ -32,8 +32,10 @@ const FOLDED_LINES: usize = 3;
 /// A part of the section that the Plugins page draws in its own place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UserPart {
-    /// Above the plugin list: the switch, install and the plugins folder, notices, the consent.
+    /// Above the plugin list: the permission switch, notices and the add action.
     Head,
+    /// Inside the installation dialog: the package sources and consent.
+    Install,
     /// In the plugin list: one row per installed plugin, each marked External.
     Rows,
     /// Beside the list: the selected plugin and the audit log.
@@ -64,6 +66,7 @@ pub(super) fn part(
 ) -> AnyElement {
     let drawn = match part {
         UserPart::Head => Some(head(section, cx)),
+        UserPart::Install => Some(install_view::body(section, cx)),
         UserPart::Rows => rows(section, cx),
         UserPart::Detail => selected_detail(section, cx),
     };
@@ -71,199 +74,56 @@ pub(super) fn part(
 }
 
 fn head(section: &UserPluginsSection, cx: &mut Context<UserPluginsSection>) -> AnyElement {
-    let loaded = section.loaded();
     v_flex()
         .id("user-plugins-head")
         .test_support()
         .w_full()
         .gap_2()
-        .child(form::page_header(
-            "External plugins",
-            Some(
-                "Plugins you install from a file. Their publishers are not verified, and they \
-                 can only do what you allow here."
-                    .into(),
-            ),
-            cx,
-        ))
-        .children(switch_view::switch_row(section, cx))
-        .children(switch_view::explanation(section, cx))
-        .child(install_row(section, loaded, cx))
-        .children(folder_listing(section, loaded, cx))
-        .children(dev_banner(section, cx))
-        .children(
-            section
-                .notice()
-                .cloned()
-                .or_else(|| section.manager_error(cx))
-                .map(|notice| {
-                    div()
-                        .id("user-notice")
-                        .aria_label(notice.clone())
-                        .test_support()
-                        .child(form::error_text(notice.clone(), cx))
-                }),
-        )
-        .children(
-            section
-                .consent()
-                .filter(|_| loaded)
-                .map(|consent| consent_dialog(section, consent, cx)),
-        )
-        .into_any_element()
-}
-
-/// Install a plugin from a file and open the plugins folder. In a run that holds the plugins the
-/// folder still opens, and the install button says what to do first.
-fn install_row(
-    section: &UserPluginsSection,
-    loaded: bool,
-    cx: &mut Context<UserPluginsSection>,
-) -> AnyElement {
-    let install = Button::new("user-install")
-        .small()
-        .outline()
-        .label("Install plugin…")
-        .disabled(!loaded || section.consent().is_some())
-        .on_click(cx.listener(|section, _, window, cx| {
-            section.choose_file(window, cx);
-        }));
-    v_flex()
-        .gap_1()
         .child(
             h_flex()
-                .id("user-install-row")
-                .test_support()
-                .gap_2()
-                .child(install)
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(div().flex_1().min_w_0().child(form::page_header(
+                    "Plugins",
+                    Some("Manage built-in and external plugins.".into()),
+                    cx,
+                )))
                 .child(
-                    Button::new("user-open-folder")
+                    Button::new("user-add-plugin")
                         .small()
-                        .ghost()
-                        .label("Open plugins folder")
-                        .on_click(cx.listener(|section, _, _, cx| section.open_folder(cx))),
-                ),
-        )
-        .when(!loaded, |row| {
-            row.child(
-                div()
-                    .id("user-install-held")
-                    .aria_label(
-                        "Allow external plugins above and restart Nocterm to install plugins.",
-                    )
-                    .test_support()
-                    .child(form::note(
-                        "Allow external plugins above and restart Nocterm to install plugins. \
-                         Files you put in the plugins folder are offered here then.",
-                        cx,
-                    )),
-            )
-        })
-        .children(
-            section
-                .folder()
-                .error()
-                .cloned()
-                .map(|error| form::error_text(error, cx)),
-        )
-        .into_any_element()
-}
-
-/// The plugin files in the plugins folder, each with a button that installs it through the
-/// consent. Shown only in a run that loads user plugins.
-fn folder_listing(
-    section: &UserPluginsSection,
-    loaded: bool,
-    cx: &mut Context<UserPluginsSection>,
-) -> Option<AnyElement> {
-    let found = section.folder().found();
-    if !loaded || found.is_empty() || section.consent().is_some() {
-        return None;
-    }
-    let rows = found.iter().enumerate().map(|(index, path)| {
-        let name = path.file_name().map_or_else(
-            || path.to_string_lossy().into_owned(),
-            |name| name.to_string_lossy().into_owned(),
-        );
-        let location = path.to_string_lossy().into_owned();
-        h_flex()
-            .id(("user-folder-file", index))
-            .aria_label(SharedString::from(name.clone()))
-            .test_support()
-            .w_full()
-            .gap_2()
-            .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
-            .child(
-                Button::new(("user-folder-install", index))
-                    .small()
-                    .outline()
-                    .label("Install…")
-                    .on_click(cx.listener(move |section, _, window, cx| {
-                        section.begin_install(&location, window, cx);
-                    })),
-            )
-            .into_any_element()
-    });
-    Some(
-        v_flex()
-            .id("user-folder")
-            .aria_label("In your plugins folder")
-            .test_support()
-            .w_full()
-            .gap_1()
-            .child(
-                div()
-                    .text_sm()
-                    .font_semibold()
-                    .child("In your plugins folder"),
-            )
-            .children(rows)
-            .into_any_element(),
-    )
-}
-
-/// The banner of a developer session: the plugin and settings are not saved, and one button
-/// loads the file under test through the same consent as any other package.
-fn dev_banner(
-    section: &UserPluginsSection,
-    cx: &mut Context<UserPluginsSection>,
-) -> Option<AnyElement> {
-    let location = section.dev_location(cx)?;
-    let name = std::path::Path::new(&location).file_name().map_or_else(
-        || location.clone(),
-        |name| name.to_string_lossy().into_owned(),
-    );
-    Some(
-        v_flex()
-            .id("user-dev")
-            .aria_label("Developer session")
-            .test_support()
-            .w_full()
-            .gap_1()
-            .p_3()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius)
-            .child(
-                div()
-                    .text_sm()
-                    .font_semibold()
-                    .child("Developer session \u{2014} the plugin and settings are not saved"),
-            )
-            .child(
-                div().child(
-                    Button::new("user-dev-load")
-                        .small()
-                        .outline()
-                        .label(format!("Load {name}"))
-                        .disabled(section.consent().is_some())
-                        .on_click(cx.listener(move |section, _, window, cx| {
-                            section.begin_install(&location, window, cx);
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label("Add plugin…")
+                        .disabled(section.busy() || section.install_dialog_open())
+                        .on_click(cx.listener(|section, _, window, cx| {
+                            section.open_install_dialog(window, cx);
                         })),
                 ),
+        )
+        .children(switch_view::switch_row(section, cx))
+        .children(switch_view::explanation(section, cx))
+        .when(!section.install_dialog_open(), |head| {
+            head.children(
+                section
+                    .notice()
+                    .cloned()
+                    .or_else(|| section.manager_error(cx))
+                    .map(|notice| {
+                        div()
+                            .id("user-notice")
+                            .aria_label(notice.clone())
+                            .test_support()
+                            .child(if section.busy() {
+                                form::note(notice, cx)
+                            } else {
+                                form::error_text(notice, cx)
+                            })
+                    }),
             )
-            .into_any_element(),
-    )
+        })
+        .into_any_element()
 }
 
 /// The rows of the installed plugins, in a run that loads them.

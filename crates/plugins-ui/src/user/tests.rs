@@ -243,6 +243,7 @@ struct Fixture {
 struct FakeFolder {
     files: std::sync::Mutex<Vec<std::path::PathBuf>>,
     prepared: std::sync::atomic::AtomicUsize,
+    listed: std::sync::atomic::AtomicUsize,
 }
 
 /// The folder of a test cannot be made: opening it in a file manager is the platform's.
@@ -258,6 +259,8 @@ impl PluginsFolder for FakeFolder {
     }
 
     fn packages(&self) -> Result<Vec<std::path::PathBuf>, FolderError> {
+        self.listed
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(self.files.lock().unwrap().clone())
     }
 }
@@ -747,6 +750,9 @@ fn a_developer_session_offers_its_file_and_the_consent_says_dev(cx: &mut TestApp
     );
     fixture.plugins.dev.replace(Some("/work/clock.wasm".into()));
     fixture.section.update(cx, |_, cx| cx.notify());
+    frame(&fixture, cx, |window, cx| {
+        window.click("user-add-plugin", cx)
+    });
     frame(&fixture, cx, |window, cx| {
         assert_eq!(window.find("user-dev").label(), Some("Developer session"));
         assert_eq!(

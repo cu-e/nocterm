@@ -4,8 +4,8 @@
 use std::rc::Rc;
 
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, PathPromptOptions, Render, SharedString,
-    Subscription, Task, Window,
+    App, AppContext as _, Context, Entity, FocusHandle, ParentElement, PathPromptOptions, Render,
+    SharedString, Subscription, Task, Window, component::WindowExt as _, px,
 };
 use nocterm_plugin_model::PluginId;
 use nocterm_ui::{FormFrame, FormScope, PluginSettingsDirectory, PluginSettingsForm};
@@ -30,6 +30,7 @@ pub struct UserPluginsSection {
     selected_fingerprint: Option<String>,
     form: Option<Entity<PluginSettingsForm>>,
     consent: Option<Consent>,
+    install_dialog_open: bool,
     /// Why the last action was refused.
     notice: Option<SharedString>,
     /// Which folded lists of the detail the user opened.
@@ -66,7 +67,7 @@ impl UserPluginsSection {
                 let _ = weak.update(cx, |_, cx| cx.notify());
             }),
         ));
-        let section = Self {
+        Self {
             session,
             switch,
             directory,
@@ -75,15 +76,14 @@ impl UserPluginsSection {
             selected_fingerprint: None,
             form: None,
             consent: None,
+            install_dialog_open: false,
             notice: None,
             unfolded: Unfolded::default(),
             deny_focus: cx.focus_handle(),
             _subscriptions: subscriptions,
             operation: None,
             generation: 0,
-        };
-        section.refresh_folder(cx);
-        section
+        }
     }
 
     pub(super) fn folder(&self) -> &FolderState {
@@ -91,42 +91,67 @@ impl UserPluginsSection {
     }
 
     /// Lists the plugins folder again, when this run can install from it.
-    pub(super) fn refresh_folder(&self, cx: &mut Context<Self>) {
-        if !self.session.is_loaded() {
+    pub(super) fn refresh_folder(&mut self, cx: &mut Context<Self>) {
+        if !self.install_dialog_open || !self.loaded() || self.folder.busy() {
             return;
         }
+        let generation = self.folder.generation();
         let folder = self.folder.port();
         let listed = cx
             .background_executor()
             .spawn(async move { folder.packages() });
-        cx.spawn(async move |section, cx| {
+        self.folder.start(cx.spawn(async move |section, cx| {
             let listed = listed.await;
             let _ = section.update(cx, |section, cx| {
-                section.folder.listed(listed);
-                cx.notify();
+                if section.folder_delivery(generation, cx) {
+                    section.folder.listed(listed);
+                    cx.notify();
+                }
             });
-        })
-        .detach();
+        }));
     }
 
     /// Creates the plugins folder if needed and opens it in the file manager.
     pub(super) fn open_folder(&mut self, cx: &mut Context<Self>) {
+        if !self.install_dialog_open || self.folder.busy() {
+            return;
+        }
+        let generation = self.folder.generation();
         let folder = self.folder.port();
         let prepared = cx
             .background_executor()
             .spawn(async move { folder.prepare() });
-        cx.spawn(async move |section, cx| {
+        self.folder.start(cx.spawn(async move |section, cx| {
             let prepared = prepared.await;
             let _ = section.update(cx, |section, cx| {
+                if !section.folder_delivery(generation, cx) {
+                    return;
+                }
                 match prepared {
-                    Ok(path) => cx.open_with_system(&path),
+                    Ok(path) => {
+                        cx.open_with_system(&path);
+                        section.refresh_folder(cx);
+                    }
                     Err(error) => section.folder.failed(&error),
                 }
                 cx.notify();
             });
-        })
-        .detach();
-        self.refresh_folder(cx);
+        }));
+        cx.notify();
+    }
+
+    /// A late result from a dismissed installer is not delivered. If it reopened while
+    /// the port was busy, coalesce those opens into one new scan after the old task settles.
+    fn folder_delivery(&mut self, generation: u64, cx: &mut Context<Self>) -> bool {
+        let current = self.folder.settled(generation);
+        if !self.install_dialog_open {
+            return false;
+        }
+        if !current {
+            self.refresh_folder(cx);
+            cx.notify();
+        }
+        current
     }
 
     /// Why this run did not load the plugins, or `None` when it did.
@@ -235,33 +260,101 @@ impl UserPluginsSection {
         self.rows(cx).iter().any(|row| &row.id == plugin)
     }
 
+    pub(super) fn busy(&self) -> bool {
+        self.operation.is_some()
+    }
+
+    pub(super) fn install_dialog_open(&self) -> bool {
+        self.install_dialog_open
+    }
+
+    /// The installation flow has a single modal, from the source picker to consent.
+    pub(super) fn open_install_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.install_dialog_open || self.busy() {
+            return;
+        }
+        self.install_dialog_open = true;
+        self.notice = None;
+        let section = cx.entity();
+        let body = cx.new(|cx| super::UserPartView::new(section, super::UserPart::Install, cx));
+        let dismiss = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, _| {
+            let dismiss = dismiss.clone();
+            dialog
+                .title("Add plugin")
+                .w(px(560.))
+                // Enter never grants permission to install a package.
+                .on_ok(|_, _, _| false)
+                .on_close(move |_, _, cx| {
+                    let _ = dismiss.update(cx, |section, cx| section.dismiss_install(cx));
+                })
+                .child(body.clone())
+        });
+        self.refresh_folder(cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_install_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.install_dialog_open {
+            self.dismiss_install(cx);
+            window.close_dialog(cx);
+        }
+    }
+
+    /// Closing the dialog cancels pending selection/inspection but never an accepted install.
+    fn dismiss_install(&mut self, cx: &mut Context<Self>) {
+        if !self.install_dialog_open {
+            return;
+        }
+        self.install_dialog_open = false;
+        self.consent = None;
+        self.notice = None;
+        self.folder.close();
+        self.generation = self.generation.wrapping_add(1);
+        self.operation = None;
+        cx.notify();
+    }
+
     /// Asks the user for a package file, then starts the install from it.
     pub(super) fn choose_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.install_dialog_open || !self.loaded() || self.busy() || self.consent.is_some() {
+            return;
+        }
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: None,
         });
-        cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picked.await
-                && let Some(path) = paths.first()
-            {
-                let location = path.to_string_lossy().into_owned();
-                let _ = this.update_in(cx, |section, window, cx| {
-                    section.begin_install(&location, window, cx);
-                });
-            }
-        })
-        .detach();
+        self.generation = self.generation.wrapping_add(1);
+        let generation = self.generation;
+        self.notice = Some("Choosing plugin file…".into());
+        self.operation = Some(cx.spawn_in(window, async move |this, cx| {
+            let picked = picked.await;
+            let _ = this.update_in(cx, |section, window, cx| {
+                if section.generation != generation {
+                    return;
+                }
+                section.operation = None;
+                section.notice = None;
+                if let Ok(Ok(Some(paths))) = picked
+                    && let Some(path) = paths.first()
+                {
+                    section.begin_install(&path.to_string_lossy(), window, cx);
+                }
+                cx.notify();
+            });
+        }));
+        cx.notify();
     }
 
     /// Reads the package at `location` and, when it is acceptable, opens the consent. Nothing is
     /// stored until the user accepts.
     pub fn begin_install(&mut self, location: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if self.operation.is_some() {
+        if self.busy() || self.consent.is_some() || !self.loaded() {
             return;
         }
+        self.open_install_dialog(window, cx);
         self.notice = None;
         let Some(manager) = self.session.loaded() else {
             return;
@@ -316,6 +409,9 @@ impl UserPluginsSection {
         };
         let result = manager.install(request, cx);
         self.consent = None;
+        self.install_dialog_open = false;
+        self.folder.close();
+        window.close_dialog(cx);
         self.notice = Some("Installing plugin…".into());
         self.generation = self.generation.wrapping_add(1);
         let generation = self.generation;
@@ -333,17 +429,9 @@ impl UserPluginsSection {
                     }
                     Err(error) => section.notice = Some(describe(&error).into()),
                 }
-                section.refresh_folder(cx);
                 cx.notify();
             });
         }));
-        cx.notify();
-    }
-
-    pub(super) fn deny(&mut self, cx: &mut Context<Self>) {
-        self.consent = None;
-        self.generation = self.generation.wrapping_add(1);
-        self.operation = None;
         cx.notify();
     }
 
@@ -474,7 +562,7 @@ impl UserPluginsSection {
         cx: &mut Context<Self>,
         action: impl FnOnce(&dyn UserPlugins, &mut App) -> Task<Result<(), UserPluginError>>,
     ) {
-        if self.operation.is_some() {
+        if self.busy() || self.install_dialog_open {
             return;
         }
         let Some(manager) = self.session.loaded().cloned() else {
