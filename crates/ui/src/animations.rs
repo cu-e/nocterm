@@ -1,100 +1,185 @@
-//! Animated indicators, pre-rendered to animated WebP alpha masks and
-//! embedded in the binary. Each is tinted to a caller's colour once and
-//! cached by the app's asset cache. The image element plays the frames only
-//! when it has an id — the frame position is element state — and holds the
-//! first frame when the platform asks to reduce motion.
+//! Lightweight, time-based decorative indicators. The thinking indicator
+//! paints three rounded quads rather than decoding or uploading animated images.
 
-use std::{io::Cursor, sync::Arc};
+use std::time::Duration;
 
 use gpui_kit::{
-    App, Asset, ElementId, Hsla, ImageCacheError, ImageSource, InteractiveElement as _,
-    IntoElement, RenderImage, Styled as _, px,
+    Animation, AnimationExt as _, App, BorderStyle, Bounds, Edges, ElementId, Hsla, IntoElement,
+    RenderOnce, Styled as _, Window, canvas, point, px, quad, size, transparent_black,
 };
-use image::{AnimationDecoder as _, Rgba, codecs::webp::WebPDecoder};
 
-/// The thinking indicator's mask: white frames whose alpha is the drawing.
-const THINKING: &[u8] = include_bytes!("../assets/animations/thinking.webp");
+/// Preserve the original indicator's 16px footprint and 25ms moving-frame cadence.
+const CYCLE: Duration = Duration::from_millis(1600);
+const UPDATES_PER_SECOND: f32 = 40.;
+const POSITIONS: [[f32; 2]; 4] = [[1.5, 1.5], [8.5, 1.5], [8.5, 8.5], [1.5, 8.5]];
 
-/// The looping indicator shown beside a working agent's status, drawn in
-/// `color`; `id` keeps its frame position across renders.
+/// The three tiles move into the vacant corner in turn. Time determines position,
+/// not the number of frames delivered, so a late frame never creates a backlog.
 pub fn thinking_indicator(id: impl Into<ElementId>, color: Hsla) -> impl IntoElement {
-    let tint = Tint::from(color);
-    let source = ImageSource::Custom(Arc::new(move |window, cx: &mut App| {
-        window.use_asset::<ThinkingAnimation>(&tint, cx)
-    }));
-    gpui_kit::img(source).id(id).flex_shrink_0().size(px(16.))
-}
-
-/// A colour as straight 8-bit BGRA, the image cache's pixel layout.
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-struct Tint([u8; 4]);
-
-impl From<Hsla> for Tint {
-    fn from(color: Hsla) -> Self {
-        let rgba = color.to_rgb();
-        let byte = |channel: f32| (channel.clamp(0., 1.) * 255.).round() as u8;
-        Self([byte(rgba.b), byte(rgba.g), byte(rgba.r), byte(rgba.a)])
+    ThinkingIndicator {
+        id: id.into(),
+        color,
     }
 }
 
-/// The thinking animation tinted to one colour.
-enum ThinkingAnimation {}
-
-impl Asset for ThinkingAnimation {
-    type Source = Tint;
-    type Output = Result<Arc<RenderImage>, ImageCacheError>;
-
-    #[expect(
-        clippy::manual_async_fn,
-        reason = "an `async fn` future would borrow `App`, which is neither `Send` nor `'static`"
-    )]
-    fn load(
-        tint: Self::Source,
-        _: &mut App,
-    ) -> impl Future<Output = Self::Output> + Send + 'static {
-        async move { tinted(THINKING, tint).map(Arc::new) }
-    }
+#[derive(IntoElement)]
+struct ThinkingIndicator {
+    id: ElementId,
+    color: Hsla,
 }
 
-/// Decodes the animated mask `bytes` with every pixel painted `tint`,
-/// keeping the mask's coverage as alpha.
-fn tinted(bytes: &[u8], tint: Tint) -> Result<RenderImage, ImageCacheError> {
-    let mut decoder = WebPDecoder::new(Cursor::new(bytes)).map_err(image_error)?;
-    decoder
-        .set_background_color(Rgba([0, 0, 0, 0]))
-        .map_err(image_error)?;
-    let [b, g, r, a] = tint.0;
-    let mut frames = Vec::new();
-    for frame in decoder.into_frames() {
-        let mut frame = frame.map_err(image_error)?;
-        for pixel in frame.buffer_mut().as_chunks_mut::<4>().0 {
-            let coverage = u16::from(pixel[3]) * u16::from(a) / 255;
-            *pixel = [b, g, r, coverage as u8];
+impl RenderOnce for ThinkingIndicator {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let frame = ThinkingFrame {
+            phase: 0.,
+            color: self.color,
+        };
+        // An unfocused but visible window still plays. The toolkit respects the
+        // OS reduce-motion preference, and its timed wake belongs to the drawn view.
+        if window.is_visible() {
+            frame
+                .with_animation(
+                    self.id,
+                    Animation::new(CYCLE)
+                        .repeat_synced()
+                        .with_max_fps(UPDATES_PER_SECOND),
+                    |mut frame, phase| {
+                        frame.phase = phase;
+                        frame
+                    },
+                )
+                .into_any_element()
+        } else {
+            frame.into_any_element()
         }
-        frames.push(frame);
     }
-    Ok(RenderImage::new(frames))
 }
 
-fn image_error(error: image::ImageError) -> ImageCacheError {
-    ImageCacheError::Image(Arc::new(error))
+#[derive(IntoElement)]
+struct ThinkingFrame {
+    phase: f32,
+    color: Hsla,
+}
+
+impl RenderOnce for ThinkingFrame {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        canvas(
+            |_, _, _| (),
+            move |bounds, (), window, _| {
+                for [x, y] in tiles(self.phase) {
+                    window.paint_quad(quad(
+                        Bounds::new(bounds.origin + point(px(x), px(y)), size(px(6.), px(6.))),
+                        px(1.25),
+                        self.color,
+                        Edges::default(),
+                        transparent_black(),
+                        BorderStyle::default(),
+                    ));
+                }
+            },
+        )
+        .size(px(16.))
+        .flex_shrink_0()
+    }
+}
+
+/// A smoothstep gives each tile zero velocity at its endpoints. Consecutive
+/// segments describe exactly the same occupied corners at the seam.
+fn tiles(phase: f32) -> [[f32; 2]; 3] {
+    let step = phase.rem_euclid(1.) * 4.;
+    let gap = step.floor() as usize;
+    let next = (gap + 1) % 4;
+    let t = step.fract();
+    let t = t * t * (3. - 2. * t);
+    let moving = std::array::from_fn(|axis| {
+        POSITIONS[next][axis] + (POSITIONS[gap][axis] - POSITIONS[next][axis]) * t
+    });
+    [moving, POSITIONS[(gap + 2) % 4], POSITIONS[(gap + 3) % 4]]
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{THINKING, Tint, tinted};
+    use super::*;
+    use gpui_kit::{AppContext as _, Context, Render, TestAppContext, WindowHandle, div};
+
+    fn same_tiles(left: [[f32; 2]; 3], right: [[f32; 2]; 3]) -> bool {
+        left.iter().all(|a| {
+            right
+                .iter()
+                .any(|b| (a[0] - b[0]).abs() < 0.001 && (a[1] - b[1]).abs() < 0.001)
+        })
+    }
 
     #[test]
-    fn thinking_indicator_animates_in_the_requested_colour() {
-        let black = tinted(THINKING, Tint::from(gpui_kit::black())).unwrap();
-        assert!(black.frame_count() > 1);
-        let pixels = black.as_bytes(0).unwrap().as_chunks::<4>().0.iter();
-        assert!(pixels.clone().any(|pixel| pixel[3] > 0));
-        assert!(pixels.clone().any(|pixel| pixel[3] == 0));
-        assert!(pixels.clone().all(|pixel| pixel[..3] == [0, 0, 0]));
+    fn thinking_tiles_are_continuous_at_every_corner_and_loop_seam() {
+        for boundary in [0.25, 0.5, 0.75, 1.] {
+            assert!(same_tiles(tiles(boundary - 0.0001), tiles(boundary)));
+            assert!(same_tiles(tiles(boundary), tiles(boundary + 0.0001)));
+        }
+        assert!(same_tiles(tiles(0.), tiles(1.)));
+        assert!(!same_tiles(tiles(0.), tiles(0.125)));
+        for index in 0..1600 {
+            let positions = tiles(index as f32 / 1600.);
+            for [x, y] in positions {
+                assert!((1.5..=8.5).contains(&x));
+                assert!((1.5..=8.5).contains(&y));
+            }
+        }
+    }
 
-        let white = tinted(THINKING, Tint::from(gpui_kit::white())).unwrap();
-        let pixels = white.as_bytes(0).unwrap().as_chunks::<4>().0.iter();
-        assert!(pixels.clone().all(|pixel| pixel[..3] == [255, 255, 255]));
+    struct Preview(bool);
+    impl Render for Preview {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui_kit::ParentElement as _;
+            div().children(
+                self.0
+                    .then(|| thinking_indicator("thinking", gpui_kit::white())),
+            )
+        }
+    }
+
+    fn painted(window: WindowHandle<Preview>, cx: &mut TestAppContext) -> Vec<gpui_kit::Quad> {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.draw(cx).clear(cx);
+            window.painted_quads()
+        })
+        .unwrap()
+    }
+
+    #[gpui_kit::test]
+    fn thinking_indicator_paints_three_quads_and_loops_without_focus(cx: &mut TestAppContext) {
+        let window = cx.open_window(size(px(100.), px(100.)), |_, _| Preview(true));
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, _| assert!(!window.is_window_active()))
+            .unwrap();
+        let start = painted(window, cx);
+        assert_eq!(start.len(), 3);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        let middle = painted(window, cx);
+        assert_eq!(middle.len(), 3);
+        assert_ne!(
+            start, middle,
+            "visible window must animate without relying on OS focus"
+        );
+        // A delayed draw is immediately back at the matching cycle phase.
+        cx.executor().advance_clock(CYCLE);
+        cx.run_until_parked();
+        assert_eq!(painted(window, cx), middle);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        cx.run_until_parked();
+        let static_frame = painted(window, cx);
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        assert_eq!(painted(window, cx), static_frame);
+        window
+            .update(cx, |view, _, cx| {
+                view.0 = false;
+                cx.notify();
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(painted(window, cx).is_empty());
     }
 }

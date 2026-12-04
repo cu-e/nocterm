@@ -3,19 +3,22 @@
 //! Cached regions are reused unless they are notified. Any notify of the panel
 //! invalidates all of them, so state the panel changes stays correct by default;
 //! thread changes, typing and queue disclosure can target a single region.
-//! The footer (approvals, status, queue, commands and composer) is cached to its
+//! Approvals and animated status are independent siblings of the footer.
+//! The footer (queue, commands and composer) is cached to its
 //! content while its pickers are closed. Open pickers keep their interaction state
 //! live instead of reusing a content-sized cache's deferred popup.
 use super::{AgentPanel, history::HistoryViewport};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, IntoElement, Render, StyleRefinement, Styled,
-    WeakEntity, Window, div,
+    Subscription, WeakEntity, Window, div,
 };
 use std::hash::{Hash, Hasher};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum PartKind {
     Transcript,
+    Approvals,
+    Status,
     Footer,
     Queue,
 }
@@ -48,6 +51,8 @@ impl Render for HistoryPart {
 pub(super) struct PanelParts {
     transcript: Entity<PanelPart>,
     history: Entity<HistoryPart>,
+    approvals: Entity<PanelPart>,
+    status: Entity<PanelPart>,
     footer: Entity<PanelPart>,
     queue: Entity<PanelPart>,
     transcript_seen: Option<u64>,
@@ -61,6 +66,8 @@ impl PanelParts {
             cx.new(|_| PanelPart { panel, kind })
         };
         let transcript = part(PartKind::Transcript);
+        let approvals = part(PartKind::Approvals);
+        let status = part(PartKind::Status);
         let footer = part(PartKind::Footer);
         let queue = part(PartKind::Queue);
         let history = cx.new(|_| HistoryPart {
@@ -70,6 +77,8 @@ impl PanelParts {
         Self {
             transcript,
             history,
+            approvals,
+            status,
             footer,
             queue,
             transcript_seen: None,
@@ -96,6 +105,27 @@ impl PanelParts {
                 .min_w_0(),
         )
     }
+    /// Approvals stay above the status and composer without being rebuilt by animation.
+    pub(super) fn approvals(&self) -> impl IntoElement + use<> {
+        self.approvals
+            .clone()
+            .cached_to_content(StyleRefinement::default().w_full())
+    }
+    /// The animation owns layout-time element state (including its paced wake).
+    /// Do not use a content-sized replay cache here: its replay only preserves
+    /// prepaint/paint state, not an animation's layout-time state. The surrounding
+    /// panel remains cached and the expensive sibling regions are independent.
+    pub(super) fn status(&self) -> impl IntoElement + use<> {
+        self.status.clone()
+    }
+    /// Visibility is not focus. Repaint the status when a hidden window is
+    /// presented again, even if its cached last draw had no animation wake.
+    pub(super) fn observe_status_visibility(&self, window: &Window) -> Subscription {
+        let status = self.status.downgrade();
+        window.observe_window_visibility(move |_, _, cx| {
+            let _ = status.update(cx, |_, cx| cx.notify());
+        })
+    }
     /// Open pickers must retain their keyed popup, hover and scroll state across frames.
     pub(super) fn footer(&self, picker_open: bool) -> impl IntoElement + use<> {
         if picker_open {
@@ -107,7 +137,7 @@ impl PanelParts {
                 .into_any_element()
         }
     }
-    /// Keep a static queue available to the status animation's footer redraws.
+    /// Keep a static queue available to composer redraws.
     pub(super) fn queue(&self) -> impl IntoElement + use<> {
         self.queue
             .clone()
@@ -117,11 +147,19 @@ impl PanelParts {
     pub(super) fn invalidate(&self, cx: &mut App) {
         self.transcript.update(cx, |_, cx| cx.notify());
         self.invalidate_history(cx);
+        self.notify_chat_footer(cx);
+    }
+    /// A chat semantic update may change all of its lower regions.
+    pub(super) fn notify_chat_footer(&self, cx: &mut App) {
+        self.notify(PartKind::Approvals, cx);
+        self.notify(PartKind::Status, cx);
         self.notify(PartKind::Footer, cx);
     }
     pub(super) fn notify(&self, kind: PartKind, cx: &mut App) {
         let part = match kind {
             PartKind::Transcript => &self.transcript,
+            PartKind::Approvals => &self.approvals,
+            PartKind::Status => &self.status,
             PartKind::Footer => {
                 self.queue.update(cx, |_, cx| cx.notify());
                 &self.footer

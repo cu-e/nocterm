@@ -62,7 +62,7 @@ fn servers_with_the_same_display_name_keep_independent_attachment_choices(cx: &m
     db.name = "Same name".into();
     cx.update(|cx| {
         f.workspace.update(cx, |workspace, _| {
-            workspace.set_connection_directory(Rc::new(Directory(RefCell::new(vec![web, db]))))
+            workspace.set_connection_directory(Rc::new(Directory::new(RefCell::new(vec![web, db]))))
         })
     });
     new_chat(&f, cx);

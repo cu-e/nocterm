@@ -1,7 +1,7 @@
 //! An open chat: the transcript, the plan, pending approvals, the status
 //! line and the composer.
 use gpui_kit::{
-    AnyElement, SharedString, TestSupportExt as _,
+    AnyElement, TestSupportExt as _,
     component::{ActiveTheme as _, h_flex, v_flex},
     div,
     prelude::*,
@@ -70,18 +70,10 @@ impl TranscriptView {
             .text_color(cx.theme().muted_foreground)
             .when(live, |row| {
                 row.child(div().id("agent-thinking").test_support().child(
-                    nocterm_ui::thinking_indicator(
-                        SharedString::from(format!("agent-thinking-{id}")),
-                        cx.theme().foreground,
-                    ),
+                    nocterm_ui::thinking_indicator(("agent-thinking", id), cx.theme().foreground),
                 ))
             })
-            .child(activity_text(
-                SharedString::from(format!("agent-live-status-{id}")),
-                text,
-                live,
-                cx,
-            ))
+            .child(activity_text("agent-status-label", text, false, cx))
             .into_any_element()
     }
 }

@@ -100,7 +100,7 @@ fn live_group_membership_and_revoked_registration_reject_stale_terminal_ids(
         icon: None,
         flag: None,
     };
-    let directory = Rc::new(Directory(std::cell::RefCell::new(vec![summary])));
+    let directory = Rc::new(Directory::new(std::cell::RefCell::new(vec![summary])));
     cx.update(|cx| {
         f.workspace.update(cx, |workspace, _| {
             workspace.set_connection_directory(directory.clone())

@@ -563,3 +563,103 @@ fn a_growing_draft_grows_the_cached_composer_below_the_transcript(cx: &mut TestA
         "the transcript gives way: {transcript:?} above {after:?}"
     );
 }
+
+fn painted_thinking_tiles(f: &Fixture, cx: &mut TestAppContext) -> Vec<gpui_kit::Quad> {
+    cx.update_window(f.handle, |_, window, _| {
+        let scale = window.scale_factor();
+        let indicator = window.find("agent-thinking").bounds();
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| {
+                let x = gpui_kit::px(quad.bounds.origin.x.0 / scale);
+                let y = gpui_kit::px(quad.bounds.origin.y.0 / scale);
+                indicator.contains(&gpui_kit::point(x, y))
+                    && (quad.bounds.size.width.0 / scale - 6.).abs() < 0.1
+                    && (quad.bounds.size.height.0 / scale - 6.).abs() < 0.1
+            })
+            .collect::<Vec<_>>()
+    })
+    .unwrap()
+}
+
+fn advance_thinking_frame(f: &Fixture, cx: &mut TestAppContext, millis: u64) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(millis));
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+}
+
+#[gpui_kit::test]
+fn thinking_animation_does_not_rebuild_attachment_labels(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let directory = Rc::new(Directory::new(Default::default()));
+    cx.update(|cx| {
+        f.workspace.update(cx, |workspace, _| {
+            workspace.set_connection_directory(directory.clone());
+        });
+    });
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    thread.update(cx, |thread, cx| thread.send("Think".into(), cx));
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.activate_window();
+        // Exclude the composer's independent 500ms cursor blink from the
+        // measurement; the visible thinking indicator does not require focus.
+        window.blur(cx);
+        window.render_frame(cx);
+        assert!(window.try_find("agent-thinking").is_some());
+    })
+    .unwrap();
+    cx.run_until_parked();
+    // Let the initial chat notifications and coalesced history update settle
+    // before counting steady-state animation work.
+    for _ in 0..4 {
+        advance_thinking_frame(&f, cx, 25);
+    }
+    let start = painted_thinking_tiles(&f, cx);
+    let before = directory.reads();
+    for _ in 0..20 {
+        advance_thinking_frame(&f, cx, 25);
+    }
+    let reads = directory.reads() - before;
+    assert_eq!(
+        reads, 0,
+        "thinking animation must not rebuild attachment labels"
+    );
+    let end = painted_thinking_tiles(&f, cx);
+    assert_eq!(start.len(), 3);
+    assert_eq!(end.len(), 3);
+    assert_ne!(start, end, "timed redraws must actually move the indicator");
+
+    cx.simulate_window_visibility_change(f.handle, gpui_kit::WindowVisibility::Hidden);
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    let hidden = painted_thinking_tiles(&f, cx);
+    advance_thinking_frame(&f, cx, 200);
+    assert_eq!(
+        hidden,
+        painted_thinking_tiles(&f, cx),
+        "hidden animation rests"
+    );
+    cx.simulate_window_visibility_change(f.handle, gpui_kit::WindowVisibility::Visible);
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    let restored = painted_thinking_tiles(&f, cx);
+    advance_thinking_frame(&f, cx, 200);
+    assert_ne!(
+        restored,
+        painted_thinking_tiles(&f, cx),
+        "visible window must resume the loop"
+    );
+    complete_active(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.draw(cx).clear(cx);
+        assert!(window.try_find("agent-thinking").is_none());
+    })
+    .unwrap();
+}
