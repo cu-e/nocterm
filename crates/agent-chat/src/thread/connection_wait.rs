@@ -20,14 +20,6 @@ pub(super) enum ConnectionWaitError {
     ConnectFailed,
     #[error("Connecting to the server timed out.")]
     Timeout,
-    #[error(
-        "The server is waiting for the user to sign in; ask them to finish signing in, then call list_terminals."
-    )]
-    VisiblePromptTimeout,
-    #[error(
-        "The server is waiting for the user to sign in from the chat or unlock the vault; ask them to, then call open_terminal again."
-    )]
-    HiddenPromptTimeout,
 }
 impl ConnectionWaitError {
     pub(super) fn into_failure(self) -> nocterm_ai::ToolFailure {
@@ -135,20 +127,58 @@ impl WaitTarget {
     }
 }
 
-/// One finite waiter owns timing and promotion decisions for its original receipt.
+/// One waiter owns timing and promotion decisions for its original receipt.
+/// Machine work has a finite deadline; an outstanding human sign-in question does not.
 pub(in crate::thread) struct ConnectionWaitOperation {
     target: WaitTarget,
-    started: Instant,
     shown: bool,
-    waiting: bool,
+}
+
+const CONNECT_LIMIT: Duration = Duration::from_secs(60);
+const CONNECT_POLL: Duration = Duration::from_millis(150);
+const SIGN_IN_POLL: Duration = Duration::from_millis(500);
+
+/// The current stretch of machine work. Each human answer starts a fresh stretch.
+enum WaitPhase {
+    Connecting { deadline: Instant },
+    SigningIn,
+}
+
+impl WaitPhase {
+    fn connecting(now: Instant) -> Self {
+        Self::Connecting {
+            deadline: now + CONNECT_LIMIT,
+        }
+    }
+
+    fn poll_interval(&self) -> Duration {
+        match self {
+            Self::Connecting { .. } => CONNECT_POLL,
+            Self::SigningIn => SIGN_IN_POLL,
+        }
+    }
+
+    fn observe(&mut self, status: TerminalStatus, now: Instant) {
+        match status {
+            TerminalStatus::AwaitingVault | TerminalStatus::AwaitingUser => {
+                *self = Self::SigningIn;
+            }
+            TerminalStatus::Connecting if matches!(self, Self::SigningIn) => {
+                *self = Self::connecting(now);
+            }
+            _ => {}
+        }
+    }
+
+    fn expired(&self, now: Instant) -> bool {
+        matches!(self, Self::Connecting { deadline } if now >= *deadline)
+    }
 }
 impl ConnectionWaitOperation {
     pub(in crate::thread) fn new(target: WaitTarget) -> Self {
         Self {
             target,
-            started: Instant::now(),
             shown: false,
-            waiting: false,
         }
     }
     pub(in crate::thread) async fn run(
@@ -156,10 +186,9 @@ impl ConnectionWaitOperation {
         thread: &WeakEntity<AgentThread>,
         cx: &mut AsyncApp,
     ) -> Result<serde_json::Value, ConnectionWaitError> {
+        let mut phase = WaitPhase::connecting(cx.background_executor().now());
         let result = loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(150))
-                .await;
+            cx.background_executor().timer(phase.poll_interval()).await;
             let step = thread.update(cx, |thread, cx| {
                 thread.poll_connection_wait(&self.target, cx)
             });
@@ -168,7 +197,7 @@ impl ConnectionWaitOperation {
                 Ok(Err(error)) => break Err(error),
                 Err(_) => break Err(ConnectionWaitError::ChatClosed),
             };
-            if let Some(result) = self.advance(step, cx) {
+            if let Some(result) = self.advance(step, &mut phase, cx) {
                 break result;
             }
         };
@@ -184,14 +213,20 @@ impl ConnectionWaitOperation {
             bool,
             nocterm_ai::context::TerminalDescriptor,
         ),
+        phase: &mut WaitPhase,
         cx: &mut AsyncApp,
     ) -> Option<Result<serde_json::Value, ConnectionWaitError>> {
+        let now = cx.background_executor().now();
+        if let Some(status) = step.0 {
+            phase.observe(status, now);
+        }
         match step {
             (Some(TerminalStatus::Connected), _, descriptor) => {
                 return Some(Ok(serde_json::json!({ "terminal": descriptor })));
             }
-            (_, true, _) => self.waiting = true,
-            (Some(TerminalStatus::AwaitingUser), false, _) if !self.shown => {
+            (Some(TerminalStatus::AwaitingUser | TerminalStatus::AwaitingVault), false, _)
+                if !self.shown =>
+            {
                 self.shown = true;
                 let seat = self.target.seat.clone();
                 let item = self.target.expected.item();
@@ -204,19 +239,8 @@ impl ConnectionWaitOperation {
             }
             _ => {}
         }
-        let limit = if self.shown || self.waiting {
-            Duration::from_secs(180)
-        } else {
-            Duration::from_secs(60)
-        };
-        (self.started.elapsed() >= limit).then(|| {
-            Err(if self.shown {
-                ConnectionWaitError::VisiblePromptTimeout
-            } else if self.waiting {
-                ConnectionWaitError::HiddenPromptTimeout
-            } else {
-                ConnectionWaitError::Timeout
-            })
-        })
+        phase
+            .expired(now)
+            .then_some(Err(ConnectionWaitError::Timeout))
     }
 }

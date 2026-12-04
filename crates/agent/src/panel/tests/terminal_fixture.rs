@@ -20,6 +20,7 @@ pub(super) struct Link {
     epoch: std::cell::Cell<u64>,
     remote: std::cell::Cell<bool>,
     closed: std::cell::Cell<bool>,
+    connecting: std::cell::Cell<bool>,
     /// Reconnecting fails, leaving it closed.
     unreachable: std::cell::Cell<bool>,
     reconnects: std::cell::Cell<usize>,
@@ -103,6 +104,8 @@ impl TerminalState for Access {
                 TerminalStatus::AwaitingVault
             } else if self.sign_in.asks.get() {
                 TerminalStatus::AwaitingUser
+            } else if self.link.connecting.get() {
+                TerminalStatus::Connecting
             } else {
                 TerminalStatus::Connected
             },
@@ -369,6 +372,9 @@ impl Link {
     }
     pub(super) fn closed(&self) -> &std::cell::Cell<bool> {
         &self.closed
+    }
+    pub(super) fn connecting(&self) -> &std::cell::Cell<bool> {
+        &self.connecting
     }
     pub(super) fn unreachable(&self) -> &std::cell::Cell<bool> {
         &self.unreachable

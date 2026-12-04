@@ -254,7 +254,7 @@ fn a_background_session_can_be_shown_in_a_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_locked_vault_is_unlocked_from_the_chat_without_a_tab(cx: &mut TestAppContext) {
+fn a_locked_vault_is_unlocked_from_the_chat_even_after_a_long_wait(cx: &mut TestAppContext) {
     let f = fixture(cx);
     let directory = install(&f, cx);
     directory.sign_in.vault_locked().set(true);
@@ -266,24 +266,7 @@ fn a_locked_vault_is_unlocked_from_the_chat_without_a_tab(cx: &mut TestAppContex
             thread.offline_servers(cx)[0].0.server_id.clone()
         })
     });
-    let (respond, mut response) = oneshot::channel();
-    cx.update(|cx| {
-        thread.update(cx, |thread, _| {
-            let registration = thread.registration().as_ref().unwrap().id;
-            f.calls
-                .try_send(BridgeCall {
-                    arguments: None,
-                    display_token: None,
-                    registration_id: registration,
-                    call: nocterm_ai::TerminalCall::OpenTerminal(nocterm_ai::OpenTerminal {
-                        server_id: server,
-                    }),
-                    respond,
-                })
-                .unwrap();
-        })
-    });
-    cx.run_until_parked();
+    let mut response = queue_server_open(&f, &thread, &server, cx);
     cx.update_window(f.handle, |_, window, cx| {
         window.render_frame(cx);
         if thread.read(cx).has_pending_approvals() {
@@ -294,6 +277,12 @@ fn a_locked_vault_is_unlocked_from_the_chat_without_a_tab(cx: &mut TestAppContex
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert!(response.try_recv().unwrap().is_none(), "still signing in");
+    cx.executor().advance_clock(Duration::from_secs(240));
+    cx.run_until_parked();
+    assert!(
+        response.try_recv().unwrap().is_none(),
+        "the original vault wait survives"
+    );
     let unlocks = Rc::new(Cell::new(0));
     let counter = unlocks.clone();
     cx.update_window(f.handle, |_, window, cx| {
@@ -338,7 +327,7 @@ fn a_locked_vault_is_unlocked_from_the_chat_without_a_tab(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn a_password_is_typed_in_the_chat_without_a_tab(cx: &mut TestAppContext) {
+fn a_delayed_password_answer_gets_a_fresh_connection_deadline(cx: &mut TestAppContext) {
     let f = fixture(cx);
     let directory = install(&f, cx);
     directory.sign_in.asks().set(true);
@@ -350,24 +339,7 @@ fn a_password_is_typed_in_the_chat_without_a_tab(cx: &mut TestAppContext) {
             thread.offline_servers(cx)[0].0.server_id.clone()
         })
     });
-    let (respond, mut response) = oneshot::channel();
-    cx.update(|cx| {
-        thread.update(cx, |thread, _| {
-            let registration = thread.registration().as_ref().unwrap().id;
-            f.calls
-                .try_send(BridgeCall {
-                    arguments: None,
-                    display_token: None,
-                    registration_id: registration,
-                    call: nocterm_ai::TerminalCall::OpenTerminal(nocterm_ai::OpenTerminal {
-                        server_id: server,
-                    }),
-                    respond,
-                })
-                .unwrap();
-        })
-    });
-    cx.run_until_parked();
+    let mut response = queue_server_open(&f, &thread, &server, cx);
     cx.update_window(f.handle, |_, window, cx| {
         window.render_frame(cx);
         if thread.read(cx).has_pending_approvals() {
@@ -378,6 +350,14 @@ fn a_password_is_typed_in_the_chat_without_a_tab(cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
     assert!(response.try_recv().unwrap().is_none(), "still signing in");
+    cx.executor().advance_clock(Duration::from_secs(240));
+    cx.run_until_parked();
+    assert!(
+        response.try_recv().unwrap().is_none(),
+        "the password prompt is still pending"
+    );
+    let access = directory.accesses.borrow()[0].clone();
+    access.link().connecting().set(true);
     cx.update_window(f.handle, |_, window, cx| {
         assert!(!thread.read(cx).sign_in_waits()[0].vault());
         assert_eq!(
@@ -402,12 +382,82 @@ fn a_password_is_typed_in_the_chat_without_a_tab(cx: &mut TestAppContext) {
     .unwrap();
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
+    assert!(
+        response.try_recv().unwrap().is_none(),
+        "still connecting after the answer"
+    );
+    cx.executor().advance_clock(Duration::from_secs(50));
+    cx.run_until_parked();
+    assert!(
+        response.try_recv().unwrap().is_none(),
+        "the answer started a fresh network budget"
+    );
+    access.link().connecting().set(false);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
     assert_eq!(*directory.sign_in.answers().borrow(), ["hunter2"]);
     let answer = response.try_recv().unwrap().unwrap().unwrap();
     assert!(answer["terminal"]["id"].is_string());
     cx.update(|cx| {
         assert!(thread.read(cx).sign_in_waits().is_empty());
         assert_eq!(f.workspace.read(cx).items(cx).count(), 1, "still no tab");
+    });
+}
+
+#[gpui_kit::test]
+fn a_stalled_connection_after_sign_in_still_times_out(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let directory = install(&f, cx);
+    directory.sign_in.asks().set(true);
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    let server = cx.update(|cx| {
+        thread.update(cx, |thread, cx| {
+            thread.attach(Attachment::Group("prod".into()), cx);
+            thread.offline_servers(cx)[0].0.server_id.clone()
+        })
+    });
+    let mut response = queue_server_open(&f, &thread, &server, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("tool-Allow for this server", 0usize), cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let access = directory.accesses.borrow()[0].clone();
+    access.link().connecting().set(true);
+    directory.sign_in.asks().set(false);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(response.try_recv().unwrap().is_none());
+    cx.executor().advance_clock(Duration::from_secs(61));
+    cx.run_until_parked();
+    let error = response.try_recv().unwrap().unwrap().unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("Connecting to the server timed out.")
+    );
+    let item = directory.background.borrow()[0];
+    cx.update(|cx| {
+        assert!(!f.workspace.read(cx).is_background(item, cx));
+        assert!(thread.read(cx).sign_in_waits().is_empty());
+    });
+}
+
+#[gpui_kit::test]
+fn stopping_the_chat_cancels_the_sign_in_wait(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    let directory = show_hidden_sign_in(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    cx.update(|cx| thread.update(cx, |thread, cx| thread.stop(cx)));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let item = directory.background.borrow()[0];
+    cx.update(|cx| {
+        assert!(!f.workspace.read(cx).is_background(item, cx));
+        assert!(thread.read(cx).sign_in_waits().is_empty());
     });
 }
 

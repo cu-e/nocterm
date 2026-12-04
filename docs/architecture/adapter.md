@@ -168,7 +168,10 @@ first connection. Every hop verifies its own host key and completes authenticati
 before a forward is requested through it, with prompts tagged by their hop. The
 connection timeout applies per hop, a failure is attributed to its hop, routes over
 the limit are refused before any I/O, and closing the session closes the chain from the
-destination outward.
+destination outward. A link that expired while awaiting a secret answer can be
+re-established once within the same route and source; the replacement verifies
+host trust again and asks fresh questions, without replaying any answer
+([ADR 0181](../adr/0181-sign-in-waits-do-not-spend-connection-deadlines.md)).
 
 Structured local commands through `HostExec::exec` start on a worker when their
 future is polled. The worker owns cleanup independently of output delivery or
