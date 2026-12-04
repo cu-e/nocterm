@@ -39,12 +39,22 @@ const MAX_KEY_OFFERS: usize = 4;
 /// Times the user may mistype one secret.
 const MAX_SECRET_ATTEMPTS: usize = 3;
 
+/// A dead unauthenticated handle is not a rejected credential. Its question
+/// cannot be answered on another connection; the verified link may ask anew.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AuthError {
+    #[error("The server closed the SSH connection while waiting for sign-in.")]
+    ExpiredPrompt,
+    #[error(transparent)]
+    Session(#[from] SessionError),
+}
+
 pub(crate) async fn authenticate(
     handle: &mut Handle<Client>,
     login: &Login<'_>,
     config: &SshConfig,
     driver: &SessionDriver,
-) -> Result<(), SessionError> {
+) -> Result<(), AuthError> {
     let mut authenticator = Authenticator {
         handle,
         login,
@@ -70,7 +80,7 @@ struct Authenticator<'a> {
 }
 
 impl<'a> Authenticator<'a> {
-    async fn run(&mut self, config: &SshConfig) -> Result<(), SessionError> {
+    async fn run(&mut self, config: &SshConfig) -> Result<(), AuthError> {
         // Asking for no authentication is how a client learns what the host
         // accepts; a few hosts really do let the user in right here.
         let probe = self.handle.authenticate_none(self.user()).await;
@@ -102,7 +112,8 @@ impl<'a> Authenticator<'a> {
                 "{}@{} accepted an authentication factor, but sign-in is incomplete. {remaining}",
                 self.user(),
                 self.login.target().host
-            )));
+            ))
+            .into());
         }
         if let Some(message) =
             key_required_message(public_key_only, self.login.auth(), self.rejected_key)
@@ -111,12 +122,14 @@ impl<'a> Authenticator<'a> {
                 "{}@{} {message}",
                 self.user(),
                 self.login.target().host
-            )));
+            ))
+            .into());
         }
         Err(SessionError::AuthenticationFailed {
             user: self.user().to_owned(),
             host: self.login.target().host.clone(),
-        })
+        }
+        .into())
     }
 
     fn user(&self) -> &'a str {
@@ -219,7 +232,7 @@ impl<'a> Authenticator<'a> {
         Ok(false)
     }
 
-    async fn try_default_keys(&mut self, config: &SshConfig) -> Result<bool, SessionError> {
+    async fn try_default_keys(&mut self, config: &SshConfig) -> Result<bool, AuthError> {
         let Some(directory) = &config.identity_dir else {
             return Ok(false);
         };
@@ -233,7 +246,7 @@ impl<'a> Authenticator<'a> {
 
     /// Offers one private key file. `explicit` is set for a key the user
     /// chose, whose absence is worth a warning.
-    async fn try_key_file(&mut self, path: &Path, explicit: bool) -> Result<bool, SessionError> {
+    async fn try_key_file(&mut self, path: &Path, explicit: bool) -> Result<bool, AuthError> {
         if !self.may_offer_key() {
             return Ok(false);
         }
@@ -254,7 +267,7 @@ impl<'a> Authenticator<'a> {
         {
             return Ok(false);
         }
-        let Some(key) = self.unlock(path, text).await else {
+        let Some(key) = self.unlock(path, text).await? else {
             return Ok(false);
         };
         let public = key.public_key().key_data().clone();
@@ -273,7 +286,7 @@ impl<'a> Authenticator<'a> {
                 ..
             })
         );
-        self.succeeded(result)
+        Ok(self.succeeded(result)?)
     }
 
     /// Offers the key the profile keeps in the vault. The terminal answers
@@ -283,7 +296,7 @@ impl<'a> Authenticator<'a> {
         &mut self,
         credential: CredentialId,
         public_key: &str,
-    ) -> Result<bool, SessionError> {
+    ) -> Result<bool, AuthError> {
         if !self.may_offer_key() {
             return Ok(false);
         }
@@ -299,7 +312,7 @@ impl<'a> Authenticator<'a> {
                 credential,
                 public_key: public_key.to_owned(),
             })
-            .await
+            .await?
         else {
             return Ok(false);
         };
@@ -319,8 +332,9 @@ impl<'a> Authenticator<'a> {
             },
             _ => None,
         };
-        self.offer_vault_key(named.key_data().clone(), key, hash)
-            .await
+        Ok(self
+            .offer_vault_key(named.key_data().clone(), key, hash)
+            .await?)
     }
 
     /// Offers `key` the profile keeps in the vault.
@@ -345,33 +359,40 @@ impl<'a> Authenticator<'a> {
 
     /// Decodes a private key, asking for its passphrase if it has one.
     /// `None` means the key cannot be used.
-    async fn unlock(&self, path: &Path, text: Arc<Zeroizing<Vec<u8>>>) -> Option<PrivateKey> {
+    async fn unlock(
+        &self,
+        path: &Path,
+        text: Arc<Zeroizing<Vec<u8>>>,
+    ) -> Result<Option<PrivateKey>, AuthError> {
         match decode(text.clone(), None).await {
-            Ok(key) => return Some(key),
+            Ok(key) => return Ok(Some(key)),
             Err(russh::keys::Error::KeyIsEncrypted) => {}
             Err(error) => {
                 tracing::warn!(key = %path.display(), %error, "unusable private key");
-                return None;
+                return Ok(None);
             }
         }
 
         for attempt in 0..MAX_SECRET_ATTEMPTS {
             // Dismissing the prompt skips this key, not the whole sign-in.
-            let passphrase = self
+            let Some(passphrase) = self
                 .ask(SecretRequest::KeyPassphrase {
                     path: path.to_owned(),
                     retry: attempt > 0,
                 })
-                .await?;
+                .await?
+            else {
+                return Ok(None);
+            };
             if let Ok(key) = decode(text.clone(), Some(passphrase)).await {
-                return Some(key);
+                return Ok(Some(key));
             }
         }
-        None
+        Ok(None)
     }
 
     /// The methods that need the user at the keyboard.
-    async fn try_typed_secrets(&mut self) -> Result<bool, SessionError> {
+    async fn try_typed_secrets(&mut self) -> Result<bool, AuthError> {
         let mut passwords = 0;
         let mut conversations = 0;
 
@@ -382,12 +403,13 @@ impl<'a> Authenticator<'a> {
                     retry: passwords > 0,
                 };
                 passwords += 1;
-                let password = self.ask(request).await.ok_or(SessionError::Cancelled)?;
+                let password = self.ask(request).await?.ok_or(SessionError::Cancelled)?;
                 let result = self
                     .handle
                     .authenticate_password(self.user(), password.expose())
                     .await;
-                if self.succeeded(result)? {
+                let result = self.after_prompt(result)?;
+                if self.succeeded(Ok(result))? {
                     return Ok(true);
                 }
             } else if self.offers(MethodKind::KeyboardInteractive)
@@ -405,7 +427,7 @@ impl<'a> Authenticator<'a> {
 
     /// Keyboard-interactive: the host asks questions in its own words until
     /// it is satisfied (one-time codes, PAM password prompts).
-    async fn converse(&mut self) -> Result<bool, SessionError> {
+    async fn converse(&mut self) -> Result<bool, AuthError> {
         let mut response = self
             .handle
             .authenticate_keyboard_interactive_start(self.user(), None)
@@ -436,28 +458,42 @@ impl<'a> Authenticator<'a> {
                             },
                             echo: prompt.echo,
                         };
-                        let answer = self.ask(request).await.ok_or(SessionError::Cancelled)?;
+                        let answer = self.ask(request).await?.ok_or(SessionError::Cancelled)?;
                         answers.push(answer.expose().to_owned());
                     }
-                    response = self
+                    let result = self
                         .handle
                         .authenticate_keyboard_interactive_respond(answers)
-                        .await
-                        .map_err(lost)?;
+                        .await;
+                    response = self.after_prompt(result)?;
                 }
             }
         }
     }
 
-    async fn ask(&self, request: SecretRequest) -> Option<Secret> {
-        self.driver
+    async fn ask(&self, request: SecretRequest) -> Result<Option<Secret>, AuthError> {
+        let answer = self
+            .driver
             .ask(|reply| Prompt::Secret {
                 request,
                 hop: self.login.hop(),
                 reply,
             })
             .await
-            .flatten()
+            .flatten();
+        if answer.is_some() && self.handle.is_closed() {
+            return Err(AuthError::ExpiredPrompt);
+        }
+        Ok(answer)
+    }
+
+    /// The protocol can close between accepting a reply and sending it.
+    /// Retry only the link, never the old answer.
+    fn after_prompt<T>(&self, result: Result<T, russh::Error>) -> Result<T, AuthError> {
+        if matches!(&result, Err(russh::Error::SendError)) && self.handle.is_closed() {
+            return Err(AuthError::ExpiredPrompt);
+        }
+        result.map_err(|error| lost(error).into())
     }
 }
 
