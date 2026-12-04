@@ -43,58 +43,6 @@ fn current_model(thread: &Entity<AgentThread>, cx: &mut TestAppContext) -> Strin
 }
 
 #[gpui_kit::test]
-fn codex_full_access_with_terminals_warns_until_user_changes_mode(cx: &mut TestAppContext) {
-    let f = fixture(cx);
-    f.commands.config.set_options(vec![
-        ConfigOption::select(
-            "mode",
-            "Mode",
-            "agent-full-access",
-            vec![
-                ConfigChoice::new("agent-full-access", "Full access"),
-                ConfigChoice::new("workspace-write", "Workspace access"),
-            ],
-        )
-        .category(ConfigCategory::Mode),
-    ]);
-    let thread = chat(&f, cx);
-    cx.run_until_parked();
-    thread.update(cx, |thread, cx| {
-        thread.replace_composer_context(Vec::new(), cx)
-    });
-    cx.update_window(f.handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("codex-mcp-approval-warning").is_none());
-    })
-    .unwrap();
-    thread.update(cx, |thread, cx| {
-        thread.attach(Attachment::Terminal(f.terminal), cx);
-    });
-    cx.run_until_parked();
-    assert!(f.commands.config.requests().is_empty());
-    cx.update_window(f.handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("codex-mcp-approval-warning").is_some());
-        window.click("config-picker-mode", cx);
-        window.render_frame(cx);
-        window.click("config-mode-workspace-write", cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
-    let requests = f.commands.config.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(
-        requests[0].setting,
-        ConfigSetting::Choice("workspace-write".into())
-    );
-    cx.update_window(f.handle, |_, window, cx| {
-        window.render_frame(cx);
-        assert!(window.try_find("codex-mcp-approval-warning").is_none());
-    })
-    .unwrap();
-}
-
-#[gpui_kit::test]
 fn a_new_chat_connects_at_once_so_its_model_is_chosen_before_the_first_message(
     cx: &mut TestAppContext,
 ) {

@@ -101,7 +101,7 @@ pub(in crate::panel) fn source(call: &ToolRecord, redact: bool) -> Option<Output
     {
         output.append(Output::plain(
             "Codex approval mode",
-            "Codex refused this request before it reached Nocterm. Select Workspace access instead of Full access to allow approval requests, then retry. Nocterm terminal permissions still apply.".into(),
+            "Codex refused this request before it reached Nocterm because its effective approval policy is never. The displayed mode can differ from the effective mode, especially with /goal. Stop the goal, select Workspace access and send a regular message before resuming. Nocterm terminal permissions still apply.".into(),
         ));
     }
     if output.sections.is_empty() {

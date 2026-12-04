@@ -13,7 +13,6 @@ use gpui_kit::{
     px, rems,
 };
 use nocterm_ai::model::auth::AuthFlow;
-use nocterm_ai::model::controls::{ConfigCategory, ConfigKind};
 use nocterm_ui::IconName;
 
 use super::{
@@ -22,23 +21,12 @@ use super::{
 };
 use crate::thread::{AgentThread, config_label};
 
-fn codex_mcp_approval_warning(thread: &AgentThread) -> bool {
-    if thread.document().agent_id() != "codex" || thread.composer().attachments().is_empty() {
-        return false;
-    }
-    let config = thread.configuration();
-    match config
-        .options()
-        .iter()
-        .find(|option| option.category == Some(ConfigCategory::Mode))
-    {
-        Some(option) => {
-            matches!(&option.kind, ConfigKind::Select(select) if select.current.as_str() == "agent-full-access")
-        }
-        None => config
-            .current_mode()
-            .is_some_and(|mode| mode.as_str() == "agent-full-access"),
-    }
+fn codex_goal_mode_notice(thread: &AgentThread) -> bool {
+    thread.document().agent_id() == "codex"
+        && thread.draft_text().is_some_and(|draft| {
+            nocterm_ai::commands::invocation(draft, thread.configuration().commands())
+                .is_some_and(|command| command.name == "goal")
+        })
 }
 
 fn remove_image(origin: gpui_kit::EntityId, index: usize, cx: &mut Context<AgentPanel>) -> Button {
@@ -409,14 +397,14 @@ impl ComposerRenderer {
                     .into_any_element(),
             );
         }
-        if codex_mcp_approval_warning(thread.read(cx)) {
+        if codex_goal_mode_notice(thread.read(cx)) {
             notices.push(
                 div()
-                    .id("codex-mcp-approval-warning")
+                    .id("codex-goal-mode-notice")
                     .test_support()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("Full access blocks approval-required Codex MCP tools. Select Workspace access to allow approval requests.")
+                    .child("Codex goal commands may retain the last applied permission mode. After changing mode, send a regular message before starting or resuming a goal.")
                     .into_any_element(),
             );
         }
