@@ -465,9 +465,21 @@ fn exchange(f: &Fixture, text: &str, answer: &str, cx: &mut TestAppContext) -> S
     session
 }
 
-struct Directory(std::cell::RefCell<Vec<nocterm_workspace::ConnectionSummary>>);
+struct Directory(
+    std::cell::RefCell<Vec<nocterm_workspace::ConnectionSummary>>,
+    std::cell::Cell<usize>,
+);
+impl Directory {
+    fn new(entries: std::cell::RefCell<Vec<nocterm_workspace::ConnectionSummary>>) -> Self {
+        Self(entries, std::cell::Cell::new(0))
+    }
+    fn reads(&self) -> usize {
+        self.1.get()
+    }
+}
 impl nocterm_workspace::ConnectionDirectory for Directory {
     fn connections(&self, _: &App) -> Vec<nocterm_workspace::ConnectionSummary> {
+        self.1.set(self.1.get() + 1);
         self.0.borrow().clone()
     }
     fn open(

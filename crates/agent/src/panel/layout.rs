@@ -91,7 +91,7 @@ pub(super) struct PanelLayout {
     parts: super::parts::PanelParts,
 }
 impl PanelLayout {
-    pub(super) fn new(layout: LayoutHandle, cx: &mut Context<AgentPanel>) -> Self {
+    pub(super) fn new(layout: LayoutHandle, window: &Window, cx: &mut Context<AgentPanel>) -> Self {
         let mut bindings = Vec::new();
         let splits = [1, 0].map(|index| {
             let split = cx.new(|_| ResizableState::default());
@@ -112,6 +112,8 @@ impl PanelLayout {
                 panel.on_shared_history_width_changed(value, cx)
             });
         }));
+        let parts = super::parts::PanelParts::new(cx);
+        bindings.push(parts.observe_status_visibility(window));
         Self {
             history: true,
             widened: None,
@@ -121,7 +123,7 @@ impl PanelLayout {
             layout,
             _bindings: bindings,
             refresh: std::array::from_fn(|_| SplitRefresh::Idle),
-            parts: super::parts::PanelParts::new(cx),
+            parts,
         }
     }
     pub(super) fn history(&self) -> bool {

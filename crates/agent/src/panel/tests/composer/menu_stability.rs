@@ -13,7 +13,7 @@ impl gpui_kit::Render for PanelHost {
 }
 
 fn many_servers(f: &Fixture, cx: &mut TestAppContext) -> Rc<Directory> {
-    let directory = Rc::new(Directory(std::cell::RefCell::new(
+    let directory = Rc::new(Directory::new(std::cell::RefCell::new(
         (0..35)
             .map(|index| super::super::servers::summary(&format!("server-{index:02}"), None))
             .collect(),

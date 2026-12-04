@@ -23,7 +23,7 @@ fn attach_menu_lists_servers_under_their_folders(cx: &mut TestAppContext) {
         icon: None,
         flag: None,
     };
-    let directory = Rc::new(Directory(std::cell::RefCell::new(vec![
+    let directory = Rc::new(Directory::new(std::cell::RefCell::new(vec![
         server("proxmox", Some("homelab")),
         server("backup", None),
         server("ai-server", Some("homelab")),

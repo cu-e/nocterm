@@ -741,9 +741,13 @@ each agent message's and expanded reasoning's parsed Markdown per row, so a row
 scrolled back into view keeps its parse. The chat document's transcript generation
 marks replacements. Within one generation, stream updates and reveal ticks let the
 row sanitize and parse just the appended text, unless an image marker crosses the
-chunk boundary. PanelLayout keeps the panel's regions as cached views: the transcript, the
-history and the footer (approvals, status, queue, commands and composer), which is
-cached to its content and keeps its last height while reused. Any panel notify
+chunk boundary. PanelLayout keeps separate views for the transcript, history,
+approvals, status and footer (queue, commands and composer). The approval and
+footer regions are cached to their content and retain their last
+height while reused. The status stays live so its layout-time animation wake is
+not discarded by content-sized replay. The thinking indicator paints three
+time-based rounded quads; its paced redraw invalidates only the status region,
+without rebuilding the composer or its attachment index. Any panel notify
 redraws every region; a change of the open
 chat redraws the transcript only when its rows or what they show changed, typing
 redraws the footer, and the coalesced redraw of other chats redraws the history only
