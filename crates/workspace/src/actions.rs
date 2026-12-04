@@ -167,3 +167,17 @@ pub fn request_sign_in(window: &mut gpui_kit::Window, cx: &mut gpui_kit::App) {
         window.dispatch_action(action, cx);
     }
 }
+
+/// Create a temporary workspace from the original terminal tab, not the focused tab.
+#[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
+#[action(namespace = workspace, no_json)]
+pub struct CreateWorkspaceFromTab {
+    pub item: gpui_kit::EntityId,
+}
+
+/// Edit the definition of the original outer workspace tab.
+#[derive(Clone, Debug, PartialEq, gpui_kit::Action)]
+#[action(namespace = workspace, no_json)]
+pub struct EditWorkspaceFromTab {
+    pub item: gpui_kit::EntityId,
+}

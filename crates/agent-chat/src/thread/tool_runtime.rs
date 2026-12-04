@@ -270,9 +270,10 @@ impl ToolRuntime {
         &mut self,
         input: &resolution::Resolution,
         defaults: &[Attachment],
+        workspace: Option<&nocterm_ai::context::WorkspaceDescriptor>,
         cx: &gpui::App,
     ) -> String {
-        self.turn.context(input, defaults, cx)
+        self.turn.context(input, defaults, workspace, cx)
     }
     /// Tells the chat's bridge what it offers the agent: the file tools only while an attached
     /// terminal takes them. The bridge tells a connected agent when that changes.

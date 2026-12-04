@@ -115,6 +115,20 @@ impl ChatWorkspace for WorkspaceSeat {
             .map(|directory| directory.connections(cx))
             .unwrap_or_default()
     }
+    fn workspace_description(&self, cx: &App) -> Option<nocterm_ai::context::WorkspaceDescriptor> {
+        if !self.current() {
+            return None;
+        }
+        let metadata = self
+            .workspace
+            .upgrade()?
+            .read(cx)
+            .context_ai_description(self.source, cx)?;
+        Some(nocterm_ai::context::WorkspaceDescriptor {
+            name: metadata.name.to_string(),
+            description: metadata.description.to_string(),
+        })
+    }
     fn opens_connections(&self, cx: &App) -> bool {
         self.terminals(cx).is_some()
             && self.workspace.upgrade().is_some_and(|workspace| {

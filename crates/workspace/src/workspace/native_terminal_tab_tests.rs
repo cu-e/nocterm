@@ -588,3 +588,27 @@ fn deferred_find_is_cancelled_when_its_bottom_target_hides_before_delivery(
         assert_eq!(tab.read_with(cx, |tab, _| tab.closed.get()), 0);
     }
 }
+
+#[gpui_kit::test]
+fn central_tab_admission_and_activation_restore_zoomed_bottom_dock(cx: &mut TestAppContext) {
+    let (window, ws, tabs) = open_three(cx, false);
+    let local = cx.update(|cx| tab(cx, "/local"));
+    with(cx, window, &ws, |ws, window, cx| {
+        ws.add_local_terminal(local.clone(), window, cx);
+    });
+    zoom(cx, window, &ws, local.entity_id());
+    cx.update(|cx| assert!(ws.read(cx).zoomed_pane(cx).is_some()));
+    with(cx, window, &ws, |ws, window, cx| {
+        assert!(ws.activate_item_by_id(tabs[0].entity_id(), window, cx));
+        assert!(ws.zoomed_pane(cx).is_none());
+        assert!(ws.dock_region_open(DockPlacement::Bottom, cx));
+    });
+    zoom(cx, window, &ws, local.entity_id());
+    let new = cx.update(|cx| tab(cx, "/settings"));
+    with(cx, window, &ws, |ws, window, cx| {
+        ws.add_item(new.clone(), window, cx);
+        assert!(ws.zoomed_pane(cx).is_none());
+        assert!(ws.dock_region_open(DockPlacement::Bottom, cx));
+        assert_eq!(ws.active_item(cx).unwrap().item_id(), new.entity_id());
+    });
+}

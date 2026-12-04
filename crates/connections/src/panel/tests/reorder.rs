@@ -10,6 +10,7 @@ fn dropping_on_a_row_places_the_connection_above_it(cx: &mut TestAppContext) {
         group: group.map(Into::into),
         target: nocterm_session::Target::new("ci", name, 22),
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         auth: Default::default(),
         credential: None,

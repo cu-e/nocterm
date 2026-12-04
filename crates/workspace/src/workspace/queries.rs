@@ -85,6 +85,19 @@ impl Workspace {
             .content()
             .terminals(cx))
     }
+    /// Reads only metadata of the original live surface, even when it is hidden.
+    pub fn context_ai_description(
+        &self,
+        source: ProjectSurfaceReceipt,
+        cx: &App,
+    ) -> Option<crate::WorkspaceDescription> {
+        self.surfaces
+            .window()
+            .resolve(source, cx)
+            .ok()?
+            .read(cx)
+            .ai_description()
+    }
     pub fn selected_context(&self, cx: &App) -> nocterm_project_model::ContextId {
         self.context_source(cx).context()
     }

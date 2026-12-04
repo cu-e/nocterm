@@ -34,8 +34,12 @@ impl fmt::Display for ProfileId {
 /// A saved connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Profile {
+    /// Existing AI-shared description; retain its persisted field name.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    /// Human notes, never projected into agent context.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notes: String,
     #[serde(
         default,
         skip_serializing_if = "nocterm_session::SessionOptions::is_default"

@@ -13,6 +13,7 @@ fn profile(name: String) -> Profile {
         id: profile_id_for(&name),
         name,
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         target: Target::new("ci", "initial.example", 22),
         auth: Auth::Password,

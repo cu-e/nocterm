@@ -201,8 +201,10 @@ impl AgentThread {
     pub fn context(&mut self, cx: &App) -> String {
         self.offer_tools(cx);
         let input = self::tool_runtime::resolution::Resolution::observe(self.deps.seat(), cx);
+        let attachments = self.composer.default_attachments();
+        let workspace = self.deps.seat().workspace_description(cx);
         self.tools
-            .context(&input, self.composer.default_attachments(), cx)
+            .context(&input, attachments, workspace.as_ref(), cx)
     }
 
     pub fn offline_servers(&mut self, cx: &App) -> Vec<(ServerDescriptor, ConnectionSummary)> {

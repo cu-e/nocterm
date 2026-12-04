@@ -151,6 +151,43 @@ fn chats_keep_their_workspace_terminals_while_another_workspace_is_active(cx: &m
 }
 
 #[gpui_kit::test]
+fn workspace_ai_context_reads_live_original_metadata_not_selected_workspace(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture(cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        let first = nocterm_project_model::ProjectId::from_bytes([1; 16]);
+        let (seat, surface, outer) = project_seat(&f, first, window, cx);
+        surface.set_ai_description("First", "original workspace hint", cx);
+        let second = nocterm_project_model::ProjectId::from_bytes([2; 16]);
+        let (other, other_surface, _) = project_seat(&f, second, window, cx);
+        other_surface.set_ai_description("Second", "unrelated workspace hint", cx);
+        assert_eq!(
+            seat.workspace_description(cx).unwrap().description,
+            "original workspace hint"
+        );
+        assert_eq!(
+            other.workspace_description(cx).unwrap().description,
+            "unrelated workspace hint"
+        );
+        surface.set_ai_description("First", "edited workspace hint", cx);
+        assert_eq!(
+            seat.workspace_description(cx).unwrap().description,
+            "edited workspace hint"
+        );
+        f.workspace.update(cx, |workspace, cx| {
+            let index = workspace
+                .items(cx)
+                .position(|item| item.item_id() == outer.entity_id())
+                .unwrap();
+            workspace.close_item(index, window, cx);
+        });
+        assert!(seat.workspace_description(cx).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn simultaneous_account_sources_filter_foreign_terminals_and_relogin_cannot_reclaim_old_authority(
     cx: &mut TestAppContext,
 ) {

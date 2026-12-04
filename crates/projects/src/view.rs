@@ -124,6 +124,11 @@ impl ProjectView {
         cx: &mut Context<Self>,
     ) -> Self {
         surface.set_monitor_target(presentation.definition.target().clone(), cx);
+        surface.set_ai_description(
+            presentation.definition.name(),
+            presentation.definition.ai_description(),
+            cx,
+        );
         let subscriptions = Self::subscribe(&installed, &surface, &workspace, window, cx);
         Self {
             installed,
@@ -338,15 +343,32 @@ impl ProjectView {
     pub(crate) fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(definition) = self.installed.catalog(cx).get(self.project()) {
             if definition.target() != self.presentation.definition.target() {
-                self.presentation.parent_item = None;
-                self.lifetime.retry(Err(
-                    nocterm_workspace_ports::ProjectParentError::WrongHost.into()
-                ));
+                // Folder-only edits on the same original host keep the captured launch,
+                // and affect future terminals without modifying an already running shell.
+                match (
+                    self.presentation.definition.host_folder(),
+                    definition.host_folder(),
+                ) {
+                    (Some((previous, _)), Some((host, root))) if previous == host => {
+                        self.lifetime.update_root(root.clone());
+                    }
+                    _ => {
+                        self.presentation.parent_item = None;
+                        self.lifetime.retry(Err(
+                            nocterm_workspace_ports::ProjectParentError::WrongHost.into(),
+                        ));
+                    }
+                }
             }
             self.presentation.definition = definition.clone();
         }
         self.surface
             .set_monitor_target(self.presentation.definition.target().clone(), cx);
+        self.surface.set_ai_description(
+            self.presentation.definition.name(),
+            self.presentation.definition.ai_description(),
+            cx,
+        );
         if let Some(root) = crate::location::root(self.presentation.definition.target()) {
             self.surface.set_root(root, cx);
         }
@@ -428,6 +450,17 @@ impl ProjectView {
             .border_b_1()
             .border_color(theme.border)
             .child(self.presentation.caption(icon, cx))
+            .when(
+                self.installed.model().is_temporary(self.project(), cx),
+                |header| {
+                    header.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("Temporary"),
+                    )
+                },
+            )
             .child(
                 Button::new("project-terminal-new")
                     .ghost()

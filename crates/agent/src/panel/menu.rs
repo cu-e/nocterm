@@ -155,6 +155,7 @@ impl ConfigMenuRenderer {
         let panel = cx.weak_entity();
         let content_panel = panel.clone();
         let open = menus.current() == Some(&kind);
+        let attachment_focus = (kind == MenuKind::Context).then(|| menus.attachment_focus(cx));
         Popover::new(id)
             .anchor(anchor)
             .p_1()
@@ -162,9 +163,12 @@ impl ConfigMenuRenderer {
             .trigger(trigger)
             .trigger_style(gpui_kit::StyleRefinement::default().min_w_0().max_w_full())
             .open(open)
-            .on_open_change(move |open, _, cx| {
+            .when_some(attachment_focus, |popover, focus| {
+                popover.track_focus(&focus)
+            })
+            .on_open_change(move |open, window, cx| {
                 let _ = panel.update(cx, |this, cx| {
-                    this.on_menu_open_changed(kind.clone(), *open, cx);
+                    this.on_menu_open_changed(kind.clone(), *open, window, cx);
                 });
             })
             .content(move |_, window, cx| {
@@ -177,12 +181,15 @@ impl ConfigMenuRenderer {
 
 impl ConfigMenuRenderer {
     pub(super) fn render_menu(
-        mut frame: MenuFrame,
+        frame: MenuFrame,
         window: &gpui_kit::Window,
         cx: &mut Context<AgentPanel>,
     ) -> gpui_kit::AnyElement {
         let kind = frame.kind.clone();
         let heading = Self::menu_heading(kind.as_ref(), frame.thread.as_ref(), cx);
+        if kind == Some(MenuKind::Context) {
+            return Self::attachment_frame(heading, frame, cx);
+        }
         let mut menu = ConfigMenuRenderer::frame(heading, cx);
         match kind {
             Some(MenuKind::Agents) => {
@@ -193,14 +200,6 @@ impl ConfigMenuRenderer {
                     window,
                     cx,
                 ));
-            }
-            Some(MenuKind::Context) => {
-                menu = menu.child(
-                    frame
-                        .attachment
-                        .take()
-                        .unwrap_or_else(|| div().into_any_element()),
-                )
             }
             Some(MenuKind::Config(id)) => {
                 if let Some(thread) = frame.thread.clone() {
@@ -223,13 +222,46 @@ impl ConfigMenuRenderer {
             Some(MenuKind::Modes) => {
                 menu = menu.children(Self::mode_choices(frame.thread.as_ref(), cx))
             }
-            Some(MenuKind::Usage) | None => {}
+            Some(MenuKind::Context | MenuKind::Usage) | None => {}
         }
         menu.test_support().into_any_element()
     }
 }
 
 impl ConfigMenuRenderer {
+    fn attachment_frame(
+        heading: String,
+        frame: MenuFrame,
+        cx: &Context<AgentPanel>,
+    ) -> gpui_kit::AnyElement {
+        v_flex()
+            .w(rems(18.))
+            .max_h(rems(18.))
+            .gap_1()
+            .child(
+                div()
+                    .id("agent-menu-heading")
+                    .test_support()
+                    .flex_shrink_0()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .font_semibold()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(heading),
+            )
+            .child(div().flex_shrink_0().child(frame.query_input))
+            .child(
+                v_flex()
+                    .id("agent-picker")
+                    .test_support()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(frame.attachment.unwrap_or_else(|| div().into_any_element())),
+            )
+            .into_any_element()
+    }
+
     fn menu_heading(
         kind: Option<&MenuKind>,
         thread: Option<&gpui_kit::Entity<crate::thread::AgentThread>>,

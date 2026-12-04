@@ -236,3 +236,58 @@ fn reopening_the_attachment_picker_starts_at_the_top(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn attachment_search_takes_focus_filters_and_restores_the_draft(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    many_servers(&f, cx);
+    new_chat(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.focus(&f.panel.read(cx).composer_focus(cx), cx);
+        window.input("draft", cx);
+        window.click("agent-attach-context", cx);
+        assert!(window.try_find("attachment-query").is_some());
+        window.input("SERVER-10", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("attach-connection-server-00").is_none());
+        assert!(window.try_find(ROW).is_some());
+        assert_eq!(f.panel.read(cx).composer_text(cx).as_ref(), "draft");
+        window.click(ROW, cx);
+        let thread = f.panel.read(cx).current().unwrap();
+        assert!(
+            thread
+                .read(cx)
+                .composer()
+                .attachments()
+                .contains(&Attachment::Connection("server-10".into()))
+        );
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("agent-picker").is_none());
+        window.input(" continued", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            f.panel.read(cx).composer_text(cx).as_ref(),
+            "draft continued"
+        );
+        window.click("agent-attach-context", cx);
+        assert!(window.try_find("attach-connection-server-00").is_some());
+        window.input("nothing matches", cx);
+        window.render_frame(cx);
+        assert!(
+            window
+                .try_find("No matching servers or terminals")
+                .is_some()
+        );
+        window.click("agent-attach-context", cx);
+        window.render_frame(cx);
+        window.input("!", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            f.panel.read(cx).composer_text(cx).as_ref(),
+            "draft continued!"
+        );
+    })
+    .unwrap();
+}

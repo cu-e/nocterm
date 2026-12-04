@@ -11,6 +11,7 @@ fn history_profile(target: Target) -> nocterm_connections_model::profiles::Profi
         id: nocterm_connections_model::profiles::ProfileId::from_bytes([7; 16]),
         name: "History".into(),
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         target,
         auth: Auth::Password,

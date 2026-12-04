@@ -112,6 +112,14 @@ impl ProjectTerminalOpen for ProjectTerminals {
     }
 }
 impl ProjectTerminalSession for FolderSession {
+    fn with_root(&self, root: RootPath) -> Rc<dyn ProjectTerminalSession> {
+        Rc::new(Self {
+            installed: self.installed.clone(),
+            spec: self.spec.clone(),
+            local: self.local,
+            root,
+        })
+    }
     fn open(
         &self,
         target: ProjectTerminalTarget,

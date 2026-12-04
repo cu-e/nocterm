@@ -48,6 +48,7 @@ impl Scene {
             id: nocterm_connections_model::test_support::profile_id_for("source"),
             name: "source".into(),
             description: String::new(),
+            notes: String::new(),
             options: Default::default(),
             target: Target::new("ci", "example.com", 22),
             auth: Default::default(),

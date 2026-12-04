@@ -67,6 +67,7 @@ impl AttachmentMenuRenderer {
     pub(super) fn render_attach_menu(
         thread: Option<Entity<AgentThread>>,
         workspace: gpui_kit::WeakEntity<nocterm_workspace::Workspace>,
+        query: &str,
         cx: &mut Context<AgentPanel>,
     ) -> AnyElement {
         let (Some(thread), Some(workspace)) = (thread, workspace.upgrade()) else {
@@ -89,7 +90,7 @@ impl AttachmentMenuRenderer {
             seat.opens_connections(cx)
                 .then(|| SavedServerOpen::Workspace(seat.clone()))
         };
-        let rows = Self::active_rows(&terminals, &summaries, &thread, cx);
+        let rows = Self::active_rows(&terminals, &summaries, &thread, query, cx);
         let mut sessions: HashMap<SharedString, Vec<&TerminalEntry>> = HashMap::new();
         for entry in &terminals {
             if let Some(profile) = entry
@@ -101,21 +102,26 @@ impl AttachmentMenuRenderer {
                 sessions.entry(profile).or_default().push(entry);
             }
         }
-        let mut menu =
-            v_flex()
-                .w_full()
-                .gap(px(2.))
-                .child(super::local_attachment::LocalAttachment::render(
-                    &thread,
-                    workspace.downgrade(),
-                    cx,
-                ));
+        let local = servers::matches_query("Local terminal", query);
+        let saved_rows = servers::server_rows(&summaries, query);
+        let empty = !local && rows.is_empty() && saved_rows.is_empty();
+        let mut menu = v_flex().w_full().gap(px(2.));
+        if local {
+            menu = menu.child(super::local_attachment::LocalAttachment::render(
+                &thread,
+                workspace.downgrade(),
+                cx,
+            ));
+        }
+        if empty {
+            menu = menu.child(heading("No matching servers or terminals", cx));
+        }
         if !rows.is_empty() {
             menu = menu.child(heading("Active sessions", cx)).children(rows);
         }
-        if !summaries.is_empty() {
+        if !saved_rows.is_empty() {
             menu = menu.child(heading("Saved servers", cx));
-            for row in servers::server_rows(&summaries) {
+            for row in saved_rows {
                 menu = menu.child(match row {
                     servers::ServerRow::Folder(group) => Self::folder_row(group, &thread, cx),
                     servers::ServerRow::Server { summary, nested } => Self::server_row(
@@ -138,6 +144,7 @@ impl AttachmentMenuRenderer {
         terminals: &[TerminalEntry],
         summaries: &[ConnectionSummary],
         thread: &Entity<AgentThread>,
+        query: &str,
         cx: &mut Context<AgentPanel>,
     ) -> Vec<AnyElement> {
         let seat = thread.read(cx).workspace_seat().clone();
@@ -159,7 +166,9 @@ impl AttachmentMenuRenderer {
                     continue;
                 }
             }
-            rows.push(Self::terminal_row(entry, thread, seat.clone(), cx));
+            if servers::matches_query(&entry.title, query) {
+                rows.push(Self::terminal_row(entry, thread, seat.clone(), cx));
+            }
         }
         rows
     }
