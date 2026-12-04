@@ -1,5 +1,21 @@
 # Changelog
 
+## [4.3.0](https://github.com/cu-e/nocterm/compare/v4.2.1...v4.3.0) (2026-12-04)
+
+
+### Features
+
+* **plugins-ui:** install external plugins in a modal ([cfc7cdb](https://github.com/cu-e/nocterm/commit/cfc7cdb54d65f1e8b858989773994fe21082459e))
+* **vault-ui:** reveal passwords in the unlocked vault ([01de257](https://github.com/cu-e/nocterm/commit/01de2575d582ab56284b501b843460f3b2a75be0))
+* **workspace:** extend terminal workspaces and agent context ([4bcc054](https://github.com/cu-e/nocterm/commit/4bcc05479a2ef09689fb971ab600a2e3c2912e83))
+
+
+### Bug Fixes
+
+* **agent:** preserve connection waits during human sign-in ([790fd29](https://github.com/cu-e/nocterm/commit/790fd29763011d695a1c0c4594ff3d2eb9beafc8))
+* **agent:** track autonomous provider turns in the composer ([#69](https://github.com/cu-e/nocterm/issues/69)) ([83a4cda](https://github.com/cu-e/nocterm/commit/83a4cdafb9c11ed585a98585aa98946845e1be68))
+* **gpui:** preserve tab geometry during drag ([5a8a8ca](https://github.com/cu-e/nocterm/commit/5a8a8ca039abce82bc99c4b5fcad179164194872))
+
 ## [4.2.1](https://github.com/cu-e/nocterm/compare/v4.2.0...v4.2.1) (2026-12-03)
 
 
