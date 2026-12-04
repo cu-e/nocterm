@@ -6,7 +6,7 @@ use gpui_kit::{
     px,
 };
 use nocterm_ai::model::content::Content;
-use nocterm_ai::model::tools::{ToolContent, ToolRecord};
+use nocterm_ai::model::tools::{ToolContent, ToolRecord, ToolStatus};
 use nocterm_ai::tool_display::{self, ToolDisplay, ToolOutcome};
 use serde_json::Value;
 
@@ -91,6 +91,19 @@ pub(in crate::panel) fn source(call: &ToolRecord, redact: bool) -> Option<Output
         .map(|display| display.tool.as_ref())
         .or_else(|| tool_display::fallback_tool(call));
     let mut output = provider_output(call, tool);
+    if tool.is_some()
+        && call.status == ToolStatus::Failed
+        && call
+            .raw_output
+            .as_ref()
+            .and_then(|raw| raw["error"]["message"].as_str())
+            == Some("MCP tool call requires approval, but approval policy is never")
+    {
+        output.append(Output::plain(
+            "Codex approval mode",
+            "Codex refused this request before it reached Nocterm. Select Workspace access instead of Full access to allow approval requests, then retry. Nocterm terminal permissions still apply.".into(),
+        ));
+    }
     if output.sections.is_empty() {
         return None;
     }

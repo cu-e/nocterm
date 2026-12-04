@@ -1,6 +1,6 @@
 use super::tool_output::exec_result;
 use crate::panel::entries::{tool_input, tool_output};
-use nocterm_ai::model::tools::ToolRecord;
+use nocterm_ai::model::tools::{ToolRecord, ToolStatus};
 use nocterm_ai::tool_display;
 use serde_json::json;
 
@@ -77,4 +77,46 @@ fn explicit_registered_envelopes_work_without_a_provider_name() {
     foreign.name = Some("mcp.external.exec_command".into());
     assert!(tool_display::requested_arguments(&foreign).is_none());
     assert!(tool_display::header(&foreign).starts_with("Tool call"));
+}
+
+#[test]
+fn codex_approval_policy_failure_explains_the_provider_gate() {
+    let error = "MCP tool call requires approval, but approval policy is never";
+    let call = ToolRecord::new("denied", "nocterm-26: exec_command")
+        .status(ToolStatus::Failed)
+        .raw_input(json!({"server":"nocterm-26","tool":"exec_command","arguments":{"terminal_id":"t5","program":"pwd","args":[],"yield_ms":1000}}))
+        .raw_output(json!({"result":null,"error":{"message":error}}));
+    let output = tool_output::source(&call, false).unwrap();
+    assert!(
+        output
+            .sections
+            .iter()
+            .any(|section| section.text.contains(error))
+    );
+    let help = output
+        .sections
+        .iter()
+        .find(|section| section.label == "Codex approval mode")
+        .unwrap();
+    assert!(help.text.contains("Workspace access"));
+    assert!(
+        help.text
+            .contains("Nocterm terminal permissions still apply")
+    );
+
+    for unrelated in [
+        call.clone()
+            .raw_input(json!({"server":"external","tool":"exec_command","arguments":{}})),
+        call.clone()
+            .raw_output(json!({"error":{"message":"Vault is locked"}})),
+        call.status(ToolStatus::Succeeded),
+    ] {
+        assert!(
+            !tool_output::source(&unrelated, false)
+                .unwrap()
+                .sections
+                .iter()
+                .any(|section| section.label == "Codex approval mode")
+        );
+    }
 }

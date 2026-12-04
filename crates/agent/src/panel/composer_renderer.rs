@@ -13,6 +13,7 @@ use gpui_kit::{
     px, rems,
 };
 use nocterm_ai::model::auth::AuthFlow;
+use nocterm_ai::model::controls::{ConfigCategory, ConfigKind};
 use nocterm_ui::IconName;
 
 use super::{
@@ -20,6 +21,25 @@ use super::{
     widgets::{attachment_icon, menu_variant, mode_label, running_dot},
 };
 use crate::thread::{AgentThread, config_label};
+
+fn codex_mcp_approval_warning(thread: &AgentThread) -> bool {
+    if thread.document().agent_id() != "codex" || thread.composer().attachments().is_empty() {
+        return false;
+    }
+    let config = thread.configuration();
+    match config
+        .options()
+        .iter()
+        .find(|option| option.category == Some(ConfigCategory::Mode))
+    {
+        Some(option) => {
+            matches!(&option.kind, ConfigKind::Select(select) if select.current.as_str() == "agent-full-access")
+        }
+        None => config
+            .current_mode()
+            .is_some_and(|mode| mode.as_str() == "agent-full-access"),
+    }
+}
 
 fn remove_image(origin: gpui_kit::EntityId, index: usize, cx: &mut Context<AgentPanel>) -> Button {
     Button::new(("remove-image", index))
@@ -386,6 +406,17 @@ impl ComposerRenderer {
                             .text_color(cx.theme().muted_foreground)
                             .child("Preparing images…"),
                     )
+                    .into_any_element(),
+            );
+        }
+        if codex_mcp_approval_warning(thread.read(cx)) {
+            notices.push(
+                div()
+                    .id("codex-mcp-approval-warning")
+                    .test_support()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Full access blocks approval-required Codex MCP tools. Select Workspace access to allow approval requests.")
                     .into_any_element(),
             );
         }
