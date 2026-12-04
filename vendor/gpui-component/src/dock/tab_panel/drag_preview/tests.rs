@@ -274,3 +274,29 @@ fn native_single_panel_title_preview_preserves_actual_title_surface(cx: &mut Tes
     let (cx, captured) = fixture(cx, false, false, true);
     assert_native_preview(cx, captured, "dock-title-drag-source", false);
 }
+
+#[gpui::test]
+fn dragging_over_a_floating_tab_preserves_its_drop_geometry(cx: &mut TestAppContext) {
+    let (cx, _) = fixture(cx, true, false, false);
+    let source = cx.debug_bounds("dock-tab-drag-source-0").unwrap();
+    let target = cx.debug_bounds("dock-tab-drag-source-1").unwrap();
+    let start = source.origin + point(px(18.), px(10.));
+    cx.simulate_mouse_move(start, None, Modifiers::none());
+    cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(
+        start + point(px(18.), px(0.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    cx.simulate_mouse_move(target.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    assert_eq!(
+        cx.debug_bounds("dock-tab-drag-source-1").unwrap(),
+        target,
+        "a drop highlight must not resize the target under the cursor"
+    );
+    cx.simulate_mouse_up(target.center(), MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+}
