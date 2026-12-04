@@ -18,6 +18,7 @@ pub enum VaultOperation {
     Unlock,
     ChangePassword,
     List,
+    RevealPassword,
     Delete,
 }
 
@@ -284,6 +285,22 @@ impl VaultAccess for ScriptedVaultAccess {
                 .ok_or(VaultError::NotFound)?;
             if !info.binding.answers(&binding) {
                 return Err(VaultError::Binding);
+            }
+            Ok(secret.clone())
+        })
+    }
+    fn reveal_password(&self, id: CredentialId) -> VaultFuture<Secret> {
+        self.gated_request(VaultOperation::RevealPassword, move |memory| {
+            if memory.status != VaultStatus::Unlocked {
+                return Err(VaultError::Locked);
+            }
+            let (info, secret) = memory
+                .records
+                .iter()
+                .find(|(info, _)| info.id == id)
+                .ok_or(VaultError::NotFound)?;
+            if !info.binding.can_reveal_password() {
+                return Err(VaultError::Unsupported);
             }
             Ok(secret.clone())
         })

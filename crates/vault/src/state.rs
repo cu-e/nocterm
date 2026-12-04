@@ -208,17 +208,28 @@ impl VaultState {
             .collect())
     }
     pub fn get(&self, id: CredentialId, binding: &CredentialBinding) -> Result<Secret, VaultError> {
-        let record = self
-            .state()?
-            .records
-            .iter()
-            .find(|record| record.info.id == id)
-            .ok_or(VaultError::NotFound)?;
+        let record = self.record(id)?;
         if !record.info.binding.answers(binding) {
             return Err(VaultError::Binding);
         }
         Ok(record.secret.clone())
     }
+    pub fn reveal_password(&self, id: CredentialId) -> Result<Secret, VaultError> {
+        let record = self.record(id)?;
+        if !record.info.binding.can_reveal_password() {
+            return Err(VaultError::Unsupported);
+        }
+        Ok(record.secret.clone())
+    }
+
+    fn record(&self, id: CredentialId) -> Result<&Record, VaultError> {
+        self.state()?
+            .records
+            .iter()
+            .find(|record| record.info.id == id)
+            .ok_or(VaultError::NotFound)
+    }
+
     pub fn prepare_put(
         &self,
         id: CredentialId,

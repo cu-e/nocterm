@@ -61,6 +61,9 @@ impl Vault {
     pub fn get(&self, id: CredentialId, binding: &CredentialBinding) -> Result<Secret, VaultError> {
         self.state.get(id, binding)
     }
+    pub fn reveal_password(&self, id: CredentialId) -> Result<Secret, VaultError> {
+        self.state.reveal_password(id)
+    }
     pub fn put(
         &mut self,
         id: Option<CredentialId>,

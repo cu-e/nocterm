@@ -135,6 +135,11 @@ impl CredentialBinding {
         }
     }
 
+    /// The management view may reveal passwords and key passphrases, never private keys.
+    pub fn can_reveal_password(&self) -> bool {
+        matches!(self, Self::Password { .. } | Self::KeyPassphrase { .. })
+    }
+
     /// The addresses a password answers; none for any other record.
     pub fn targets(&self) -> &[Target] {
         match self {
