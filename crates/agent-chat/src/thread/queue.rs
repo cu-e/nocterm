@@ -336,6 +336,7 @@ impl AgentThread {
         if self.deps.seat().id() != target.seat().id()
             || self.registration().as_ref().map(|value| value.id) != target.registration()
             || !self.session.session_current(target.ticket())
+            || self.session.stopped()
             || !self.session.accepts_updates()
             || !self.deps.enabled(cx)
         {
