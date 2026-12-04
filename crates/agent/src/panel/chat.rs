@@ -10,7 +10,7 @@ use nocterm_ai::usage::{Breakdown, RateLimit};
 use std::time::Duration;
 
 impl AgentPanel {
-    /// The open chat's footer: approvals, status, queue, commands and the composer.
+    /// The open chat's footer: queue, commands and the composer.
     pub(super) fn render_footer(
         &mut self,
         window: &mut Window,
@@ -20,8 +20,6 @@ impl AgentPanel {
             return div().into_any_element();
         };
         let frame = super::composer_frame::ComposerFrame::read(&thread, cx);
-        let approvals = self.render_approvals(&thread, window, cx);
-        let status = self.chat_status(&thread, cx);
         let labels = attachments::AttachmentLabels::new(thread.read(cx).workspace_seat(), cx);
         let queue =
             (!thread.read(cx).composer().queue().is_empty()).then(|| self.layout.parts().queue());
@@ -30,8 +28,6 @@ impl AgentPanel {
         v_flex()
             .w_full()
             .min_w_0()
-            .children(approvals)
-            .children(status)
             .children(queue)
             .children(commands)
             .child(composer)

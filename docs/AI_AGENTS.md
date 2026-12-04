@@ -478,6 +478,17 @@ If the provider supplies no valid one-time choice, the request remains as a card
 with an explanation and the provider's options for manual review. Stop, disabled
 AI and requests from an obsolete or different session cancel instead of approving.
 
+Codex can refuse MCP tools before their requests reach Nocterm when its
+effective approval policy is `never`, even with an unlocked vault and an
+attached, connected terminal. In codex-acp 2.13.0 the mode picker changes the
+adapter's selection, but regular prompts apply that selection to the Codex
+thread. The `/goal` command starts or resumes a goal directly and can retain
+the thread's previous policy instead. The displayed selection is therefore
+not proof of the effective policy for a running goal. If this error occurs,
+stop the goal, select **Workspace access**, send a regular message and wait for
+it to finish before resuming the goal. Review any permission requests.
+Nocterm's attachment and terminal approval rules still apply independently.
+
 The terminal read cursor is inclusive: a resumed read may replace the previous
 last logical line after more text is appended. It is not an exact byte-stream
 cursor. Alternate screens expose the visible page only. A local OSC 133 prompt
