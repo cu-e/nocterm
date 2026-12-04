@@ -8,6 +8,7 @@
 mod consent;
 mod consent_view;
 mod folder;
+mod install_view;
 mod part_view;
 mod port;
 mod removal;

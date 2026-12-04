@@ -5,6 +5,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Sizable as _, StyledExt as _,
         button::{Button, ButtonVariants as _},
+        dialog::Confirm,
         h_flex,
         switch::Switch,
         v_flex,
@@ -47,10 +48,6 @@ pub(super) fn consent_dialog(
         .test_support()
         .w_full()
         .gap_2()
-        .p_4()
-        .border_1()
-        .border_color(cx.theme().border)
-        .rounded(cx.theme().radius)
         .child(div().text_lg().font_semibold().child(title))
         .child(fact(
             "Publisher",
@@ -179,12 +176,37 @@ fn answer(
         .gap_2()
         .pt_2()
         .child(
-            Button::new("user-consent-deny")
-                .small()
-                .primary()
+            // The styled Button installs its own keyed focus handle during render, replacing
+            // a supplied track_focus. Keep the initial Deny focus on its container, where
+            // the focus remains in the Dialog action path (including Escape).
+            div()
+                .id("user-consent-default")
+                .test_support()
                 .track_focus(section.deny_focus())
-                .label("Deny")
-                .on_click(cx.listener(|section, _, _, cx| section.deny(cx))),
+                .tab_index(0)
+                .tab_stop(false)
+                .rounded(cx.theme().radius)
+                .border_1()
+                .border_color(cx.theme().background.opacity(0.))
+                .focus({
+                    let ring = cx.theme().ring;
+                    move |style| style.border_color(ring)
+                })
+                .on_action(cx.listener(|section, _: &Confirm, window, cx| {
+                    if section.deny_focus().is_focused(window) {
+                        section.close_install_dialog(window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(
+                    Button::new("user-consent-deny")
+                        .small()
+                        .primary()
+                        .label("Deny")
+                        .on_click(cx.listener(|section, _, window, cx| {
+                            section.close_install_dialog(window, cx);
+                        })),
+                ),
         )
         .child(
             Button::new("user-consent-accept")

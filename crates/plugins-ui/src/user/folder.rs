@@ -4,7 +4,7 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use gpui_kit::SharedString;
+use gpui_kit::{SharedString, Task};
 use nocterm_core::error::SharedCause;
 
 /// Most files of the folder the section lists.
@@ -38,6 +38,8 @@ pub(super) struct FolderState {
     folder: Arc<dyn PluginsFolder>,
     found: Vec<PathBuf>,
     error: Option<SharedString>,
+    task: Option<Task<()>>,
+    generation: u64,
 }
 
 impl FolderState {
@@ -46,6 +48,8 @@ impl FolderState {
             folder,
             found: Vec::new(),
             error: None,
+            task: None,
+            generation: 0,
         }
     }
 
@@ -59,6 +63,34 @@ impl FolderState {
 
     pub(super) fn port(&self) -> Arc<dyn PluginsFolder> {
         self.folder.clone()
+    }
+
+    pub(super) fn busy(&self) -> bool {
+        self.task.is_some()
+    }
+
+    pub(super) fn start(&mut self, task: Task<()>) {
+        self.task = Some(task);
+    }
+
+    pub(super) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// Releases the one in-flight task, indicating whether the result still belongs to
+    /// the current installer.
+    pub(super) fn settled(&mut self, generation: u64) -> bool {
+        self.task = None;
+        generation == self.generation
+    }
+
+    /// Closing invalidates the projection and any pending delivery. Keep the task slot until
+    /// the synchronous port call settles: dropping its awaiting task cannot stop an already
+    /// running filesystem operation.
+    pub(super) fn close(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.found.clear();
+        self.error = None;
     }
 
     /// What a listing found, or why it failed.
