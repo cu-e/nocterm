@@ -5,6 +5,7 @@ fn profile() -> Profile {
         id: ProfileId::from_bytes([1; 16]),
         name: "host".into(),
         description: String::new(),
+        notes: String::new(),
         target: Target::new("root", "host", 22),
         auth: Default::default(),
         options: Default::default(),

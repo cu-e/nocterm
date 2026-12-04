@@ -12,6 +12,7 @@ pub(crate) fn definition(value: u8) -> ProjectDefinition {
     ProjectDefinition::try_from(ProjectDraft {
         id: project(value),
         name: "Project".into(),
+        ai_description: String::new(),
         target: ProjectTarget::HostFolder {
             host: HostLocator::Local,
             root: RootPath::parse("/srv/project").unwrap(),

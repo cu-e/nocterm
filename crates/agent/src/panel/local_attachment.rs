@@ -114,6 +114,7 @@ impl LocalAttachment {
         if let Some(entry) = Self::terminal(original.read(cx), cx) {
             owner.update(cx, |panel, cx| {
                 panel.on_attachment_selected(origin, Attachment::Terminal(entry.item), cx);
+                panel.focus_composer(window, cx);
             });
         } else {
             owner.update(cx, |panel, cx| {
@@ -121,6 +122,7 @@ impl LocalAttachment {
                     "Could not open a local terminal. Try opening it from the terminal menu."
                         .into(),
                 ));
+                panel.focus_composer(window, cx);
                 cx.notify();
             });
         }

@@ -233,8 +233,9 @@ An attached server (directly or through its folder) gives the agent every open
 session of that server, whether you opened it or an agent did. A server without
 a session is listed to the agent as an *offline server*; the agent connects to
 it with the `open_terminal` tool, in the background, without opening a tab or
-taking focus. If the connection needs you, the agent waits up to three
-minutes; only a new host key moves the session into a tab so you can answer.
+taking focus. If the connection needs you, the agent waits for your answer;
+the connection deadline resumes with a fresh budget afterwards. A question
+that cannot be answered in the chat moves the session into a tab.
 When the connection of an attached server's terminal drops, the agent's next
 call on it reconnects it in place and then goes ahead, and `open_terminal`
 reconnects a background session the chat opened instead of adding another; the
@@ -246,7 +247,10 @@ A password, passphrase or one-time code is asked in the chat: the session stays
 in the background, you type the answer into the card and the agent continues.
 When the saved credential is in a locked vault, the card also offers **Unlock
 vault**: it opens the unlock dialog (master password or fingerprint) and the
-saved secret then answers the sign-in.
+saved secret then answers the sign-in. If the server expired its SSH connection
+while waiting, Nocterm retries the same connection once, checks the host key
+again and asks a fresh authentication question. It does not replay your old
+answer. Stop or detach cancels the chat's wait.
 
 The agent receives explicit terminal descriptors: opaque terminal id, title,
 local/remote status, working directory when known, and selected connection

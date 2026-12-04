@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::{Catalog, CatalogError, ProjectDefinition, ProjectId};
 
@@ -18,6 +18,7 @@ pub struct CatalogState {
     catalog: Catalog,
     generation: u64,
     stamps: BTreeMap<ProjectId, ProjectStamp>,
+    temporary: BTreeSet<ProjectId>,
 }
 
 impl CatalogState {
@@ -30,6 +31,7 @@ impl CatalogState {
             catalog,
             generation,
             stamps,
+            temporary: BTreeSet::new(),
         }
     }
 
@@ -37,8 +39,26 @@ impl CatalogState {
         &self.catalog
     }
 
-    pub fn into_catalog(self) -> Catalog {
+    /// Durable snapshots exclude session-only workspace definitions, including on shutdown.
+    pub fn into_catalog(mut self) -> Catalog {
+        for id in self.temporary {
+            let _ = self.catalog.remove(id);
+        }
         self.catalog
+    }
+
+    pub fn is_temporary(&self, id: ProjectId) -> bool {
+        self.temporary.contains(&id)
+    }
+
+    pub fn save_temporary(
+        &mut self,
+        candidate: ProjectDefinition,
+    ) -> Result<ProjectStamp, CatalogError> {
+        let id = candidate.id();
+        let stamp = self.save(candidate, None)?;
+        self.temporary.insert(id);
+        Ok(stamp)
     }
 
     pub fn generation(&self) -> u64 {
@@ -88,6 +108,7 @@ impl CatalogState {
         let generation = self.next_generation()?;
         self.catalog.remove(id)?;
         self.stamps.remove(&id);
+        self.temporary.remove(&id);
         self.generation = generation;
         Ok(())
     }

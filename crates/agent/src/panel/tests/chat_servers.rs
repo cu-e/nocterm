@@ -61,3 +61,23 @@ fn the_attach_menu_of_an_agent_that_runs_elsewhere_lists_the_chats_servers(
     let request = f.commands.config.requests().pop().expect("a choice");
     assert_eq!(request.setting, ConfigSetting::Boolean(false));
 }
+
+#[gpui_kit::test]
+fn attachment_search_keeps_the_hub_servers_original_choice_identity(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    hub_chat(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("agent-attach-context", cx);
+        window.input("BUILD.EXAMPLE", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(("attach-server", 0usize)).is_none());
+        assert!(window.try_find(("attach-server", 1usize)).is_some());
+        window.click(("attach-server", 1usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let request = f.commands.config.requests().pop().expect("a choice");
+    assert_eq!(request.config.as_str(), "server:build");
+    assert_eq!(request.setting, ConfigSetting::Boolean(false));
+}

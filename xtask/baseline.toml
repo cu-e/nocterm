@@ -21,7 +21,7 @@ nocterm-themes = 1
 nocterm-ui = 2
 nocterm-vault-broker = 1
 nocterm-vt = 2
-nocterm-workspace = 4
+nocterm-workspace = 3
 
 [domain_dependencies]
 

@@ -7,6 +7,7 @@ mod snapshots;
 fn profile(name: &str, host: &str, group: Option<&str>) -> Profile {
     Profile {
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         id: crate::test_support::profile_id_for(name),
         name: name.to_owned(),
@@ -32,6 +33,18 @@ fn recent(host: &str, profile: Option<ProfileId>, last_used: u64) -> Recent {
         credential: None,
         launch: None,
     }
+}
+
+#[test]
+fn connection_notes_round_trip_and_old_profiles_keep_their_ai_description() {
+    let mut original = profile("server", "example.test", None);
+    original.description = "Existing agent context".into();
+    let old = toml::to_string(&original).unwrap();
+    assert!(!old.contains("notes"));
+    assert_eq!(toml::from_str::<Profile>(&old).unwrap(), original);
+    original.notes = "Personal notes".into();
+    let decoded: Profile = toml::from_str(&toml::to_string(&original).unwrap()).unwrap();
+    assert_eq!(decoded, original);
 }
 
 #[test]

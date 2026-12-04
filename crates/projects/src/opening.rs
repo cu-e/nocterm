@@ -28,7 +28,38 @@ pub(crate) fn open(
     if let Some(intent) =
         ProjectOpenIntent::capture(installed, project, window.window_handle().window_id(), cx)?
     {
-        intent.publish(workspace, window, cx)?;
+        intent.publish(None, workspace, window, cx)?;
+    }
+    Ok(())
+}
+
+/// For a context-menu creation the clicked source is authoritative, even if another tab is focused.
+pub(crate) struct CapturedParent {
+    source: nocterm_workspace_ports::ProjectCreationSource,
+    session: std::rc::Rc<dyn nocterm_workspace_ports::ProjectTerminalSession>,
+}
+
+impl CapturedParent {
+    pub(crate) fn new(
+        source: nocterm_workspace_ports::ProjectCreationSource,
+        session: std::rc::Rc<dyn nocterm_workspace_ports::ProjectTerminalSession>,
+    ) -> Self {
+        Self { source, session }
+    }
+}
+
+pub(crate) fn open_captured(
+    installed: &Installed,
+    project: ProjectId,
+    parent: CapturedParent,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Result<(), ProjectOpenError> {
+    if let Some(intent) =
+        ProjectOpenIntent::capture(installed, project, window.window_handle().window_id(), cx)?
+    {
+        intent.publish(Some(parent), workspace, window, cx)?;
     }
     Ok(())
 }
@@ -72,6 +103,7 @@ impl ProjectOpenIntent {
     }
     fn publish(
         self,
+        captured: Option<CapturedParent>,
         workspace: &mut Workspace,
         window: &mut Window,
         cx: &mut Context<Workspace>,
@@ -89,7 +121,7 @@ impl ProjectOpenIntent {
                 return Err(error.into());
             }
         };
-        let (presentation, lifetime) = match self.presentation(workspace, window, cx) {
+        let (presentation, lifetime) = match self.presentation(captured, workspace, window, cx) {
             Ok(presentation) => presentation,
             Err(error) => {
                 self.installed.model().release_claim(self.claim, cx)?;
@@ -123,10 +155,22 @@ impl ProjectOpenIntent {
     }
     fn presentation(
         &self,
+        captured: Option<CapturedParent>,
         workspace: &Workspace,
         window: &Window,
         cx: &mut App,
     ) -> Result<(ProjectPresentation, ProjectLifetime), ProjectOpenError> {
+        if let Some(captured) = captured {
+            let parent_item = captured.source.expected().map(|expected| expected.item());
+            return Ok((
+                ProjectPresentation::new(
+                    self.definition.clone(),
+                    Some(captured.source.parent().clone()),
+                    parent_item,
+                ),
+                ProjectLifetime::new(self.claim, Ok(captured.session)),
+            ));
+        }
         let host = crate::location::host(self.definition.target());
         let source = host
             .as_ref()

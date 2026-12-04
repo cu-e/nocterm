@@ -56,6 +56,7 @@ fn profile() -> Profile {
         id: nocterm_connections_model::profiles::ProfileId::from_bytes([1; 16]),
         name: "host".into(),
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         target: Target::new("ci", "example.com", 22),
         auth: Default::default(),

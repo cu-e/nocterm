@@ -32,6 +32,26 @@ impl Tabs {
         self.regroup(window, cx);
     }
 
+    /// Resolve a native drag only against this surface's live placement.
+    /// A member of an existing group still moves that group as a unit.
+    pub(in crate::workspace) fn group_drop_source(
+        &self,
+        panel: PanelId,
+        node: NodeId,
+        target: EntityId,
+        cx: &App,
+    ) -> Option<EntityId> {
+        if self.topology.locked(cx)
+            || !self.is_tab_grouped(target)
+            || self.groups.group_of(panel).is_some()
+            || self.topology.location(panel, cx)?.1 != node
+        {
+            return None;
+        }
+        let entry = self.item_for_panel(panel)?;
+        Some(entry.id())
+    }
+
     /// Puts the tab showing `item` in the group of the tab showing `other`,
     /// starting one when `other` is in none.
     pub(in crate::workspace) fn group_tab_with(

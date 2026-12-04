@@ -8,6 +8,7 @@ fn profile(name: &str) -> Profile {
         id: profile_id_for("shared"),
         name: name.into(),
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         target: Target::new("ci", "host", 22),
         auth: Auth::Password,

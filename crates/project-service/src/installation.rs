@@ -141,6 +141,23 @@ impl ProjectsHandle {
         self.0.read(cx).catalog.read(cx).check_binding(binding, cx)
     }
 
+    /// Session-only workspace definitions use the same checked catalog and claims.
+    pub fn save_temporary(
+        &self,
+        project: ProjectDefinition,
+        cx: &mut App,
+    ) -> Result<ProjectBinding, ProjectsError> {
+        self.0
+            .read(cx)
+            .catalog
+            .clone()
+            .update(cx, |catalog, cx| catalog.save_temporary(project, cx))
+    }
+
+    pub fn is_temporary(&self, project: ProjectId, cx: &App) -> bool {
+        self.0.read(cx).catalog.read(cx).is_temporary(project, cx)
+    }
+
     pub fn save(
         &self,
         project: ProjectDefinition,

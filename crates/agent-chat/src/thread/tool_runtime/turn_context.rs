@@ -197,6 +197,7 @@ impl TurnContext {
         &mut self,
         input: &super::resolution::Resolution,
         defaults: &[Attachment],
+        workspace: Option<&nocterm_ai::context::WorkspaceDescriptor>,
         cx: &App,
     ) -> String {
         let terminals: Vec<_> = self
@@ -209,7 +210,7 @@ impl TurnContext {
             .into_iter()
             .map(|(server, _)| server)
             .collect();
-        nocterm_ai::context::context_block(&terminals, &servers)
+        nocterm_ai::context::context_block_with_workspace(&terminals, &servers, workspace)
     }
     /// A human description of what `call` acts on, for its approval card.
     pub(super) fn describe_target(

@@ -19,6 +19,7 @@ fn profile(name: &str) -> Profile {
         id: profile_id_for(name),
         name: name.into(),
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         target: Target::new("ci", format!("{name}.example"), 22),
         auth: Auth::Password,

@@ -5,7 +5,11 @@ use std::sync::Arc;
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle,
-    Focusable, TestAppContext, Window, component::Placement, div, prelude::*,
+    Focusable, TestAppContext, Window,
+    component::{Placement, WindowExt as _},
+    div,
+    prelude::*,
+    test::TestWindowExt as _,
 };
 use nocterm_session::{ExecError, ExecFuture, ExecOutput, ExecRequest, HostExec, Target};
 
@@ -237,4 +241,58 @@ fn a_program_joins_the_session_on_its_host_it_was_opened_from(cx: &mut TestAppCo
         None,
         "another host's program stands alone"
     );
+}
+
+#[gpui_kit::test]
+fn dropping_an_ordinary_tab_on_a_grouped_tab_joins_the_group(cx: &mut TestAppContext) {
+    let (window, workspace) = fixture(cx);
+    let [a, b, c, d] = open(cx, window, &workspace, 4)[..] else {
+        unreachable!()
+    };
+    with(cx, window, &workspace, |ws, window, cx| {
+        ws.group_tab_with(b, a, window, cx);
+    });
+    cx.update_window(window, |_, window, cx| {
+        crate::workspace::tests::drag_tab(window, d, b, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    assert_eq!(bars(cx, &workspace), [vec![a, b, d, c]]);
+    assert_eq!(color(cx, &workspace, a), color(cx, &workspace, d));
+    assert_eq!(color(cx, &workspace, c), None);
+    workspace.read_with(cx, |ws, cx| {
+        assert_eq!(ws.tab_group_items(a, cx), [a, b, d]);
+        assert_eq!(ws.active_item(cx).unwrap().item_id(), d);
+    });
+}
+
+#[gpui_kit::test]
+fn renaming_a_tab_does_not_move_its_neighbours_until_commit(cx: &mut TestAppContext) {
+    let (window, workspace) = fixture(cx);
+    let [first, second] = open(cx, window, &workspace, 2)[..] else {
+        unreachable!()
+    };
+    let first = ("tab-title", first.as_u64());
+    let second = ("tab-title", second.as_u64());
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let before = window.find(first).bounds();
+        let neighbour = window.find(second).bounds();
+        window.within(first).double_click("tab-alias", cx);
+        window.render_frame(cx);
+        assert!(window.focused_input(cx).is_some());
+        assert_eq!(window.find(first).bounds(), before);
+        assert_eq!(window.find(second).bounds(), neighbour);
+        window.press("ctrl-a", cx);
+        window.input("A substantially longer connection title", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(first).bounds(), before);
+        assert_eq!(window.find(second).bounds(), neighbour);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(first).bounds(), before);
+        assert_eq!(window.find(second).bounds(), neighbour);
+    })
+    .unwrap();
 }

@@ -77,6 +77,7 @@ impl ChatServersRenderer {
     /// The attach menu of a chat whose agent takes servers.
     pub(super) fn render_menu(
         thread: &Entity<AgentThread>,
+        query: &str,
         cx: &mut Context<AgentPanel>,
     ) -> AnyElement {
         let servers = offered(thread.read(cx));
@@ -95,7 +96,30 @@ impl ChatServersRenderer {
                     ),
             );
         }
-        for (index, server) in servers.into_iter().enumerate() {
+        let had_servers = !servers.is_empty();
+        let mut matches = servers
+            .into_iter()
+            .enumerate()
+            .filter(|(_, server)| {
+                super::servers::matches_query(&server.option.name, query)
+                    || server
+                        .option
+                        .description
+                        .as_deref()
+                        .is_some_and(|address| super::servers::matches_query(address, query))
+            })
+            .peekable();
+        if had_servers && matches.peek().is_none() {
+            menu = menu.child(
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("No matching servers"),
+            );
+        }
+        for (index, server) in matches {
             menu = menu.child(Self::row(thread, index, server, busy, cx));
         }
         menu.into_any_element()

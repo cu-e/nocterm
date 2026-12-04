@@ -39,6 +39,14 @@ pub struct ServerDescriptor {
     pub user: String,
 }
 
+/// AI-facing metadata of the chat's original workspace, not an execution capability.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceDescriptor {
+    pub name: String,
+    pub description: String,
+}
+
 /// Short ids handed to agents instead of internal ones.
 pub struct OpaqueIds {
     ids: BTreeMap<String, String>,
@@ -82,6 +90,14 @@ pub const TERMINAL_RULES: &str = "Reach the user's terminals and servers only th
 /// The terminals and offline servers of a chat, as JSON between delimiters
 /// the agent can recognize. User-editable text is filtered for secrets.
 pub fn context_block(terminals: &[TerminalDescriptor], servers: &[ServerDescriptor]) -> String {
+    context_block_with_workspace(terminals, servers, None)
+}
+
+pub fn context_block_with_workspace(
+    terminals: &[TerminalDescriptor],
+    servers: &[ServerDescriptor],
+    workspace: Option<&WorkspaceDescriptor>,
+) -> String {
     let safe: Vec<_> = terminals
         .iter()
         .cloned()
@@ -116,10 +132,16 @@ pub fn context_block(terminals: &[TerminalDescriptor], servers: &[ServerDescript
         })
         .collect();
     let files = safe.iter().any(|terminal| terminal.file_tools);
-    let json = if servers.is_empty() && !files {
+    let json = if servers.is_empty() && !files && workspace.is_none() {
         serde_json::to_string(&safe)
     } else {
         let mut context = serde_json::json!({ "terminals": safe });
+        if let Some(workspace) = workspace {
+            context["workspace"] = serde_json::json!(WorkspaceDescriptor {
+                name: crate::redact::redact(&workspace.name),
+                description: crate::redact::redact(&workspace.description),
+            });
+        }
         if !servers.is_empty() {
             context["offline_servers"] = serde_json::json!(servers);
             context["note"] = serde_json::json!(

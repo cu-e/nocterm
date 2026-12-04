@@ -575,3 +575,97 @@ fn opening_a_local_folder_without_a_general_terminal_uses_the_existing_resolver(
     assert_eq!(terminals.resolutions(), vec![HostLocator::Local]);
     assert_eq!(terminals.attempts().len(), 1);
 }
+
+fn click_tab_command(
+    f: &FolderFixture,
+    item: gpui_kit::EntityId,
+    label: &str,
+    cx: &mut TestAppContext,
+) {
+    cx.update_window(f.rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(("tab-title", item.as_u64()), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(f.rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        let ix = (0usize..32)
+            .find(|ix| {
+                window
+                    .within("popup-menu")
+                    .try_find(*ix)
+                    .is_some_and(|row| row.label() == Some(label))
+            })
+            .expect("tab menu command");
+        window.within("popup-menu").click(ix, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn temporary_workspace_from_tab_retains_source_and_uses_edited_root_for_new_terminals(
+    cx: &mut TestAppContext,
+) {
+    let f = FolderFixture::new(cx);
+    let other = f
+        .rig
+        .parent(remote(Some("server-b"), "b.example"), "Other server", cx);
+    click_tab_command(&f, f.parent.item.entity_id(), "Create workspace", cx);
+    let (id, outer) = cx.update(|cx| {
+        let workspace = f.rig.workspace.read(cx);
+        let ContextId::Project(id) = workspace.selected_context(cx) else {
+            panic!("expected workspace")
+        };
+        assert!(f.rig.model.is_temporary(id, cx));
+        let definition = f.rig.model.catalog(cx).get(id).unwrap();
+        assert_eq!(
+            definition.host_folder().unwrap().0,
+            &remote(Some("server-a"), "a.example")
+        );
+        assert_eq!(
+            definition.host_folder().unwrap().1.as_str(),
+            "/srv/original-folder"
+        );
+        (id, workspace.active_item(cx).unwrap().item_id())
+    });
+    assert_eq!(f.terminals.attempts().len(), 1);
+    click_tab_command(&f, outer, "Workspace settings", cx);
+    cx.update_window(f.rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("dialog").click("project-path", cx);
+        window.press("ctrl-a", cx);
+        window.input("/srv/changed", cx);
+        window.within("dialog").click("project-save", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(f.rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("project-terminal-new", cx);
+        assert_eq!(
+            f.rig
+                .model
+                .catalog(cx)
+                .get(id)
+                .unwrap()
+                .host_folder()
+                .unwrap()
+                .1
+                .as_str(),
+            "/srv/changed"
+        );
+        assert!(
+            f.rig
+                .workspace
+                .read(cx)
+                .general_item(other.item.entity_id(), cx)
+                .is_some()
+        );
+    })
+    .unwrap();
+    assert_eq!(f.terminals.attempts().len(), 2);
+    assert_eq!(f.terminals.attempts()[1].1.as_str(), "/srv/changed");
+    assert!(f.terminals.resolutions().is_empty());
+}

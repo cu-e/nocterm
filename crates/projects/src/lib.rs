@@ -1,6 +1,6 @@
 //! Workspace creation and presentation across explicit installed providers.
 //!
-//! Owns: saved workspace library, three-mode native creation controls, shared
+//! Owns: saved and temporary workspace library, three-mode native creation controls, shared
 //! directory-picker consumption, image search/version draft owners, Workspaces settings controls, observed environment
 //! settings with explicit tool changes, explicit Keep/Stop/Delete removal controls,
 //! and one outer Item with inner terminal tabs.
@@ -33,6 +33,7 @@ pub mod plugin;
 mod progress;
 mod removal;
 mod settings_page;
+mod temporary;
 pub use settings_page::settings_page;
 mod view;
 
@@ -78,6 +79,37 @@ pub fn register(
     workspace.register_action(|workspace, _: &ToggleProjects, window, cx| {
         workspace.toggle_panel(&plugin::WORKSPACES.id, window, cx);
     });
+    let create_installed = installed.clone();
+    workspace.register_action(
+        move |workspace, action: &nocterm_workspace::CreateWorkspaceFromTab, window, cx| {
+            if let Err(error) =
+                temporary::create(&create_installed, action.item, workspace, window, cx)
+            {
+                nocterm_ui::notice::error(
+                    window,
+                    cx,
+                    "project-create",
+                    "Could not create workspace",
+                    error.to_string(),
+                );
+            }
+        },
+    );
+    let edit_installed = installed.clone();
+    workspace.register_action(
+        move |workspace, action: &nocterm_workspace::EditWorkspaceFromTab, window, cx| {
+            if let Err(error) = temporary::edit(&edit_installed, action.item, workspace, window, cx)
+            {
+                nocterm_ui::notice::error(
+                    window,
+                    cx,
+                    "project-edit",
+                    "Could not edit workspace",
+                    error.to_string(),
+                );
+            }
+        },
+    );
     workspace.register_action(move |workspace, _: &NewProject, window, cx| {
         match context::capture_current(workspace, &installed, window, cx) {
             Ok(source) => {

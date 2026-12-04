@@ -10,7 +10,7 @@ use gpui_kit::{
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _, Theme,
         button::{Button, ButtonVariants as _},
-        dock::{BasePanel, Panel, PanelControl, PanelEvent},
+        dock::{BasePanel, DragPanel, Panel, PanelControl, PanelEvent},
         h_flex,
         input::{Input, InputEvent, InputState},
         menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem},
@@ -167,6 +167,74 @@ impl DockItem {
             cx.notify();
         }
     }
+    fn alias_title(
+        &self,
+        selection: Option<ContextSelectionReceipt>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .id("tab-alias")
+            .test_support()
+            .relative()
+            .min_w_8()
+            .overflow_hidden()
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    // The committed title still determines the layout while editing.
+                    // Typing and cancelling cannot resize the tab or move its neighbours.
+                    .when(self.editing.is_some(), |label| label.invisible())
+                    .child(
+                        self.alias
+                            .clone()
+                            .unwrap_or_else(|| self.item.tab_title(cx)),
+                    ),
+            )
+            .when_some(self.editing.clone(), |label, input| {
+                label.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .key_context("TabAlias")
+                        .child(
+                            Input::new(&input)
+                                .xsmall()
+                                .aria_label("Tab name")
+                                .appearance(false)
+                                .p_0()
+                                .size_full()
+                                .text_sm(),
+                        )
+                        .on_key_down(cx.listener(
+                            |this, event: &gpui_kit::KeyDownEvent, window, cx| {
+                                if event.keystroke.key == "escape" {
+                                    cx.stop_propagation();
+                                    this.finish_alias(false, true, window, cx);
+                                }
+                            },
+                        )),
+                )
+            })
+            .when(self.editing.is_none(), |label| {
+                label.on_click(cx.listener(
+                    move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                        if event.click_count() == 2
+                            && selection.is_some_and(|selection| {
+                                this.workspace.upgrade().is_some_and(|workspace| {
+                                    workspace.read(cx).accepts_context_selection(selection, cx)
+                                })
+                            })
+                        {
+                            cx.stop_propagation();
+                            if let Some(selection) = selection {
+                                this.start_alias(selection, window, cx);
+                            }
+                        }
+                    },
+                ))
+            })
+    }
 }
 impl Focusable for DockItem {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
@@ -296,7 +364,48 @@ impl Panel for DockItem {
         let color = GROUP_COLORS[self.group_color? % GROUP_PALETTE];
         Some(color(cx.theme()))
     }
-    #[expect(clippy::too_many_lines, reason = "predates the limit")]
+    fn on_tab_drop(
+        &mut self,
+        drag: &DragPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.group_color.is_none() {
+            return false;
+        }
+        let target = self.item.item_id();
+        let Some(workspace) = self.workspace.upgrade() else {
+            return false;
+        };
+        let surface = workspace.read(cx);
+        if surface.source() != self.source
+            || !surface.accepts_context_selection(surface.selection(), cx)
+            || surface
+                .content()
+                .group_drop_source(drag, target, cx)
+                .is_none()
+        {
+            return false;
+        }
+        let selection = surface.selection();
+        let drag = drag.clone();
+        // Joining can update this DockItem's group badge. Do so after the
+        // toolkit has released its mutable borrow of the drop target.
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |surface, cx| {
+                if !surface.accepts_context_selection(selection, cx) {
+                    return;
+                }
+                if let Some(id) = surface.content().group_drop_source(&drag, target, cx) {
+                    surface.content_mut().group_tab_with(id, target, window, cx);
+                    surface.activate_item_by_id(id, window, cx);
+                    cx.notify();
+                }
+            });
+        });
+        true
+    }
+
     fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let icon_color = match self.item.tab_state(cx) {
             TabState::Idle => cx.theme().muted_foreground,
@@ -322,47 +431,7 @@ impl Panel for DockItem {
                     .small()
                     .text_color(icon_color),
             )
-            .child(match &self.editing {
-                Some(input) => div()
-                    .key_context("TabAlias")
-                    .w(rems(cx.design().layout.tab_max_width - 3.0))
-                    .child(Input::new(input).small())
-                    .on_key_down(
-                        cx.listener(|this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                            if event.keystroke.key == "escape" {
-                                cx.stop_propagation();
-                                this.finish_alias(false, true, window, cx);
-                            }
-                        }),
-                    )
-                    .into_any_element(),
-                None => div()
-                    .id("tab-alias")
-                    .min_w_0()
-                    .text_ellipsis()
-                    .child(
-                        self.alias
-                            .clone()
-                            .unwrap_or_else(|| self.item.tab_title(cx)),
-                    )
-                    .on_click(
-                        cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
-                            if event.click_count() == 2
-                                && selection.is_some_and(|selection| {
-                                    this.workspace.upgrade().is_some_and(|workspace| {
-                                        workspace.read(cx).accepts_context_selection(selection, cx)
-                                    })
-                                })
-                            {
-                                cx.stop_propagation();
-                                if let Some(selection) = selection {
-                                    this.start_alias(selection, window, cx);
-                                }
-                            }
-                        }),
-                    )
-                    .into_any_element(),
-            })
+            .child(self.alias_title(selection, cx))
             .child(
                 Button::new(("close-tab", id.as_u64()))
                     .ghost()
@@ -380,71 +449,88 @@ impl Panel for DockItem {
                         });
                     }),
             )
-            .context_menu(move |mut menu, window, cx| {
-                use crate::workspace::TabCloseScope;
-                let selection = menu_workspace.upgrade().and_then(|workspace| {
-                    let workspace = workspace.read(cx);
-                    (workspace.source() == source).then(|| workspace.selection())
-                });
-                for (label, scope) in [
-                    ("Close Tab", TabCloseScope::Current),
-                    ("Close Other Tabs in Pane", TabCloseScope::Others),
-                    ("Close Tabs to the Left", TabCloseScope::Left),
-                    ("Close Tabs to the Right", TabCloseScope::Right),
-                    ("Close All Tabs", TabCloseScope::All),
-                ] {
-                    let disabled = menu_workspace.upgrade().is_none_or(|workspace| {
-                        workspace
-                            .read(cx)
-                            .content()
-                            .tabs_to_close(id, scope, cx)
-                            .is_empty()
-                    });
-                    let workspace = menu_workspace.clone();
-                    menu = menu.item(PopupMenuItem::new(label).disabled(disabled).on_click(
-                        move |_, window, cx| {
-                            let _ = workspace.update(cx, |workspace, cx| {
-                                if selection.is_some_and(|selection| {
-                                    workspace.accepts_context_selection(selection, cx)
-                                }) {
-                                    workspace.close_tabs(id, scope, window, cx);
-                                }
-                            });
-                        },
-                    ));
-                }
-                menu = menu.separator();
-                for (label, placement) in [
-                    (
-                        "Split Vertically — Right",
-                        gpui_kit::component::Placement::Right,
-                    ),
-                    (
-                        "Split Horizontally — Below",
-                        gpui_kit::component::Placement::Bottom,
-                    ),
-                ] {
-                    let workspace = menu_workspace.clone();
-                    let disabled = workspace.upgrade().is_none_or(|workspace| {
-                        !workspace.read(cx).content().can_split_item(id, cx)
-                    });
-                    menu = menu.item(PopupMenuItem::new(label).disabled(disabled).on_click(
-                        move |_, window, cx| {
-                            let _ = workspace.update(cx, |workspace, cx| {
-                                if selection.is_some_and(|selection| {
-                                    workspace.accepts_context_selection(selection, cx)
-                                }) {
-                                    workspace.split_item(id, placement, window, cx);
-                                }
-                            });
-                        },
-                    ));
-                }
-                group_menu(menu.separator(), id, &menu_workspace, selection, window, cx)
-                    .separator()
-                    .menu("Settings", Box::new(crate::OpenSettings))
+            .context_menu(move |menu, window, cx| {
+                tab_menu(menu, id, source, &menu_workspace, window, cx)
             })
     }
+}
+/// Build the context menu only on demand, with the original tab identity.
+fn tab_menu(
+    mut menu: PopupMenu,
+    id: EntityId,
+    source: ProjectSurfaceReceipt,
+    menu_workspace: &WeakEntity<TabSurface>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    use crate::workspace::TabCloseScope;
+    let selection = menu_workspace.upgrade().and_then(|workspace| {
+        let workspace = workspace.read(cx);
+        (workspace.source() == source).then(|| workspace.selection())
+    });
+    for (label, scope) in [
+        ("Close Tab", TabCloseScope::Current),
+        ("Close Other Tabs in Pane", TabCloseScope::Others),
+        ("Close Tabs to the Left", TabCloseScope::Left),
+        ("Close Tabs to the Right", TabCloseScope::Right),
+        ("Close All Tabs", TabCloseScope::All),
+    ] {
+        let disabled = menu_workspace.upgrade().is_none_or(|workspace| {
+            workspace
+                .read(cx)
+                .content()
+                .tabs_to_close(id, scope, cx)
+                .is_empty()
+        });
+        let workspace = menu_workspace.clone();
+        menu = menu.item(PopupMenuItem::new(label).disabled(disabled).on_click(
+            move |_, window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    if selection
+                        .is_some_and(|selection| workspace.accepts_context_selection(selection, cx))
+                    {
+                        workspace.close_tabs(id, scope, window, cx);
+                    }
+                });
+            },
+        ));
+    }
+    menu = menu.separator();
+    for (label, placement) in [
+        (
+            "Split Vertically — Right",
+            gpui_kit::component::Placement::Right,
+        ),
+        (
+            "Split Horizontally — Below",
+            gpui_kit::component::Placement::Bottom,
+        ),
+    ] {
+        let workspace = menu_workspace.clone();
+        let disabled = workspace
+            .upgrade()
+            .is_none_or(|workspace| !workspace.read(cx).content().can_split_item(id, cx));
+        menu = menu.item(PopupMenuItem::new(label).disabled(disabled).on_click(
+            move |_, window, cx| {
+                let _ = workspace.update(cx, |workspace, cx| {
+                    if selection
+                        .is_some_and(|selection| workspace.accepts_context_selection(selection, cx))
+                    {
+                        workspace.split_item(id, placement, window, cx);
+                    }
+                });
+            },
+        ));
+    }
+    menu = group_menu(menu.separator(), id, menu_workspace, selection, window, cx)
+        .separator()
+        .menu("Settings", Box::new(crate::OpenSettings));
+    if let Some(surface) = menu_workspace.upgrade()
+        && let Some((label, action)) = surface.read(cx).workspace_tab_command(id, cx)
+    {
+        menu = menu.menu(label, action);
+    }
+    menu
 }
 /// What the tab menu offers for groups of tabs.
 fn group_menu(

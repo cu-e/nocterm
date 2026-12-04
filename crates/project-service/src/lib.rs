@@ -1,6 +1,6 @@
 //! Retained workspace catalog, original window claims and setup admission.
 //!
-//! Owns: durable checked catalog edits, source generations and duplicate-window
+//! Owns: durable and temporary checked catalog edits, source generations and duplicate-window
 //! focus requests, captured setup lifecycle, prepared-resource save retry and
 //! cancellation/cleanup admission and non-destructive environment job admission.
 //! Does not own: native sessions, processes,
@@ -9,7 +9,7 @@
 //! and ShutdownCoordinator, captured ProjectPreparation and HostExec.
 //! Ports provided: ProjectsHandle, WorkspaceSetup, EnvironmentOperation and RemovalOperation.
 //! Settings section: none. Globals: none.
-//! Invariants: failed writes retain the committed catalog; stale original
+//! Invariants: temporary definitions never reach durable catalog snapshots; failed writes retain the committed catalog; stale original
 //! definition/window receipts never retarget a pending connection action; setup
 //! shutdown freezes admission and cleanup never deletes attached resources or a
 //! resource whose catalog publication succeeded. Environment jobs retain exact captured

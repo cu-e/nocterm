@@ -191,7 +191,7 @@ pub(crate) fn capture_host(
     Err(refusal.unwrap_or(ProjectParentError::Disconnected))
 }
 
-fn capture(
+pub(crate) fn capture(
     caps: &TerminalCapabilities,
     cx: &App,
 ) -> Result<ProjectCreationSource, ProjectParentError> {

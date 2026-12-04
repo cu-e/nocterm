@@ -99,6 +99,35 @@ impl TabSurface {
             self.emit_observation(WorkspaceEvent::SurfaceItemsChanged(source), cx);
         }
     }
+    pub(crate) fn workspace_tab_command(
+        &self,
+        id: EntityId,
+        cx: &App,
+    ) -> Option<(&'static str, Box<dyn Action>)> {
+        if !self.selection.general() || !self.tabs().contains(id) {
+            return None;
+        }
+        if self.tabs().project(id).is_some() {
+            Some((
+                "Workspace settings",
+                Box::new(crate::EditWorkspaceFromTab { item: id }),
+            ))
+        } else if self
+            .content
+            .item_handle(id)?
+            .terminal_capabilities(cx)?
+            .project_parent()
+            .is_some()
+        {
+            Some((
+                "Create workspace",
+                Box::new(crate::CreateWorkspaceFromTab { item: id }),
+            ))
+        } else {
+            None
+        }
+    }
+
     pub(crate) fn new_local_terminal_from(
         &mut self,
         id: EntityId,
@@ -125,6 +154,12 @@ impl TabSurface {
         if self.state.set_monitor_target(target) {
             self.emit_observation(WorkspaceEvent::ActiveSessionChanged, cx);
         }
+    }
+    pub(in crate::workspace) fn ai_description(&self) -> Option<crate::WorkspaceDescription> {
+        self.state.ai_description()
+    }
+    pub(in crate::workspace) fn set_ai_description(&mut self, name: &str, description: &str) {
+        self.state.set_ai_description(name, description);
     }
     pub(in crate::workspace) fn root(&self) -> Option<RootPath> {
         self.state.root()

@@ -145,6 +145,21 @@ fn appearance_precedes_description_and_description_limit_counts_bytes() {
     assert_eq!(profile.description.len(), 16384);
 }
 #[test]
+fn notes_and_ai_description_are_independent_and_bounded() {
+    let mut draft = draft();
+    draft.metadata.description = "Deployment context".into();
+    draft.metadata.notes = "  Operator reference\nSecond line  ".into();
+    let profile = draft.validate(&defaults()).unwrap();
+    assert_eq!(profile.description, "Deployment context");
+    assert_eq!(profile.notes, "Operator reference\nSecond line");
+    draft.metadata.notes = "é".repeat(8193);
+    assert!(matches!(
+        draft.validate(&defaults()),
+        Err(ProfileValidationError::Notes)
+    ));
+}
+
+#[test]
 fn disabled_launch_ignores_hidden_json_but_preserves_starting_directory() {
     let mut draft = draft();
     draft.launch.args = "invalid json".into();
