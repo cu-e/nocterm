@@ -109,3 +109,26 @@ fn a_missing_vault_reports_missing() {
         VaultService::new(directory.path().join("vault"), Duration::from_secs(60)).unwrap();
     assert_eq!(service.status(), VaultStatus::Missing);
 }
+
+#[test]
+fn management_can_reveal_an_unbound_password_only_while_unlocked() {
+    let directory = tempfile::tempdir().unwrap();
+    let service = locked_vault(&directory);
+    block_on(service.unlock(Secret::new(MASTER))).unwrap();
+    let id = block_on(service.put(
+        None,
+        "named password".into(),
+        nocterm_vault::CredentialBinding::password([]),
+        Secret::new("synthetic password"),
+    ))
+    .unwrap();
+    assert_eq!(
+        block_on(service.reveal_password(id)).unwrap().expose(),
+        "synthetic password"
+    );
+    service.lock();
+    assert!(matches!(
+        block_on(service.reveal_password(id)),
+        Err(VaultError::Locked | VaultError::Cancelled)
+    ));
+}

@@ -29,6 +29,10 @@ pub trait VaultAccess: Send + Sync + 'static {
     fn change_password(&self, password: Secret) -> VaultFuture<()>;
     fn list(&self) -> VaultFuture<Vec<CredentialInfo>>;
     fn get(&self, id: CredentialId, binding: CredentialBinding) -> VaultFuture<Secret>;
+    /// Management view only: reads a password or key passphrase by ID from an unlocked
+    /// vault, including passwords not attached to a server. Never returns an SSH private key
+    /// or changes the authentication binding checked by `get`.
+    fn reveal_password(&self, id: CredentialId) -> VaultFuture<Secret>;
     fn put(
         &self,
         id: Option<CredentialId>,

@@ -36,7 +36,11 @@ A password is bound to the addresses it lists (`user@host:port`) and answers no 
 one password can sign in to several servers. The **Credentials** tab of the Vault page lists
 what the vault keeps by name: **Add a password** saves one under a name for no server yet;
 the pencil renames any record; under a password, each server it signs in to has a cross that
-detaches it; the bin deletes the record. In the connection editor, **Saved passwords** lists
+detaches it; the bin deletes the record. The eye reveals the selected password while the
+vault is unlocked, including passwords not yet attached to a server. Select the eye again
+to hide it. Switching tabs, searching, refreshing, leaving the page or locking hides the
+password. Key passphrases can be revealed too; private keys are never shown.
+In the connection editor, **Saved passwords** lists
 the vault's passwords: choosing one signs the connection in with it and adds its address to
 the password when the connection is saved. A password of one address is stored as before
 (`"target"`), so older versions still read it; one shared by several or saved for none is
@@ -99,8 +103,9 @@ bounded operation finishes. Domain secrets and KDF buffers use secrecy/zeroize;
 Debug output is redacted. Only encrypted revisions are retained for comparison.
 
 GPUI's password widget uses shared strings and undo storage. Inputs and undo history
-are cleared on submission/lock, but the widget cannot guarantee erasure of every
-previous allocation. This is not protection against a compromised running process,
+are cleared on submission/lock. A revealed password is held by a zeroizing secret only
+while shown, but GPUI's rendering copies and password widgets cannot guarantee erasure
+of every previous allocation. This is not protection against a compromised running process,
 a debugger, OS swap or physical memory access. The application does not claim an
 independent cryptographic audit. Review of this implementation is separate from
 audit claims about the underlying RustCrypto primitives.

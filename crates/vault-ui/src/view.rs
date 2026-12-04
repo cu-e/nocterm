@@ -131,6 +131,8 @@ impl VaultView {
     }
     /// Follows the vault locking or unlocking, by this page or any other path.
     fn status_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.credentials
+            .update(cx, |credentials, cx| credentials.vault_changed(cx));
         let unlocked = self.service.is_unlocked();
         if unlocked == self.unlocked {
             return;
@@ -261,7 +263,9 @@ impl VaultView {
         if self.tab == tab {
             return;
         }
-        // Master passwords never wait in a hidden tab.
+        // Passwords never wait in a hidden tab.
+        self.credentials
+            .update(cx, |credentials, cx| credentials.dismiss_password(cx));
         self.form.clear_passwords(window, cx);
         self.message = None;
         self.tab = tab;
@@ -283,6 +287,8 @@ impl SettingsPage for VaultView {
         if self.device_busy {
             self.lock(window, cx);
         }
+        self.credentials
+            .update(cx, |credentials, cx| credentials.dismiss_password(cx));
         self.form.clear_passwords(window, cx);
     }
     fn on_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {

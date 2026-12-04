@@ -251,3 +251,57 @@ fn a_key_record_answers_only_for_the_same_public_half() {
         Err(VaultError::Binding)
     ));
 }
+
+#[test]
+fn password_reveal_does_not_weaken_authentication_binding_or_expose_private_keys() {
+    let mut state = state();
+    let ids = [
+        CredentialId::from_bytes([21; 16]),
+        CredentialId::from_bytes([22; 16]),
+        CredentialId::from_bytes([23; 16]),
+    ];
+    for (index, binding) in [
+        CredentialBinding::password([]),
+        CredentialBinding::KeyPassphrase {
+            path: "/key".into(),
+        },
+        private_key("ssh-ed25519 synthetic"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let candidate = state
+            .prepare_put(
+                ids[index],
+                "synthetic credential".into(),
+                binding,
+                Secret::new("test password"),
+                SealNonces::new([30 + index as u8; 24], [34 + index as u8; 24]),
+            )
+            .unwrap();
+        state.accept_write(candidate);
+    }
+    for id in &ids[..2] {
+        assert_eq!(
+            state.reveal_password(*id).unwrap().expose(),
+            "test password"
+        );
+    }
+    assert!(matches!(
+        state.get(ids[0], &binding()),
+        Err(VaultError::Binding)
+    ));
+    assert!(matches!(
+        state.get(ids[0], &CredentialBinding::password([])),
+        Err(VaultError::Binding)
+    ));
+    assert!(matches!(
+        state.reveal_password(ids[2]),
+        Err(VaultError::Unsupported)
+    ));
+    state.lock();
+    assert!(matches!(
+        state.reveal_password(ids[0]),
+        Err(VaultError::Locked)
+    ));
+}
