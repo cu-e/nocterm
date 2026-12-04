@@ -1,7 +1,7 @@
 //! Captured original terminal destinations and provider contracts below the shell.
 use crate::{ExpectedSession, TerminalCapabilities};
 use gpui::{AnyEntity, AnyView, App, Entity, Window};
-use nocterm_project_model::ProjectTarget;
+use nocterm_project_model::{ProjectTarget, RootPath};
 use std::rc::Rc;
 
 mod error;
@@ -55,6 +55,9 @@ pub trait ProjectTerminalOpen: 'static {
 
 /// A captured connection launch configuration, independent of parent tab lifetime.
 pub trait ProjectTerminalSession: 'static {
+    /// Change only the starting folder, retaining the original connection launch.
+    fn with_root(&self, root: RootPath) -> Rc<dyn ProjectTerminalSession>;
+
     fn open(
         &self,
         target: ProjectTerminalTarget,

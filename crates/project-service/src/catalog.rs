@@ -138,6 +138,48 @@ impl ProjectCatalog {
         self.metadata.new_identity().map_err(Into::into)
     }
 
+    pub(crate) fn is_temporary(&self, project: ProjectId, cx: &App) -> bool {
+        self.state.read(cx).visible().is_temporary(project)
+    }
+
+    pub(crate) fn save_temporary(
+        &mut self,
+        project: ProjectDefinition,
+        cx: &mut Context<Self>,
+    ) -> Result<ProjectBinding, ProjectsError> {
+        self.check_open(cx)?;
+        let id = project.id();
+        let owner = self.identity;
+        self.edit_memory(
+            move |state| {
+                state.save_temporary(project).map(|stamp| ProjectBinding {
+                    project: id,
+                    stamp,
+                    owner,
+                })
+            },
+            cx,
+        )
+    }
+
+    fn edit_memory<T>(
+        &mut self,
+        edit: impl FnOnce(&mut CatalogState) -> Result<T, CatalogError>,
+        cx: &mut Context<Self>,
+    ) -> Result<T, ProjectsError> {
+        let mut result = None;
+        self.state.update(cx, |state, cx| {
+            state.update_immediate_checked(
+                |state| {
+                    result = Some(edit(state).map_err(StoreError::edit)?);
+                    Ok(())
+                },
+                cx,
+            )
+        })?;
+        result.ok_or(ProjectsError::Interrupted)
+    }
+
     pub(crate) fn save(
         &mut self,
         project: ProjectDefinition,
@@ -146,18 +188,22 @@ impl ProjectCatalog {
     ) -> Task<Result<ProjectBinding, ProjectsError>> {
         let id = project.id();
         let owner = self.identity;
-        self.edit(
-            move |state| {
-                state
-                    .save(project, expected.as_ref())
-                    .map(|stamp| ProjectBinding {
-                        project: id,
-                        stamp,
-                        owner,
-                    })
-            },
-            cx,
-        )
+        let edit = move |state: &mut CatalogState| {
+            state
+                .save(project, expected.as_ref())
+                .map(|stamp| ProjectBinding {
+                    project: id,
+                    stamp,
+                    owner,
+                })
+        };
+        if self.is_temporary(id, cx) {
+            return Task::ready(
+                self.check_open(cx)
+                    .and_then(|()| self.edit_memory(edit, cx)),
+            );
+        }
+        self.edit(edit, cx)
     }
 
     pub(crate) fn remove(
@@ -165,6 +211,12 @@ impl ProjectCatalog {
         expected: ProjectDefinition,
         cx: &mut Context<Self>,
     ) -> Task<Result<(), ProjectsError>> {
+        if self.is_temporary(expected.id(), cx) {
+            return Task::ready(
+                self.check_open(cx)
+                    .and_then(|()| self.edit_memory(move |state| state.remove(&expected), cx)),
+            );
+        }
         self.edit(move |state| state.remove(&expected), cx)
     }
 
@@ -176,6 +228,9 @@ impl ProjectCatalog {
     ) -> Task<Result<(), ProjectsError>> {
         if let Err(error) = self.check_binding(binding, cx) {
             return Task::ready(Err(error));
+        }
+        if self.is_temporary(expected.id(), cx) {
+            return self.remove(expected, cx);
         }
         self.edit(
             move |state| {

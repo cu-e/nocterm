@@ -94,3 +94,23 @@ fn exact_ssh_route_changes_invalidate_only_the_affected_source_stamp() {
     assert_ne!(state.stamp(project(1)).unwrap(), first);
     assert_eq!(state.stamp(project(2)).unwrap(), retained);
 }
+
+#[test]
+fn temporary_workspaces_are_live_but_never_in_durable_catalogs() {
+    let original = definition(1);
+    let temporary = definition(2);
+    let mut state = CatalogState::new(Catalog::new(vec![original.clone()]).unwrap(), 0);
+    state.save_temporary(temporary.clone()).unwrap();
+    let mut draft = temporary.to_draft();
+    draft.name = "Renamed temporary workspace".into();
+    let edited = ProjectDefinition::try_from(draft).unwrap();
+    state.save(edited.clone(), Some(&temporary)).unwrap();
+    assert_eq!(state.catalog().get(edited.id()), Some(&edited));
+    assert!(state.is_temporary(edited.id()));
+    let disk = state.clone().into_catalog();
+    assert_eq!(disk.iter().collect::<Vec<_>>(), vec![&original]);
+    state.remove(&edited).unwrap();
+    state.save(edited.clone(), None).unwrap();
+    assert!(!state.is_temporary(edited.id()));
+    assert_eq!(state.into_catalog().get(edited.id()), Some(&edited));
+}

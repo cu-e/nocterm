@@ -53,11 +53,13 @@ streams use the ordinary retry interval until a subscription stays open for that
 ([ADR 0131](../adr/0131-one-container-watch-per-host-connection.md),
 [ADR 0171](../adr/0171-container-watches-recover-once-without-waiting.md)).
 
-`nocterm-project-service` owns the durable workspace catalog and the
+`nocterm-project-service` owns the checked workspace catalog (durable and session-only definitions) and the
 open-window registry used to focus an already opened workspace. It uses
 `Persisted` and the shared shutdown coordinator. Catalog bindings identify the
 original committed definition so an old callback cannot open a changed folder
-([ADR 0067](../adr/0067-project-tabs-with-inner-surfaces.md)).
+([ADR 0067](../adr/0067-project-tabs-with-inner-surfaces.md)). Temporary definitions
+use checked memory-only publication and are excluded from durable snapshots
+([ADR 0179](../adr/0179-temporary-workspaces-from-terminal-tabs.md)).
 Preparation jobs retain their original source, operation and prepared result
 independently of the creation view. A failed catalog publication can retry saving
 without creating another resource. Process execution stays behind the supplied
@@ -124,7 +126,9 @@ not eager memory allocations or an aggregate disk quota.
 
 Workspace chat scope selects document ownership, history and the original tool
 seat. All scopes use the existing local ACP connector, workdir preparation,
-terminal sign-in and configured sandbox settings. A workspace scope does not
+terminal sign-in and configured sandbox settings. AI-facing workspace metadata is read from the
+chat's original live surface when preparing context, independent of selected tabs, and is
+redacted alongside connection descriptions. A workspace scope does not
 install another agent process or change provider authentication
 ([ADR 0069](../adr/0069-workspace-chat-launch-boundary.md)).
 

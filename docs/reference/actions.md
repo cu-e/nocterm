@@ -51,10 +51,12 @@ Derived from `actions!` declarations, `#[derive(Action)]` types and `assets/keym
 | `workspace::CloseTabsRight` | Close tabs to the right of the active tab in its pane. |  |
 | `workspace::CloseWindow` | Close this window. | `ctrl-alt-w` (linux, windows; Workspace); `cmd-shift-w` (macos; Workspace) |
 | `workspace::CopyConnectionName` | Copy the displayed connection name or alias. |  |
+| `workspace::CreateWorkspaceFromTab` | Create a temporary workspace from the original terminal tab, not the focused tab. |  |
 | `workspace::DefaultSessionSettings` | Edit default session options. |  |
 | `workspace::DisconnectSession` | Disconnect the focused session. |  |
 | `workspace::EditCopy` | Copy the current terminal selection. |  |
 | `workspace::EditPaste` | Paste the clipboard into the focused terminal. |  |
+| `workspace::EditWorkspaceFromTab` | Edit the definition of the original outer workspace tab. |  |
 | `workspace::Find` | Open terminal search. | `ctrl-shift-f` (linux, windows; Workspace); `cmd-f` (macos; Workspace) |
 | `workspace::FindNext` | Select the next search match. | `f3` (linux, windows; Workspace); `f3` (macos; Workspace) |
 | `workspace::FindNextSelection` | Search for the current terminal selection. | `ctrl-f3` (linux, windows; Workspace); `cmd-f3` (macos; Workspace) |

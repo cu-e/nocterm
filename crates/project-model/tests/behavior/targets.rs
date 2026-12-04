@@ -7,11 +7,35 @@ fn version_one_folder_catalog_migrates_without_changing_identity_or_route() {
     let catalog = Catalog::decode(&serde_json::to_vec(&wire).unwrap()).unwrap();
     let saved = catalog.get(project(1)).unwrap();
     assert_eq!(saved.host_folder().unwrap().1.as_str(), "/old folder");
+    assert_eq!(saved.ai_description(), "");
     let updated: serde_json::Value = serde_json::from_slice(&catalog.encode().unwrap()).unwrap();
     assert_eq!(updated["version"], 2);
     assert!(updated["projects"][0].get("host").is_none());
     assert_eq!(updated["projects"][0]["target"]["kind"], "host_folder");
 }
+#[test]
+fn workspace_ai_description_round_trips_and_rejects_oversize_input() {
+    let original = definition(1);
+    let mut draft = original.to_draft();
+    draft.ai_description = "Application context\nStaging environment".into();
+    let described = ProjectDefinition::try_from(draft.clone()).unwrap();
+    let encoded = Catalog::new(vec![described.clone()])
+        .unwrap()
+        .encode()
+        .unwrap();
+    let catalog = Catalog::decode(&encoded).unwrap();
+    assert_eq!(catalog.get(original.id()), Some(&described));
+    assert_eq!(
+        described.ai_description(),
+        "Application context\nStaging environment"
+    );
+    draft.ai_description = "é".repeat(8193);
+    assert!(matches!(
+        ProjectDefinition::try_from(draft),
+        Err(ProjectValidationError::InvalidAiDescription)
+    ));
+}
+
 #[test]
 fn unknown_provider_keeps_opaque_reference_and_history_identity_through_unrelated_edits() {
     let reference = ProviderResourceRef::new(

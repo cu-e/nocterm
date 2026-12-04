@@ -9,6 +9,7 @@ fn profile(index: usize) -> Profile {
         group: Some("Work".into()),
         target: nocterm_session::Target::new("ci", "host", 22),
         description: "A saved host".into(),
+        notes: String::new(),
         options: Default::default(),
         auth: Default::default(),
         credential: None,

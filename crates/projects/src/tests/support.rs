@@ -21,6 +21,7 @@ pub(super) fn definition(value: u8) -> ProjectDefinition {
     ProjectDefinition::try_from(ProjectDraft {
         id: ProjectId::from_bytes([value; 16]),
         name: format!("Workspace {value}"),
+        ai_description: String::new(),
         target: ProjectTarget::HostFolder {
             host: HostLocator::Local,
             root: RootPath::parse(format!("/srv/project-{value}")).unwrap(),
@@ -330,7 +331,10 @@ pub(super) fn wizard_field(window: &mut gpui_kit::Window, id: &str, cx: &mut App
     if window.try_find("project-wizard-steps").is_none() {
         return;
     }
-    let project = matches!(id, "project-name" | "project-path" | "project-git");
+    let project = matches!(
+        id,
+        "project-name" | "project-path" | "project-git" | "project-ai-description"
+    );
     let tools = id.starts_with("project-language") || id.starts_with("project-version");
     let connection = id.starts_with("project-mode")
         || id.starts_with("project-image")

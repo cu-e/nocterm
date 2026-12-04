@@ -14,6 +14,9 @@ impl Tabs {
             return None;
         }
         let dock_item = entry.dock_item.clone();
+        if placement == DockPlacement::Center {
+            self.topology.reveal_center(window, cx);
+        }
         self.entries.push(entry);
         let height = (placement == DockPlacement::Bottom).then(|| self.local.height(window, cx));
         self.topology
@@ -59,6 +62,14 @@ impl Tabs {
         let previous = self.active_central_id;
         let selected_local = self.local.selected() == Some(id);
         let panel = self.entries[index].panel();
+        if self.topology.zoomed(cx).is_some()
+            && self
+                .topology
+                .location(panel, cx)
+                .is_some_and(|(placement, _)| placement == DockPlacement::Center)
+        {
+            self.topology.reveal_center(window, cx);
+        }
         let location = if focused || previous == Some(id) || selected_local {
             self.topology.location(panel, cx)
         } else {

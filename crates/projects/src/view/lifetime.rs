@@ -41,6 +41,12 @@ impl ProjectLifetime {
         }
         self.session.clone()
     }
+    pub(crate) fn update_root(&mut self, root: nocterm_project_model::RootPath) {
+        if let Ok(session) = &self.session {
+            self.session = Ok(session.with_root(root));
+            self.error = None;
+        }
+    }
     pub(crate) fn failed(&mut self, error: ProjectOpenError) {
         self.error = Some(error);
     }

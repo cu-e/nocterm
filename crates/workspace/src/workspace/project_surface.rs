@@ -14,6 +14,13 @@ pub enum ProjectSurfaceEvent {
     },
 }
 
+/// Inert AI-facing metadata of the original workspace, never session authority.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceDescription {
+    pub name: SharedString,
+    pub description: SharedString,
+}
+
 pub(super) struct ProjectPresentation {
     surface: ProjectSurface,
     _events: Subscription,
@@ -86,6 +93,11 @@ impl ProjectSurface {
     pub fn set_monitor_target(&self, target: nocterm_project_model::ProjectTarget, cx: &mut App) {
         self.entity
             .update(cx, |surface, cx| surface.set_monitor_target(target, cx));
+    }
+    pub fn set_ai_description(&self, name: &str, description: &str, cx: &mut App) {
+        self.entity.update(cx, |surface, _| {
+            surface.set_ai_description(name, description)
+        });
     }
     pub fn set_root(&self, root: RootPath, cx: &mut App) {
         self.entity

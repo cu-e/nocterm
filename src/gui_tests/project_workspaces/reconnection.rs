@@ -158,6 +158,7 @@ fn saved_server() -> nocterm_connections_model::profiles::Profile {
         id: ProfileId::from_bytes([9; 16]),
         name: "Original SSH server".into(),
         description: String::new(),
+        notes: String::new(),
         target: nocterm_session::Target::new("test", "destination.example", 22),
         auth: nocterm_session::Auth::Password,
         group: None,

@@ -43,6 +43,36 @@ fn replace_project(f: &Fixture, source: ProjectSurfaceReceipt, window: &mut Wind
 }
 
 #[gpui_kit::test]
+fn workspace_chat_context_includes_its_own_description_even_without_terminals(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture(cx);
+    let project = nocterm_project_model::ProjectId::from_bytes([1; 16]);
+    let surface = cx
+        .update_window(f.handle, |_, window, cx| {
+            let (_, surface, _) = super::super::seat_binding::project_seat(&f, project, window, cx);
+            surface.set_ai_description("Build workspace", "original-staging-hint", cx);
+            surface
+        })
+        .unwrap();
+    cx.run_until_parked();
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    cx.update_window(f.handle, |_, window, cx| {
+        let other = nocterm_project_model::ProjectId::from_bytes([2; 16]);
+        let (_, other_surface, _) = super::super::seat_binding::project_seat(&f, other, window, cx);
+        other_surface.set_ai_description("Unrelated", "foreign-workspace-hint", cx);
+        surface.set_ai_description("Build workspace", "edited-staging-hint", cx);
+        let payload = thread.update(cx, |thread, cx| thread.context(cx));
+        assert!(payload.contains("Build workspace"));
+        assert!(payload.contains("edited-staging-hint"));
+        assert!(!payload.contains("original-staging-hint"));
+        assert!(!payload.contains("foreign-workspace-hint"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn a_workspace_chat_can_attach_and_open_an_additional_saved_server(cx: &mut TestAppContext) {
     let f = fixture(cx);
     let directory = install(&f, cx);

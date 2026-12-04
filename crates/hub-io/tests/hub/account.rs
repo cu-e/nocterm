@@ -240,6 +240,7 @@ fn a_profile_saved_on_one_device_is_read_on_another() {
         id: profile_id_for(&name),
         name: name.clone(),
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         target: nocterm_session::Target::new("ci", "live.example", 22),
         auth: Auth::Password,

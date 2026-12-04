@@ -34,7 +34,9 @@ mod project_terminal;
 pub(crate) use project_terminal::project_terminal_selection;
 pub use project_terminal::{admit_project_terminal, validate_project_terminal_target};
 mod queries;
-pub use project_surface::{ProjectSurface, ProjectSurfaceEvent, ProjectSurfaceFactory};
+pub use project_surface::{
+    ProjectSurface, ProjectSurfaceEvent, ProjectSurfaceFactory, WorkspaceDescription,
+};
 pub(crate) mod surface;
 mod surfaces;
 mod tabs;

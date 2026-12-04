@@ -12,6 +12,7 @@ fn catalog(value: u8) -> Catalog {
         ProjectDefinition::try_from(ProjectDraft {
             id: ProjectId::from_bytes([value; 16]),
             name: "Project".into(),
+            ai_description: String::new(),
             target: ProjectTarget::HostFolder {
                 host: HostLocator::Local,
                 root: RootPath::parse("/srv/project").unwrap(),

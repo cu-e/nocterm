@@ -8,6 +8,7 @@ pub(crate) fn definition(value: u8) -> ProjectDefinition {
     ProjectDraft {
         id: project(value),
         name: "Example".into(),
+        ai_description: String::new(),
         target: ProjectTarget::HostFolder {
             host: HostLocator::Local,
             root: RootPath::parse("/home/user/project").unwrap(),

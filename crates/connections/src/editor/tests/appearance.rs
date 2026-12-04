@@ -33,9 +33,11 @@ fn dialog_and_icon_fade_paint_without_an_ambient_settings_alias(cx: &mut TestApp
             quads.iter().filter(|q| q.background.as_solid()==Some(expected)).map(|q| q.bounds).collect::<Vec<_>>(),
             quads.iter().filter(|q| q.bounds.intersects(&dialog)).take(10).map(|q| (q.bounds,q.background)).collect::<Vec<_>>()
         );
+        let viewport = window.find("editor-section-content").bounds();
+        let icon = window.find("editor-icon-auto").bounds();
         window.scroll(
             "editor-section-content",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-800.))),
+            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), viewport.center().y - icon.center().y)),
             cx,
         );
         window.render_frame(cx);

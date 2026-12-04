@@ -39,6 +39,20 @@ impl DockTopology {
     pub(super) fn zoomed(&self, cx: &App) -> Option<NodeId> {
         self.dock.read(cx).zoomed_group()
     }
+    /// Central navigation must reveal the main pane without hiding the bottom dock.
+    pub(super) fn reveal_center(&self, window: &mut Window, cx: &mut App) {
+        let dock = self.dock.read(cx);
+        let Some(node) = dock.zoomed_group() else {
+            return;
+        };
+        if dock
+            .layout(DockPlacement::Bottom)
+            .is_some_and(|tree| tree.find_node(node).is_some())
+        {
+            self.dock
+                .update(cx, |dock, cx| dock.set_zoomed_out(window, cx));
+        }
+    }
     pub(super) fn dump(&self, cx: &App) -> DockAreaState {
         self.dock.read(cx).dump(cx)
     }

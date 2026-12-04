@@ -5,6 +5,7 @@ use nocterm_session::CredentialId;
 fn profile(name: &str, host: &str, jumps: Vec<JumpHostEntry>) -> Profile {
     Profile {
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         id: profile_id_for(name),
         name: name.to_owned(),

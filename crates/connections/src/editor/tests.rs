@@ -88,6 +88,10 @@ fn sections_keep_drafts_and_multiline_description_enter_does_not_submit(cx: &mut
             cx,
         );
         window.render_frame(cx);
+        window.click("editor-notes", cx);
+        window.input("Human-only note", cx);
+        window.press("enter", cx);
+        window.input("second note", cx);
         window.click("editor-description", cx);
         window.input("first line", cx);
         window.press("enter", cx);
@@ -134,6 +138,7 @@ fn sections_keep_drafts_and_multiline_description_enter_does_not_submit(cx: &mut
         let profile = connections.read(cx).profiles(cx).iter().next().unwrap();
         assert_eq!(profile.target.host, "draft.test");
         assert_eq!(profile.description, "first line\nsecond line");
+        assert_eq!(profile.notes, "Human-only note\nsecond note");
         assert_eq!(profile.auth, Auth::Password);
         assert_eq!(
             profile.launch.as_ref().unwrap().program.as_deref(),

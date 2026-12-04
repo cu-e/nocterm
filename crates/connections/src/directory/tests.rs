@@ -10,6 +10,7 @@ use nocterm_connections_model::profiles::{ProfileId, Recent};
 fn profile(name: &str) -> Profile {
     Profile {
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         id: nocterm_connections_model::test_support::profile_id_for(name),
         name: name.into(),
@@ -89,6 +90,8 @@ async fn empty_center_reconnect_uses_normal_directory_and_current_profile(
     })
     .unwrap();
     let mut server = profile("Saved name");
+    server.description = "Shared server context".into();
+    server.notes = "Human-only marker".into();
     let connections = installed.connections().clone();
     connections
         .update(cx, |connections, cx| {
@@ -120,6 +123,9 @@ async fn empty_center_reconnect_uses_normal_directory_and_current_profile(
         assert_eq!(recent.len(), 1);
         assert_eq!(recent[0].id, expected[0].id);
         assert_eq!(recent[0].name, "Current name");
+        assert_eq!(expected[0].description, "Shared server context");
+        assert_eq!(recent[0].description, "Shared server context");
+        assert!(!format!("{:?}", expected[0]).contains("Human-only marker"));
         assert_eq!(recent[0].target.host, "203.0.113.9");
         assert!(recent[0].icon.is_some());
         window.render_frame(cx);

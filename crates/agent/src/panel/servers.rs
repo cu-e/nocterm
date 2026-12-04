@@ -16,9 +16,22 @@ pub(super) enum ServerRow<'a> {
 }
 
 /// The rows for `summaries`, folders and servers sorted by name.
-pub(super) fn server_rows(summaries: &[ConnectionSummary]) -> Vec<ServerRow<'_>> {
+pub(super) fn server_rows<'a>(
+    summaries: &'a [ConnectionSummary],
+    query: &str,
+) -> Vec<ServerRow<'a>> {
     let key = |name: &str| (name.to_lowercase(), name.to_owned());
-    let mut servers: Vec<&ConnectionSummary> = summaries.iter().collect();
+    let mut servers: Vec<&ConnectionSummary> = summaries
+        .iter()
+        .filter(|summary| {
+            matches_query(summary.name.as_ref(), query)
+                || matches_query(&summary.target.host, query)
+                || summary
+                    .group
+                    .as_ref()
+                    .is_some_and(|group| matches_query(group, query))
+        })
+        .collect();
     servers.sort_by_cached_key(|summary| {
         (
             summary.group.as_deref().map(key),
@@ -41,6 +54,20 @@ pub(super) fn server_rows(summaries: &[ConnectionSummary]) -> Vec<ServerRow<'_>>
         });
     }
     rows
+}
+
+/// Match a normalized user query against a displayed name or address.
+pub(super) fn matches_query(label: &str, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    if label.is_ascii() && query.is_ascii() {
+        return label
+            .as_bytes()
+            .windows(query.len())
+            .any(|part| part.eq_ignore_ascii_case(query.as_bytes()));
+    }
+    label.to_lowercase().contains(query)
 }
 
 #[cfg(test)]
@@ -71,7 +98,7 @@ mod tests {
             summary("ai-server", Some("homelab")),
             summary("backup", None),
         ];
-        let rows: Vec<String> = server_rows(&summaries)
+        let rows: Vec<String> = server_rows(&summaries, "")
             .into_iter()
             .map(|row| match row {
                 ServerRow::Folder(name) => format!("[{name}]"),
@@ -92,5 +119,25 @@ mod tests {
                 "  proxmox",
             ]
         );
+    }
+
+    #[test]
+    fn search_keeps_matching_servers_in_their_folders() {
+        let mut summaries = [
+            summary("API", Some("Homelab")),
+            summary("Database", Some("Homelab")),
+            summary("Backup", None),
+        ];
+        summaries[2].target.host = "storage.example.test".into();
+        let rows = server_rows(&summaries, "api");
+        assert!(matches!(rows.as_slice(), [
+            ServerRow::Folder("Homelab"),
+            ServerRow::Server { summary, nested: true }
+        ] if summary.name.as_ref() == "API"));
+        assert_eq!(server_rows(&summaries, "homelab").len(), 3);
+        assert!(matches!(server_rows(&summaries, "storage").as_slice(), [
+            ServerRow::Server { summary, nested: false }
+        ] if summary.name.as_ref() == "Backup"));
+        assert!(server_rows(&summaries, "unknown").is_empty());
     }
 }

@@ -26,6 +26,7 @@ pub enum ValidationField {
     Launch,
     Session,
     Description,
+    Notes,
     IconColor,
     Country,
     JumpHosts,
@@ -57,8 +58,10 @@ pub enum ProfileValidationError {
     IconColor(String),
     #[error("`{0}` is not a two-letter country code such as DE.")]
     Country(String),
-    #[error("Description must be at most 16384 bytes.")]
+    #[error("AI description must be at most 16384 bytes.")]
     Description,
+    #[error("Notes must be at most 16384 bytes.")]
+    Notes,
 }
 impl ProfileValidationError {
     pub fn field(&self) -> ValidationField {
@@ -74,6 +77,7 @@ impl ProfileValidationError {
             Self::IconColor(_) => ValidationField::IconColor,
             Self::Country(_) => ValidationField::Country,
             Self::Description => ValidationField::Description,
+            Self::Notes => ValidationField::Notes,
         }
     }
 }
@@ -82,6 +86,7 @@ pub struct MetadataDraft {
     pub name: String,
     pub group: String,
     pub description: String,
+    pub notes: String,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EndpointDraft {
@@ -139,6 +144,7 @@ pub struct EditorDefaults {
 pub struct ValidatedProfile {
     pub name: String,
     pub description: String,
+    pub notes: String,
     pub group: Option<String>,
     pub target: Target,
     pub auth: Auth,
@@ -157,6 +163,7 @@ impl ValidatedProfile {
             id,
             name: self.name,
             description: self.description,
+            notes: self.notes,
             options: self.options,
             target: self.target,
             auth: self.auth,
@@ -183,9 +190,13 @@ impl ProfileDraft {
         if self.metadata.description.len() > 16384 {
             return Err(ProfileValidationError::Description);
         }
+        if self.metadata.notes.len() > 16384 {
+            return Err(ProfileValidationError::Notes);
+        }
         Ok(ValidatedProfile {
             name: optional(&self.metadata.name).unwrap_or_else(|| target.host.clone()),
             description: self.metadata.description.trim().to_owned(),
+            notes: self.metadata.notes.trim().to_owned(),
             group: optional(&self.metadata.group),
             target,
             auth,

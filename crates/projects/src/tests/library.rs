@@ -251,6 +251,13 @@ fn renaming_saved_metadata_updates_the_open_tab_without_replacing_its_scope(
         window.click("project-edit-01010101010101010101010101010101", cx);
         window.render_frame(cx);
         fill(window, "project-name", "Renamed live tab", cx);
+        reveal_form(window, "project-ai-description", cx);
+        fill(
+            window,
+            "project-ai-description",
+            "Workspace build commands",
+            cx,
+        );
         window.click("project-save", cx);
     })
     .unwrap();
@@ -262,6 +269,14 @@ fn renaming_saved_metadata_updates_the_open_tab_without_replacing_its_scope(
             "Renamed live tab"
         );
         assert_eq!(workspace.context_source(cx), source);
+        assert_eq!(
+            workspace
+                .context_ai_description(source, cx)
+                .unwrap()
+                .description
+                .as_ref(),
+            "Workspace build commands"
+        );
         assert_eq!(
             workspace.selected_context(cx),
             ContextId::Project(definition(1).id())

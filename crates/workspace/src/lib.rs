@@ -61,7 +61,7 @@
 //! before calling the feature's close hook. Local directory synchronization reports typed
 //! capability refusals and preserves encoding causes through its LocalTerminal port.
 //! SurfaceSelection owns original source, expiring selection receipts and presentation lifecycle.
-//! SurfaceState owns initial opening issuance, the starting folder and monitoring metadata.
+//! SurfaceState owns initial opening issuance, the starting folder and inert monitoring/AI metadata.
 //! SurfaceContent owns foreground and off-dock membership and returns tab effects;
 //! the surface entity applies events and focus. Background promotion transfers the
 //! original TabEntry together with its subscriptions into the native dock.
@@ -117,8 +117,9 @@ pub use workspace::{
     LayoutChoice, LayoutEditError, LayoutSwitchError, MalformedLayouts, PanelEntry,
     PanelRegistration, PanelRequest, ProjectSurface, ProjectSurfaceEvent, ProjectSurfaceFactory,
     ProjectSurfaceReceipt, RegistrationError, SessionFactory, SessionSpec, TabCloseScope, TabPane,
-    TabSnapshot, ToolbarRegistration, WidgetRegistration, Workspace, WorkspaceEvent, ZoneAware,
-    admit_project_terminal, edit_layouts, legacy_layout_swapped, validate_project_terminal_target,
+    TabSnapshot, ToolbarRegistration, WidgetRegistration, Workspace, WorkspaceDescription,
+    WorkspaceEvent, ZoneAware, admit_project_terminal, edit_layouts, legacy_layout_swapped,
+    validate_project_terminal_target,
 };
 
 /// The key context of the workspace, for keymap entries.

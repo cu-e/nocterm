@@ -260,6 +260,15 @@ impl SurfaceContent {
     ) -> Vec<(EntityId, SharedString)> {
         self.tabs().tab_groups_to_join(id, cx)
     }
+    pub(crate) fn group_drop_source(
+        &self,
+        drag: &gpui_kit::component::dock::DragPanel,
+        target: EntityId,
+        cx: &App,
+    ) -> Option<EntityId> {
+        self.tabs()
+            .group_drop_source(drag.panel(), drag.source(), target, cx)
+    }
     pub(crate) fn is_tab_grouped(&self, id: EntityId) -> bool {
         self.tabs().is_tab_grouped(id)
     }

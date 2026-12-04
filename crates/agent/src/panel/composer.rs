@@ -409,12 +409,13 @@ impl AgentPanel {
         &mut self,
         kind: MenuKind,
         open: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if open {
-            self.menus.open(kind);
-        } else {
-            self.menus.close_if_same(&kind);
+            self.menus.open_with_window(kind, window, cx);
+        } else if self.menus.close_if_same(&kind) && kind == MenuKind::Context {
+            self.focus_composer(window, cx);
         }
         cx.notify();
     }

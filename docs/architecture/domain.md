@@ -12,7 +12,7 @@ features present them ([feature layer](feature.md)).
 ## Workspace folders
 
 `nocterm-project-model` owns stable workspace/context identities, checked names,
-ordinary host folders, provider resource envelopes and the versioned catalog.
+ordinary host folders, bounded optional AI description, provider resource envelopes and the versioned catalog.
 Provider references have independent schema versions and bounded inert data;
 unknown providers retain their references and history without acquiring a session.
 Import provenance grants no execution authority. Existing catalogs migrate to
@@ -57,7 +57,9 @@ facts and nested `ProfileDraft` validation. Collection transitions preserve
 checked edit expectations, remembered folders, user ordering, credential
 matching and recent deduplication. Native identifiers, timestamps and editor
 user/home defaults are supplied through values or narrow ports. Validation
-preserves typed credential, JSON, launch and session-option causes.
+preserves typed credential, JSON, launch and session-option causes. Human notes and the existing
+AI-shared description are separate persisted profile fields; both editor values have a 16 KiB limit.
+Human notes never enter the connection directory projection or agent context.
 Profile encoding errors retain original typed TOML serializer causes through
 foundation `SharedError`; clones share the native diagnostic. Checked conflict
 classification and both 64 KiB mutation/profile limits remain domain rules.
@@ -337,8 +339,11 @@ UI/service and native authentication contracts without workers or filesystem I/O
 `nocterm-vault-ui` receives an explicit `Arc<dyn VaultAccess>`. Profiles store opaque
 IDs constructed from supplied bytes in `nocterm-session`. Authentication uses only
 matching password/key-passphrase bindings (`CredentialBinding::answers`): a password answers
-the addresses it lists, so a password saved under a name may sign in to several servers, and
-`VaultAccess::update` renames a record or changes those addresses while its secret stays
+the addresses it lists, so a password saved under a name may sign in to several servers.
+The separate management read `VaultAccess::reveal_password` requires the vault to be unlocked
+and permits passwords and key passphrases, including unbound passwords, never private keys;
+it does not change the authentication binding rules. `VaultAccess::update` renames a record
+or changes those addresses while its secret stays
 (`CredentialBinding::may_become`; a key or passphrase keeps its binding)
 ([ADR 0151](../adr/0151-a-saved-password-signs-in-to-the-servers-it-lists.md)). Remember commits after Connected and
 excludes MFA. A stored SSH key is the binding `PrivateKey { public_key }`, referenced from

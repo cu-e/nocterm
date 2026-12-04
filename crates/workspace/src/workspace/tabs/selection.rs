@@ -37,6 +37,13 @@ impl Tabs {
         let panel = entry.panel();
         let focus = entry.handle.focus_handle(cx);
         let local = entry.local.is_some();
+        if self
+            .topology
+            .location(panel, cx)
+            .is_some_and(|(placement, _)| placement == DockPlacement::Center)
+        {
+            self.topology.reveal_center(window, cx);
+        }
         self.topology.select(panel, window, cx);
         self.last_command_id = Some(id);
         let mut events = self.mark_active(id);

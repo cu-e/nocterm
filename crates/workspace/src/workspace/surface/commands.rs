@@ -6,6 +6,7 @@ pub(super) struct SurfaceState {
     initial_terminal: bool,
     root: Option<RootPath>,
     monitor_target: Option<ProjectTarget>,
+    ai_description: Option<crate::WorkspaceDescription>,
 }
 impl SurfaceState {
     pub(super) fn monitor_target(&self) -> Option<ProjectTarget> {
@@ -17,6 +18,22 @@ impl SurfaceState {
         }
         self.monitor_target = Some(target);
         true
+    }
+    pub(super) fn ai_description(&self) -> Option<crate::WorkspaceDescription> {
+        self.ai_description.clone()
+    }
+    pub(super) fn set_ai_description(&mut self, name: &str, description: &str) {
+        if self
+            .ai_description
+            .as_ref()
+            .is_some_and(|old| old.name.as_ref() == name && old.description.as_ref() == description)
+        {
+            return;
+        }
+        self.ai_description = Some(crate::WorkspaceDescription {
+            name: name.to_owned().into(),
+            description: description.to_owned().into(),
+        });
     }
     pub(super) fn root(&self) -> Option<RootPath> {
         self.root.clone()

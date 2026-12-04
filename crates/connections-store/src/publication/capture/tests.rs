@@ -12,6 +12,7 @@ fn profile() -> Profile {
         id: ProfileId::from_bytes([1; 16]),
         name: "Captured".into(),
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         target: Target::new("ci", "host", 22),
         auth: Auth::Password,
