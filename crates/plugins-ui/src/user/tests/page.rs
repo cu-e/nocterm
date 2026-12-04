@@ -5,10 +5,12 @@ use crate::{
     PluginsPage,
     tests::{FakeToggles, catalog},
 };
+use gpui_kit::component::WindowExt as _;
 
 /// The page with the built-in plugins of the crate's fixture and one external plugin.
 fn open_page(cx: &mut TestAppContext) -> gpui_kit::AnyWindowHandle {
     cx.update(|cx| {
+        cx.set_reduce_motion(true);
         gpui_kit::init(cx);
         let store = nocterm_store::SettingsConfig::in_memory(Default::default()).install(cx);
         nocterm_ui::init(nocterm_ui::DesignTokens::builtin(), store, cx);
@@ -89,5 +91,28 @@ fn external_plugins_share_the_list_and_one_plugin_is_selected_at_a_time(cx: &mut
     draw(window, cx, |window, _| {
         assert_eq!(window.find("plugin-detail").label(), Some("Tools"));
         assert!(window.try_find("user-plugin-detail").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn the_add_action_opens_a_modal_instead_of_inline_install_controls(cx: &mut TestAppContext) {
+    let window = open_page(cx);
+    draw(window, cx, |window, cx| {
+        assert!(window.try_find("user-install").is_none());
+        assert!(window.try_find("user-open-folder").is_none());
+        assert!(window.try_find("user-install-dialog").is_none());
+        window.click("user-add-plugin", cx);
+    });
+    draw(window, cx, |window, cx| {
+        assert!(window.has_active_dialog(cx));
+        assert!(window.try_find("user-install-dialog").is_some());
+        assert!(window.try_find("user-install").is_some());
+        assert!(window.try_find("user-open-folder").is_some());
+        window.click("user-install-cancel", cx);
+    });
+    draw(window, cx, |window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        assert!(window.try_find("user-install-dialog").is_none());
+        assert_eq!(window.find("plugin-detail").label(), Some("Tools"));
     });
 }

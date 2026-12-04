@@ -14,7 +14,8 @@
 //! the application implements, and the install row: **Install plugin…**, **Open plugins
 //! folder** and the plugin files found there, through the `PluginsFolder` port. The page draws
 //! the section in parts (`UserPart`): its rows in the plugin list, the selected plugin's detail
-//! beside it, and the switch, install, folder and consent below. One switch turns a user plugin
+//! beside it, and a header with the restart policy and Add plugin action. Package selection and
+//! consent live in one modal, with folder reads requested only while it is open. One switch turns a user plugin
 //! on (enabled and allowed in windows) or off (disabled, its place kept). A held run (safe
 //! mode, or not allowed) lists none; its install row opens the folder and says what to do
 //! first.
@@ -69,7 +70,7 @@ pub fn settings_page(
     .with_icon(IconName::Plug)
 }
 
-/// The lazy Plugins page with a User section below the system plugins, which stay unchanged.
+/// The lazy Plugins page with built-in and external plugins and a modal installer.
 pub fn settings_page_with_user_plugins(
     catalog: Arc<PluginCatalog>,
     toggles: Rc<dyn PluginToggles>,

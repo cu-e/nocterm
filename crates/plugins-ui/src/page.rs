@@ -86,7 +86,7 @@ impl PluginsPage {
         page
     }
 
-    /// Adds the User section below the system plugins.
+    /// Adds the external plugin list, details and installation action.
     pub fn with_user_plugins(
         mut self,
         session: crate::UserSession,
