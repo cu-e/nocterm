@@ -289,7 +289,8 @@
         "vendor/patches/gpui-component/0013-prepare-tab-styles-on-demand.patch",
         "vendor/patches/gpui-component/0014-settle-switch-within-physical-pixel.patch",
         "vendor/patches/gpui-component/0015-prepare-button-styles-on-demand.patch",
-        "vendor/patches/gpui-component/0016-migrate-jiff.patch"
+        "vendor/patches/gpui-component/0016-migrate-jiff.patch",
+        "vendor/patches/gpui-component/0017-stable-tab-drop-geometry.patch"
       ],
       "omitted": []
     },

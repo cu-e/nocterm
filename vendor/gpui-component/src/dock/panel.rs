@@ -23,7 +23,7 @@ use gpui::{
     AnyElement, AnyView, App, Context, Entity, FocusHandle, Hsla, IntoElement, SharedString,
     WeakEntity, Window,
 };
-use gpui_base::dock::{PanelId, PanelState, TabGroup};
+use gpui_base::dock::{DragPanel, PanelId, PanelState, TabGroup};
 use rust_i18n::t;
 
 use crate::{button::Button, menu::PopupMenu};
@@ -93,6 +93,18 @@ pub trait Panel: gpui_base::dock::Panel {
     /// a group of tabs it belongs to, or `None` for an unmarked tab.
     fn tab_accent(&self, cx: &App) -> Option<Hsla> {
         None
+    }
+
+    /// Handle a panel dropped on the center of this tab, rather than performing
+    /// the ordinary native reorder. Hosts may implement their own tab grouping
+    /// semantics. Returning false leaves the native drop unchanged.
+    fn on_tab_drop(
+        &mut self,
+        drag: &DragPanel,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        false
     }
 
     /// An element pinned to the trailing end of the title bar.
@@ -177,6 +189,9 @@ pub trait PanelView: gpui_base::dock::PanelView {
     fn title(&self, window: &mut Window, cx: &mut App) -> AnyElement;
     fn title_style(&self, cx: &App) -> Option<TitleStyle>;
     fn tab_accent(&self, cx: &App) -> Option<Hsla>;
+    fn on_tab_drop(&self, _drag: &DragPanel, _window: &mut Window, _cx: &mut App) -> bool {
+        false
+    }
     fn title_suffix(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
     fn toolbar_buttons(&self, window: &mut Window, cx: &mut App) -> Option<Vec<Button>>;
     fn menu_visible(&self, _cx: &App) -> bool {
@@ -206,6 +221,10 @@ impl<T: Panel> PanelView for Entity<T> {
 
     fn tab_accent(&self, cx: &App) -> Option<Hsla> {
         self.read(cx).tab_accent(cx)
+    }
+
+    fn on_tab_drop(&self, drag: &DragPanel, window: &mut Window, cx: &mut App) -> bool {
+        self.update(cx, |this, cx| this.on_tab_drop(drag, window, cx))
     }
 
     fn title_suffix(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
