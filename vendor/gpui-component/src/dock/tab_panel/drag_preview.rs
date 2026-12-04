@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Div, Entity, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Point, Render, Size, Stateful, Styled as _, TextStyle,
+    IntoElement, ParentElement as _, Pixels, Point, Render, Stateful, Styled as _, TextStyle,
     Window, div, prelude::FluentBuilder as _, px,
 };
 use gpui_base::{
@@ -20,7 +20,7 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone)]
 struct Appearance {
-    size: Size<Pixels>,
+    bounds: Bounds<Pixels>,
     typography: TextStyle,
 }
 
@@ -30,9 +30,18 @@ pub(super) struct PaintedSource(Rc<RefCell<Option<Appearance>>>);
 impl PaintedSource {
     pub fn capture(&self, bounds: Bounds<Pixels>, window: &Window) {
         *self.0.borrow_mut() = Some(Appearance {
-            size: bounds.size,
+            bounds,
             typography: window.text_style(),
         });
+    }
+
+    /// Reserve the outer quarters of a tab for native reordering.
+    pub fn is_center(&self, point: Point<Pixels>) -> bool {
+        self.0.borrow().as_ref().is_some_and(|appearance| {
+            let bounds = appearance.bounds;
+            let quarter = bounds.size.width / 4.;
+            point.x >= bounds.left() + quarter && point.x <= bounds.right() - quarter
+        })
     }
 
     pub fn start(
@@ -49,7 +58,7 @@ impl PaintedSource {
             .clone()
             .expect("a dock drag source was painted");
         drag.set_drag_offset(offset);
-        drag.set_preview_size(appearance.size);
+        drag.set_preview_size(appearance.bounds.size);
         let background = content.background(cx);
         cx.new(|_| DragPanelPreview {
             appearance,
@@ -162,7 +171,7 @@ pub struct DragPanelPreview {
 
 impl Render for DragPanelPreview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let size = self.appearance.size;
+        let size = self.appearance.bounds.size;
         let typography = &self.appearance.typography;
         let mut root = div()
             .id("drag-panel")

@@ -385,6 +385,7 @@ impl TabGroupSkin {
                         this.when_some(drag, |this, drag| {
                             this.on_drag(drag, {
                                 let visual = visual.clone();
+                                let source = source.clone();
                                 move |drag, offset, _, cx| {
                                     source.start(
                                         drag,
@@ -397,22 +398,29 @@ impl TabGroupSkin {
                         })
                         .when(droppable, |this| {
                             this.drag_over::<DragPanel>(|this, _, _, cx| {
-                                this.rounded_l_none()
-                                    .border_l_2()
-                                    .border_r_0()
-                                    .border_color(cx.theme().drag_border)
+                                // A color-only highlight leaves both the hit area and
+                                // neighboring tabs where the user saw them before dragging.
+                                this.bg(cx.theme().tokens.drop_target)
                             })
                             .on_drop({
                                 let group = Rc::clone(&context);
+                                let target = panel.clone();
+                                let source = source.clone();
                                 move |drag: &DragPanel, window, cx| {
+                                    if source.is_center(window.mouse_position())
+                                        && PanelHandle::of(&target).is_some_and(|target| {
+                                            target.on_tab_drop(drag, window, cx)
+                                        })
+                                    {
+                                        return;
+                                    }
                                     group.drop_panel(drag.clone(), Some(ix), true, window, cx);
                                 }
                             })
                             .drag_over::<AnyDrag>(|this, _, _, cx| {
-                                this.rounded_l_none()
-                                    .border_l_2()
-                                    .border_r_0()
-                                    .border_color(cx.theme().drag_border)
+                                // A color-only highlight leaves both the hit area and
+                                // neighboring tabs where the user saw them before dragging.
+                                this.bg(cx.theme().tokens.drop_target)
                             })
                             .on_drop({
                                 let group = Rc::clone(&context);
