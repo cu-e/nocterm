@@ -99,6 +99,9 @@ fn codex_approval_policy_failure_explains_the_provider_gate() {
         .find(|section| section.label == "Codex approval mode")
         .unwrap();
     assert!(help.text.contains("Workspace access"));
+    assert!(help.text.contains("displayed mode can differ"));
+    assert!(help.text.contains("/goal"));
+    assert!(help.text.contains("send a regular message"));
     assert!(
         help.text
             .contains("Nocterm terminal permissions still apply")
