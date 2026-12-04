@@ -227,6 +227,17 @@ impl Ledger {
         Ok(record.secret)
     }
 
+    pub(super) async fn reveal_password(&self, id: CredentialId) -> Result<Secret, VaultError> {
+        let _operation = self.access.operation().await?;
+        let keys = self.keys()?;
+        self.sync(&keys).await?;
+        let record = self.record(&keys, &id.to_string())?;
+        if !record.binding.can_reveal_password() {
+            return Err(VaultError::Unsupported);
+        }
+        Ok(record.secret)
+    }
+
     /// Renames the record `id` and binds it as `binding` while its secret stays.
     pub(super) async fn update(
         &self,

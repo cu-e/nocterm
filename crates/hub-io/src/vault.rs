@@ -226,6 +226,10 @@ impl VaultAccess for HubVault {
         self.run(move |ledger| async move { ledger.get(id, binding).await })
     }
 
+    fn reveal_password(&self, id: CredentialId) -> VaultFuture<Secret> {
+        self.run(move |ledger| async move { ledger.reveal_password(id).await })
+    }
+
     fn put(
         &self,
         id: Option<CredentialId>,

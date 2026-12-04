@@ -170,6 +170,10 @@ fn a_credential_kept_on_one_device_is_read_on_another() {
     );
     let secret = block_on(vault.get(id, binding)).unwrap();
     assert_eq!(secret.expose(), "hunter2");
+    let revealed = block_on(vault.reveal_password(id)).unwrap();
+    assert_eq!(revealed.expose(), "hunter2");
+    vault.lock();
+    assert!(block_on(vault.reveal_password(id)).is_err());
 
     block_on(first.account(&hub).vault().delete(id)).unwrap();
 }

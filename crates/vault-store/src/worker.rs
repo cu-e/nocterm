@@ -303,6 +303,9 @@ impl VaultService {
     pub fn get(&self, id: CredentialId, binding: CredentialBinding) -> VaultFuture<Secret> {
         self.request(move |vault| vault.get(id, &binding))
     }
+    pub fn reveal_password(&self, id: CredentialId) -> VaultFuture<Secret> {
+        self.request(move |vault| vault.reveal_password(id))
+    }
     pub fn put(
         &self,
         id: Option<CredentialId>,

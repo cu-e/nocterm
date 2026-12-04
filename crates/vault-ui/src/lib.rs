@@ -1,6 +1,6 @@
 //! Vault settings and authentication views with explicit lifecycle dependencies.
 //! Unlock prompt facts and scan progress remain private to their original masked-control owner.
-//! Owns: settings page, private masked form controls, unlock dialog and credential presentation, including the group a credential belongs to and its read-only state; the Credentials tab, where credentials are searched, a password is added under a name in a dialog, a credential renamed or deleted and a shared password detached from a server.
+//! Owns: settings page, private masked form controls, unlock dialog and credential presentation, including the group a credential belongs to and its read-only state; the Credentials tab, where credentials are searched, a password is added under a name in a dialog, a credential renamed or deleted, a shared password detached from a server, and one password revealed on demand while unlocked.
 //! Does not own: encrypted format, persistence, workers or native authentication.
 //! Ports used: supplied VaultAccess and SettingsHandle. Ports provided: CredentialStore, SettingsPageSpec.
 //! Settings: vault. Globals: none. Invariants: hidden/locked pages clear secrets.

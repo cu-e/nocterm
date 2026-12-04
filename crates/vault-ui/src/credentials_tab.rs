@@ -23,7 +23,9 @@ use nocterm_vault::{CredentialBinding, CredentialInfo, VaultAccess, VaultFuture}
 use std::sync::Arc;
 
 mod catalog;
+mod reveal;
 use catalog::{Catalog, RenameFocus};
+use reveal::Reveal;
 
 pub(crate) struct CredentialsTab {
     service: Arc<dyn VaultAccess>,
@@ -35,6 +37,7 @@ pub(crate) struct CredentialsTab {
     /// What the list is narrowed to: a name or a server.
     query: Entity<InputState>,
     renaming: Option<Renaming>,
+    reveal: Reveal,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -56,7 +59,8 @@ impl CredentialsTab {
         let subscriptions = vec![cx.subscribe(&query, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 let rename = this.rename_focus(cx);
-                if this.catalog.search(&input.read(cx).value(), rename) {
+                let hidden = this.hide_password();
+                if this.catalog.search(&input.read(cx).value(), rename) || hidden {
                     cx.notify();
                 }
             }
@@ -69,12 +73,16 @@ impl CredentialsTab {
             message: None,
             query,
             renaming: None,
+            reveal: Reveal::Hidden,
             _subscriptions: subscriptions,
         }
     }
 
     /// Reads the records again.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.hide_password() {
+            cx.notify();
+        }
         let generation = self.generation;
         let future = self.service.list();
         cx.spawn(async move |this, cx| {
@@ -85,6 +93,7 @@ impl CredentialsTab {
                 }
                 match result {
                     Ok(records) => {
+                        this.hide_password();
                         let rename = this.rename_focus(cx);
                         this.catalog.replace(records, rename);
                     }
@@ -99,12 +108,87 @@ impl CredentialsTab {
     /// Forgets what the vault showed and every draft: it locked or the page closed.
     pub(crate) fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation = self.generation.wrapping_add(1);
+        self.hide_password();
         self.catalog.clear();
         self.busy = false;
         self.message = None;
         self.renaming = None;
         self.query
             .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Drops both the plaintext and any outstanding delivery before the tab is hidden.
+    pub(crate) fn dismiss_password(&mut self, cx: &mut Context<Self>) {
+        if self.hide_password() {
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn vault_changed(&mut self, cx: &mut Context<Self>) {
+        if !self.service.is_unlocked() || self.reveal.is_stale(self.service.revision()) {
+            self.dismiss_password(cx);
+        }
+    }
+
+    fn hide_password(&mut self) -> bool {
+        let Some(id) = self.reveal.id() else {
+            return false;
+        };
+        self.reveal = Reveal::Hidden;
+        self.catalog.remeasure(id);
+        true
+    }
+
+    fn toggle_password(&mut self, id: CredentialId, cx: &mut Context<Self>) {
+        let was_selected = self.reveal.id() == Some(id);
+        let hidden = self.hide_password();
+        if was_selected
+            || self.busy
+            || !self.service.is_unlocked()
+            || !self
+                .catalog
+                .record(id)
+                .is_some_and(|record| record.binding.can_reveal_password())
+        {
+            if hidden {
+                cx.notify();
+            }
+            return;
+        }
+        let revision = self.service.revision();
+        let future = self.service.reveal_password(id);
+        self.message = None;
+        let task = cx.spawn(async move |this, cx| {
+            let result = future.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.reveal.id() != Some(id) || this.reveal.is_stale(revision) {
+                    return;
+                }
+                if !this.service.is_unlocked() || revision != this.service.revision() {
+                    this.dismiss_password(cx);
+                    return;
+                }
+                this.reveal = match result {
+                    Ok(secret) => Reveal::Shown {
+                        id,
+                        revision,
+                        secret,
+                    },
+                    Err(error) => {
+                        this.message = Some((error.to_string().into(), true));
+                        Reveal::Hidden
+                    }
+                };
+                this.catalog.remeasure(id);
+                cx.notify();
+            });
+        });
+        self.reveal = Reveal::Pending {
+            id,
+            revision,
+            _task: task,
+        };
         cx.notify();
     }
 
@@ -171,6 +255,7 @@ impl CredentialsTab {
     }
 
     fn operation(&mut self, future: VaultFuture<()>, cx: &mut Context<Self>) {
+        self.hide_password();
         self.busy = true;
         self.message = None;
         let generation = self.generation;
@@ -245,17 +330,69 @@ impl CredentialsTab {
                             .text_color(theme.muted_foreground)
                             .child(crate::credential_row::describe(record)),
                     )
+                    .when_some(
+                        self.reveal.secret(id).filter(|_| {
+                            self.service.is_unlocked()
+                                && !self.reveal.is_stale(self.service.revision())
+                        }),
+                        |column, secret| {
+                            column.child(
+                                div()
+                                    .id(("vault-revealed-password", index))
+                                    .test_support()
+                                    .w_full()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .max_h(rems(6.))
+                                    .overflow_x_scroll()
+                                    .overflow_y_scroll()
+                                    .rounded(theme.radius)
+                                    .bg(theme.muted)
+                                    .p_2()
+                                    .text_sm()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .whitespace_nowrap()
+                                    .child(secret.expose().to_owned()),
+                            )
+                        },
+                    )
                     .when(shared, |column| {
                         column.child(h_flex().flex_wrap().gap_1().children(detach))
                     }),
             )
-            .child(self.actions(index, id, cx))
+            .child(self.actions(index, record, cx))
             .into_any_element()
     }
 
-    /// Rename, copy the ID and delete.
-    fn actions(&self, index: usize, id: CredentialId, cx: &mut Context<Self>) -> AnyElement {
+    /// Reveal a password, rename, copy the ID and delete.
+    fn actions(&self, index: usize, record: &CredentialInfo, cx: &mut Context<Self>) -> AnyElement {
+        let id = record.id;
+        let selected = self.reveal.id() == Some(id);
+        let pending = self.reveal.is_pending(id);
         h_flex()
+            .when(record.binding.can_reveal_password(), |row| {
+                row.child(
+                    Button::new(("vault-reveal-password", index))
+                        .small()
+                        .ghost()
+                        .icon(if pending {
+                            IconName::LoaderCircle
+                        } else if selected {
+                            IconName::EyeOff
+                        } else {
+                            IconName::Eye
+                        })
+                        .tooltip(if pending {
+                            "Retrieving password… Click to cancel"
+                        } else if selected {
+                            "Hide password"
+                        } else {
+                            "Show password"
+                        })
+                        .disabled(self.busy)
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_password(id, cx))),
+                )
+            })
             .child(
                 Button::new(("vault-rename", index))
                     .small()
@@ -329,7 +466,13 @@ impl CredentialsTab {
 
 impl Render for CredentialsTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.service.is_unlocked() {
+        let unlocked = self.service.is_unlocked();
+        if !unlocked
+            || (self.reveal.id().is_some() && self.reveal.is_stale(self.service.revision()))
+        {
+            self.hide_password();
+        }
+        if !unlocked {
             return form::section(
                 "Saved credentials",
                 [form::note(

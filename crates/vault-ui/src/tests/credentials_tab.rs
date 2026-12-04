@@ -45,6 +45,13 @@ fn a_password_added_under_a_name_signs_in_to_no_server_until_one_chooses_it(
         assert!(window.try_find(("vault-rename", 0usize)).is_some());
     })
     .unwrap();
+    toggle_reveal(handle, 0, cx);
+    assert!(
+        revealed(handle, 0, cx),
+        "an unattached password is still viewable"
+    );
+    toggle_reveal(handle, 0, cx);
+    assert!(!revealed(handle, 0, cx));
 }
 
 #[gpui_kit::test]
@@ -253,4 +260,114 @@ fn measure_search_in_large_credentials_tab(cx: &mut TestAppContext) {
         "512 credentials, 9 rendered query edits: {elapsed:.2?}"
     )
     .unwrap();
+}
+
+fn toggle_reveal(handle: gpui_kit::AnyWindowHandle, index: usize, cx: &mut TestAppContext) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("vault-reveal-password", index), cx);
+    })
+    .unwrap();
+    drain(cx);
+}
+
+fn revealed(handle: gpui_kit::AnyWindowHandle, index: usize, cx: &mut TestAppContext) -> bool {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window
+            .try_find(("vault-revealed-password", index))
+            .is_some_and(|row| row.visible())
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn only_the_explicitly_selected_password_is_revealed_and_private_keys_have_no_eye(
+    cx: &mut TestAppContext,
+) {
+    let (handle, service) = unlocked_on_credentials(cx);
+    seed_credentials(&service, 2);
+    block_on(service.put(
+        None,
+        "SSH key".into(),
+        CredentialBinding::PrivateKey {
+            public_key: "ssh-ed25519 synthetic".into(),
+        },
+        Secret::new("synthetic test key"),
+    ))
+    .unwrap();
+    click(handle, "vault-refresh", cx);
+    drain(cx);
+    assert!(!revealed(handle, 0, cx));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("vault-rename", 2usize)).is_some());
+        assert!(window.try_find(("vault-reveal-password", 2usize)).is_none());
+    })
+    .unwrap();
+    toggle_reveal(handle, 0, cx);
+    assert!(revealed(handle, 0, cx));
+    toggle_reveal(handle, 1, cx);
+    assert!(!revealed(handle, 0, cx));
+    assert!(revealed(handle, 1, cx));
+    toggle_reveal(handle, 1, cx);
+    assert!(!revealed(handle, 1, cx));
+}
+
+#[gpui_kit::test]
+fn a_revealed_password_is_forgotten_on_search_tab_change_or_page_deactivation(
+    cx: &mut TestAppContext,
+) {
+    let (handle, view, service) = setup(cx);
+    block_on(service.create(Secret::new("master password"))).unwrap();
+    seed_credentials(&service, 1);
+    drain(cx);
+    tab(handle, 1, cx);
+    toggle_reveal(handle, 0, cx);
+    assert!(revealed(handle, 0, cx));
+    type_field(handle, "vault-search", "synthetic", cx);
+    assert!(!revealed(handle, 0, cx));
+    toggle_reveal(handle, 0, cx);
+    assert!(revealed(handle, 0, cx));
+    tab(handle, 0, cx);
+    tab(handle, 1, cx);
+    assert!(!revealed(handle, 0, cx));
+    toggle_reveal(handle, 0, cx);
+    assert!(revealed(handle, 0, cx));
+    cx.update_window(handle, |_, window, cx| {
+        view.update(cx, |view, cx| SettingsPage::on_deactivate(view, window, cx));
+    })
+    .unwrap();
+    assert!(!revealed(handle, 0, cx));
+    assert!(service.is_unlocked());
+}
+
+#[gpui_kit::test]
+fn a_pending_reveal_cannot_reappear_after_hiding_or_locking_and_unlocking(cx: &mut TestAppContext) {
+    use nocterm_vault::testing::{Gate, VaultOperation};
+    let (handle, service) = unlocked_on_credentials(cx);
+    seed_credentials(&service, 1);
+    click(handle, "vault-refresh", cx);
+    drain(cx);
+    let gate = Gate::pending();
+    service.hold_next(VaultOperation::RevealPassword, gate.clone());
+    toggle_reveal(handle, 0, cx);
+    assert!(!revealed(handle, 0, cx));
+    toggle_reveal(handle, 0, cx);
+    gate.release();
+    drain(cx);
+    assert!(!revealed(handle, 0, cx));
+    let gate = Gate::pending();
+    service.hold_next(VaultOperation::RevealPassword, gate.clone());
+    toggle_reveal(handle, 0, cx);
+    service.lock();
+    block_on(service.unlock(Secret::new("master password"))).unwrap();
+    gate.release();
+    drain(cx);
+    assert!(!revealed(handle, 0, cx));
+    toggle_reveal(handle, 0, cx);
+    assert!(revealed(handle, 0, cx));
+    service.lock();
+    drain(cx);
+    assert!(!revealed(handle, 0, cx));
 }
