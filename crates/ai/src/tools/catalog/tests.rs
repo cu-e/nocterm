@@ -83,6 +83,32 @@ fn tools_list_preserves_original_order_descriptions_and_schemas() {
 }
 
 #[test]
+fn only_observation_tools_are_advertised_as_read_only() {
+    let McpStep::Reply(reply) =
+        session().handle(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, ALL)
+    else {
+        panic!("expected tools/list reply");
+    };
+    for tool in reply["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let observation = matches!(
+            name,
+            "list_terminals"
+                | "read_terminal"
+                | "read_command"
+                | "read_transfer"
+                | "list_files"
+                | "read_file"
+        );
+        assert_eq!(
+            tool["annotations"]["readOnlyHint"],
+            json!(observation),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn file_tools_are_listed_and_admitted_only_while_offered() {
     let listed = |offer| {
         let McpStep::Reply(reply) =

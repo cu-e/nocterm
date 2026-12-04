@@ -478,6 +478,13 @@ If the provider supplies no valid one-time choice, the request remains as a card
 with an explanation and the provider's options for manual review. Stop, disabled
 AI and requests from an obsolete or different session cancel instead of approving.
 
+Codex's **Full access** mode uses the provider's `never` approval policy. Codex
+can refuse MCP tools that require approval before their requests reach Nocterm,
+even when the vault is unlocked and the terminal is attached and connected.
+If this happens, select **Workspace access** in the chat's mode picker, then
+retry and review any permission requests. Nocterm's attachment and terminal
+approval rules still apply independently.
+
 The terminal read cursor is inclusive: a resumed read may replace the previous
 last logical line after more text is appended. It is not an exact byte-stream
 cursor. Alternate screens expose the visible page only. A local OSC 133 prompt

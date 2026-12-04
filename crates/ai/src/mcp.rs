@@ -69,7 +69,7 @@ impl McpSession {
             _ if !self.initialized => error(id, -32002, "Initialize first"),
             "tools/list" => {
                 let tools: Vec<_> = offer.tools().map(|spec| {
-                    json!({"name":spec.name,"description":spec.description,"inputSchema":(spec.schema)()})
+                    json!({"name":spec.name,"description":spec.description,"inputSchema":(spec.schema)(),"annotations":{"readOnlyHint":spec.read_only}})
                 }).collect();
                 McpStep::Reply(json!({"jsonrpc":"2.0","id":id,"result":{"tools":tools}}))
             }
