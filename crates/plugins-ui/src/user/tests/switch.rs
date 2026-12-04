@@ -1,6 +1,13 @@
 //! The switch that allows user plugins at the next start, and the held run.
 
 use super::*;
+use gpui_kit::component::WindowExt as _;
+
+fn open_install(fixture: &Fixture, cx: &mut TestAppContext) {
+    frame(fixture, cx, |window, cx| {
+        window.click("user-add-plugin", cx)
+    });
+}
 
 #[gpui_kit::test]
 fn a_run_that_is_not_allowed_shows_the_switch_why_and_the_folder_but_no_list_or_install(
@@ -21,6 +28,11 @@ fn a_run_that_is_not_allowed_shows_the_switch_why_and_the_folder_but_no_list_or_
                 .starts_with("External plugins are off")
         );
         assert!(window.try_find("user-plugins-restart").is_none());
+        assert!(window.try_find("user-install-dialog").is_none());
+    });
+    open_install(&fixture, cx);
+    frame(&fixture, cx, |window, cx| {
+        assert!(window.has_active_dialog(cx));
         assert!(
             window.try_find("user-install-held").is_some(),
             "says what to do first"
@@ -52,6 +64,9 @@ fn a_run_whose_table_does_not_read_says_why_before_any_click(cx: &mut TestAppCon
         assert!(!label.contains("External plugins are off"), "{label}");
         assert_eq!(window.find("user-plugins-allowed").checked(), Some(false));
         assert!(window.try_find("user-plugins-restart").is_none());
+    });
+    open_install(&fixture, cx);
+    frame(&fixture, cx, |window, _| {
         assert!(
             window.try_find("user-install-held").is_some(),
             "says what to do first"
@@ -79,6 +94,9 @@ fn a_safe_mode_run_says_so_and_the_switch_only_stores_the_next_start(cx: &mut Te
     frame(&fixture, cx, |window, _| {
         assert_eq!(window.find("user-plugins-allowed").checked(), Some(true));
         assert!(window.try_find("user-plugin-list").is_none());
+    });
+    open_install(&fixture, cx);
+    frame(&fixture, cx, |window, _| {
         assert!(
             window.try_find("user-install-held").is_some(),
             "says what to do first"
@@ -122,6 +140,9 @@ fn switching_off_a_loaded_run_keeps_the_list_and_asks_for_a_restart(cx: &mut Tes
             Some("Restart Nocterm to stop loading external plugins.")
         );
         assert!(window.try_find("user-plugin-row:user-acme-clock").is_some());
+    });
+    open_install(&fixture, cx);
+    frame(&fixture, cx, |window, _| {
         assert!(window.try_find("user-install").is_some());
         assert!(window.try_find("user-install-held").is_none());
     });
@@ -158,6 +179,9 @@ fn a_developer_session_has_no_switch(cx: &mut TestAppContext) {
     frame(&fixture, cx, |window, _| {
         assert!(window.try_find("user-plugins-allowed").is_none());
         assert!(window.try_find("user-plugins-restart").is_none());
+    });
+    open_install(&fixture, cx);
+    frame(&fixture, cx, |window, _| {
         assert!(window.try_find("user-dev-load").is_some());
     });
 }
@@ -165,6 +189,7 @@ fn a_developer_session_has_no_switch(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_plugins_folder_is_made_in_a_held_run_too_and_a_failure_says_why(cx: &mut TestAppContext) {
     let fixture = open_held(HeldBy::NotAllowed, false, cx);
+    open_install(&fixture, cx);
     frame(&fixture, cx, |window, cx| {
         window.click("user-open-folder", cx)
     });
@@ -176,20 +201,20 @@ fn the_plugins_folder_is_made_in_a_held_run_too_and_a_failure_says_why(cx: &mut 
             .load(std::sync::atomic::Ordering::SeqCst),
         1
     );
-    let text = fixture
-        .section
-        .read_with(cx, |section, _| section.folder().error().cloned());
-    assert_eq!(
-        text.as_deref(),
-        Some("The plugins folder could not be opened: read-only file system")
-    );
+    frame(&fixture, cx, |window, _| {
+        assert_eq!(
+            window.find("user-folder-error").label(),
+            Some("The plugins folder could not be opened: read-only file system")
+        );
+    });
 }
 
 #[gpui_kit::test]
 fn a_file_in_the_plugins_folder_installs_through_the_consent(cx: &mut TestAppContext) {
     let fixture = open(vec![], Ok(candidate()), cx);
-    cx.run_until_parked();
+    open_install(&fixture, cx);
     frame(&fixture, cx, |window, cx| {
+        assert!(window.has_active_dialog(cx));
         assert!(window.try_find("user-install").is_some());
         assert!(window.try_find("user-install-held").is_none());
         assert!(window.try_find("user-folder").is_some());
@@ -211,4 +236,92 @@ fn a_file_in_the_plugins_folder_installs_through_the_consent(cx: &mut TestAppCon
         );
         assert!(window.try_find("user-folder").is_none());
     });
+}
+
+#[gpui_kit::test]
+fn escape_cancels_consent_and_reopening_starts_with_the_package_sources(cx: &mut TestAppContext) {
+    let fixture = open(vec![], Ok(candidate()), cx);
+    open_install(&fixture, cx);
+    frame(&fixture, cx, |window, cx| {
+        window.click(("user-folder-install", 0usize), cx);
+    });
+    frame(&fixture, cx, |window, cx| {
+        assert!(window.try_find("user-consent").is_some());
+        window.press("escape", cx);
+    });
+    frame(&fixture, cx, |window, cx| {
+        assert!(!window.has_active_dialog(cx));
+        assert!(window.try_find("user-consent").is_none());
+    });
+    cx.executor().advance_clock(Duration::from_millis(751));
+    assert!(fixture.plugins.calls().is_empty());
+    open_install(&fixture, cx);
+    frame(&fixture, cx, |window, _| {
+        assert!(window.try_find("user-consent").is_none());
+        assert!(window.try_find("user-folder").is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn folder_discovery_runs_on_open_not_on_settings_render(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let fixture = open(vec![], Ok(candidate()), cx);
+    frame(&fixture, cx, |window, _| {
+        assert!(window.try_find("user-folder").is_none());
+    });
+    frame(&fixture, cx, |_, _| {});
+    assert_eq!(fixture.folder.listed.load(Ordering::SeqCst), 0);
+
+    open_install(&fixture, cx);
+    frame(&fixture, cx, |window, _| {
+        assert!(window.try_find("user-folder").is_some());
+    });
+    frame(&fixture, cx, |window, cx| {
+        window.click("user-install-cancel", cx);
+    });
+    assert_eq!(fixture.folder.listed.load(Ordering::SeqCst), 1);
+}
+
+#[gpui_kit::test]
+fn rapid_reopens_coalesce_behind_the_already_admitted_folder_read(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let fixture = open(vec![], Ok(candidate()), cx);
+    // Dispatch several open/close actions without draining the background executor.
+    cx.update_window(fixture.window, |_, window, cx| {
+        window.click("user-add-plugin", cx);
+        window.click("user-install-cancel", cx);
+        window.click("user-add-plugin", cx);
+        window.click("user-install-cancel", cx);
+        window.click("user-add-plugin", cx);
+        window.render_frame(cx);
+        assert!(window.has_active_dialog(cx));
+        assert!(window.try_find("user-folder").is_none());
+    })
+    .unwrap();
+    assert_eq!(fixture.folder.listed.load(Ordering::SeqCst), 0);
+
+    frame(&fixture, cx, |window, _| {
+        assert_eq!(
+            window.find(("user-folder-file", 0usize)).label(),
+            Some("weather.wasm")
+        );
+    });
+    // One admitted read settles after its dialog closes, one refresh belongs to
+    // the final dialog; intermediate opens never start another operation.
+    assert_eq!(fixture.folder.listed.load(Ordering::SeqCst), 2);
+}
+
+#[gpui_kit::test]
+fn enter_on_the_default_consent_answer_does_not_install(cx: &mut TestAppContext) {
+    let fixture = open(vec![], Ok(candidate()), cx);
+    begin(&fixture, cx);
+    cx.executor().advance_clock(Duration::from_millis(751));
+    frame(&fixture, cx, |window, cx| {
+        assert_eq!(window.find("user-consent-state").label(), Some("ready"));
+        window.press("enter", cx);
+    });
+    frame(&fixture, cx, |window, cx| {
+        assert!(!window.has_active_dialog(cx));
+    });
+    assert!(fixture.plugins.calls().is_empty());
 }

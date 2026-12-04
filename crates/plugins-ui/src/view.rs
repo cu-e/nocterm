@@ -33,11 +33,11 @@ pub(crate) fn page(page: &PluginsPage, cx: &mut Context<PluginsPage>) -> impl In
         .track_focus(&page_focus(page, cx))
         .w_full()
         .gap_6()
-        .child(plugins(rows, external_rows(page, cx), selected, cx))
         .children(external_head(page, cx))
+        .child(plugins(rows, external_rows(page, cx), selected, cx))
 }
 
-/// The external plugins' head: the switch, install and the plugins folder, the consent.
+/// Page header: policy switch, notices and the action that opens the installation dialog.
 fn external_head(page: &PluginsPage, _: &mut Context<PluginsPage>) -> Option<AnyElement> {
     page.user()
         .map(|user| gpui_kit::AnyView::from(user.head().clone()).into_any_element())
