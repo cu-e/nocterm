@@ -8,6 +8,8 @@ use crate::ProjectId;
 pub enum ProjectValidationError {
     #[error("choose a non-empty project name of at most 128 bytes")]
     InvalidName,
+    #[error("AI description must be at most 16384 bytes")]
+    InvalidAiDescription,
     #[error("choose an unambiguous absolute POSIX project directory")]
     InvalidRoot,
     #[error("the project host or jump route is invalid")]

@@ -528,13 +528,20 @@ impl AgentPanel {
 impl AgentPanel {
     pub(super) fn render_menu(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let kind = self.menus.current().cloned();
+        let value = self.menus.query(cx);
+        let query = if kind == Some(MenuKind::Context) {
+            value.trim().to_lowercase()
+        } else {
+            value.to_lowercase()
+        };
         let attachment = matches!(kind, Some(MenuKind::Context)).then(|| match self.current() {
             Some(thread) if chat_servers::takes_servers(thread.read(cx)) => {
-                chat_servers::ChatServersRenderer::render_menu(&thread, cx)
+                chat_servers::ChatServersRenderer::render_menu(&thread, &query, cx)
             }
             thread => attach::AttachmentMenuRenderer::render_attach_menu(
                 thread,
                 self.host.workspace().clone(),
+                &query,
                 cx,
             ),
         });
@@ -542,7 +549,7 @@ impl AgentPanel {
             kind,
             self.current(),
             self.menus.query_input(),
-            self.menus.query(cx).to_lowercase(),
+            query,
             self.host.window_agents(cx),
             self.last_agent(cx),
             self.focus.clone(),

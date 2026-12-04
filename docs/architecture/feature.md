@@ -42,9 +42,13 @@ contributions also links to the editor with its first item selected.
 The page also holds the User section (`UserPluginsSection`). It states whether this run loaded the user plugins
 (`UserSession::{Loaded, Held(HeldBy)}`, with `HeldBy::{SafeMode, NotAllowed}`), shows the "Allow
 user plugins" switch, which stores the choice for the next start through the narrow
-`UserPluginsSwitch` port, and, in a loaded run, the install button, consent, list, detail,
-removal questions and audit log through the `UserPlugins` port. A held run shows the reason and
-no list. The application implements both ports; the section keeps no storage
+`UserPluginsSwitch` port, and, in a loaded run, the list, detail, removal questions and audit log
+through the `UserPlugins` port. The header's Add plugin action opens a modal for package selection
+and consent; folder discovery starts only while that modal is open. Closing it invalidates any
+late result, and reopening coalesces into one fresh listing after an in-flight folder operation
+settles. A held run shows the reason,
+allows opening the plugin folder, but offers no install or list. The application implements both
+ports; the section keeps no storage
 ([ADR 0093](../adr/0093-user-plugins-start-off-and-the-api-stays-compatible.md)).
 
 `nocterm-layout-ui` owns the editor of the status bar and the panels, one section of Appearance
@@ -203,7 +207,7 @@ the sidebar. Quick destinations and deleted profiles are excluded. Selecting a
 recent server defers opening through the normal authentication path until the
 workspace borrow ends. Editor sections own their address/metadata, authentication, jump hosts, launch and appearance
 controls and subscriptions. They project one pure domain draft, with a scrollable
-active form, multiline description and fixed footer;
+active form, separate multiline notes and AI description, and fixed footer;
 typed validation selects the section containing the invalid field. The Jump Hosts
 section edits the ordered route from saved connections or `user@host[:port]`
 addresses and reports an unresolvable route when saving. Opening a connection
@@ -424,6 +428,13 @@ The local image picker shares the discovered snapshot and retains up to 25
 matches for its current query. The fixed shared header retains the original
 server. Image sources use a single full-width bounded result viewport.
 
+A connected General terminal's context menu creates a temporary folder workspace
+from that exact terminal's observed working directory and captured launch, even
+if another tab is selected. The workspace tab's context menu opens its settings.
+Same-host folder edits change the root for future terminals, not existing shells;
+temporary definitions live only in the current application process
+([ADR 0179](../adr/0179-temporary-workspaces-from-terminal-tabs.md)).
+
 Projects retains Workspace for outer ProjectView admission, Panel/action
 registration, focused source capture, General Item enumeration and connection
 directory projections. Its ProjectTerminal contracts and context errors are
@@ -500,8 +511,11 @@ owns its cancellable status subscription. The feature handles
 `workspace::UnlockVault` and `workspace::LockVault`
 application-wide, so the palette and a terminal's sign-in prompt can unlock the
 vault in a small dialog without opening Settings and without depending on the
-vault feature. The credential list describes a key record by its fingerprint and never shows
-or saves the secret.
+vault feature. The credential list describes a private key by its fingerprint, never its
+secret. An explicit eye button can reveal one password or key passphrase through the vault's
+separate management read. Hiding it, leaving the tab or page, refreshing or locking drops the
+zeroizing secret and cancels the pending delivery; a changed vault status revision also fences
+late results.
 
 The Credentials tab owns the most recent credential metadata and prepares name
 and server search terms when the service supplies a list. It uses a bounded
@@ -578,7 +592,9 @@ return snapshots and named effects rather than mutable state. Fixed prompt attac
 do not follow later composer defaults. Jobs retain their original executor identity;
 cancellation preserves bounded readable outcomes. Terminal sign-in waits retain their
 prompt epoch, reconnect cleanup retains its original receipt, and background cleanup
-preserves terminals promoted into ordinary tabs. Existing document, configuration,
+preserves terminals promoted into ordinary tabs. A human sign-in wait does not spend
+the connection deadline: each stretch of machine work has a 60-second budget, and
+prompt polling uses a slower cadence ([ADR 0181](../adr/0181-sign-in-waits-do-not-spend-connection-deadlines.md)). Existing document, configuration,
 composer and archive owners remain separate from these responsibilities.
 
 A private reconnect dispatch owner moves accepted calls and their original busy

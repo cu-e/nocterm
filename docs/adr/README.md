@@ -64,7 +64,7 @@ acceptance; a later record supersedes an earlier one.
 | [0063](0063-agent-chats-below-the-panel.md) | Agent chats live in a service crate below the panel |
 | [0065](0065-retained-context-surfaces.md) | Context surfaces retain their native dock and original callback authority (whole-window selection superseded by0067) |
 | [0066](0066-scoped-chat-storage.md) | Scoped chat authority precedes payload discovery in versioned storage |
-| [0067](0067-project-tabs-with-inner-surfaces.md) | Workspaces are outer connection tabs with independent inner terminal surfaces (footer order superseded in part by 0083) |
+| [0067](0067-project-tabs-with-inner-surfaces.md) | Workspaces are outer connection tabs with independent inner terminal surfaces (footer order superseded in part by 0083; extended by 0179) |
 | [0069](0069-workspace-chat-launch-boundary.md) | Workspace chat scope preserves the existing local agent launch lifecycle |
 | [0070](0070-original-workspace-connection-recovery.md) | Workspace authentication belongs to its inner terminal |
 | [0071](0071-provider-workspace-locations.md) | Workspace locations retain provider identity and session authority |
@@ -174,3 +174,6 @@ acceptance; a later record supersedes an earlier one.
 | [0176](0176-agent-previews-use-bounded-pixels.md) | Agent previews transport bounded pixels across the native display path, amending [0035](0035-injected-image-codecs.md) and [0169](0169-single-image-previews-reuse-the-inspection-decode.md) |
 | [0177](0177-attachment-batches-reuse-one-inspection-decode.md) | Attachment batches may reuse the final inspection decode, amending the selection scope of [0169](0169-single-image-previews-reuse-the-inspection-decode.md) |
 | [0178](0178-acp-budgets-inbound-and-outbound-lines-separately.md) | ACP reserves outbound line space for the Base64 expansion of an admitted image collection |
+| [0179](0179-temporary-workspaces-from-terminal-tabs.md) | Terminal tabs can create session-only folder workspaces; same-host folder edits retain the captured launch (extends 0067) |
+| [0180](0180-descriptive-ai-context-is-bound-to-the-original-workspace.md) | Descriptive AI context is bound to the original workspace |
+| [0181](0181-sign-in-waits-do-not-spend-connection-deadlines.md) | Human sign-in waits pause connection deadlines; an expired SSH link can be verified and asked anew once |

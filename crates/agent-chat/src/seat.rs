@@ -20,6 +20,10 @@ pub trait ChatWorkspace: 'static {
     /// Foreground and background terminals; none once the workspace closed.
     fn terminals(&self, cx: &App) -> Option<Vec<TerminalEntry>>;
     fn connections(&self, cx: &App) -> Vec<ConnectionSummary>;
+    /// Metadata of this seat's original live workspace, independent of visible tabs.
+    fn workspace_description(&self, _cx: &App) -> Option<nocterm_ai::context::WorkspaceDescriptor> {
+        None
+    }
     /// Whether saved connections can be opened in this window.
     fn opens_connections(&self, cx: &App) -> bool;
     /// Calls `changed` whenever the workspace's membership or placement

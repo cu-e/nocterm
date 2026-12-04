@@ -72,6 +72,11 @@ impl ProjectTerminalOpen for ProjectTerminalProbe {
     }
 }
 impl ProjectTerminalSession for ProjectTerminalProbe {
+    fn with_root(&self, root: RootPath) -> Rc<dyn ProjectTerminalSession> {
+        let mut session = self.clone();
+        session.root = Some(root);
+        Rc::new(session)
+    }
     fn open(
         &self,
         target: ProjectTerminalTarget,

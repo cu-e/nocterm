@@ -166,6 +166,8 @@ impl ProjectSource {
 pub struct ProjectDraft {
     pub id: ProjectId,
     pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub ai_description: String,
     pub target: ProjectTarget,
     pub source: ProjectSource,
     /// Supplied Unix timestamp; the domain never reads a clock.
@@ -184,6 +186,8 @@ enum SavedDraft {
 struct CurrentDraft {
     id: ProjectId,
     name: String,
+    #[serde(default)]
+    ai_description: String,
     target: ProjectTarget,
     source: ProjectSource,
     updated: u64,
@@ -196,6 +200,8 @@ struct CurrentDraft {
 struct LegacyDraft {
     id: ProjectId,
     name: String,
+    #[serde(default)]
+    ai_description: String,
     host: HostLocator,
     root: RootPath,
     source: ProjectSource,
@@ -210,6 +216,7 @@ impl<'de> Deserialize<'de> for ProjectDraft {
             SavedDraft::Current(saved) => Self {
                 id: saved.id,
                 name: saved.name,
+                ai_description: saved.ai_description,
                 target: saved.target,
                 source: saved.source,
                 updated: saved.updated,
@@ -217,6 +224,7 @@ impl<'de> Deserialize<'de> for ProjectDraft {
             SavedDraft::Legacy(saved) => Self {
                 id: saved.id,
                 name: saved.name,
+                ai_description: saved.ai_description,
                 target: ProjectTarget::HostFolder {
                     host: saved.host,
                     root: saved.root,
@@ -250,6 +258,10 @@ impl ProjectDefinition {
         &self.0.name
     }
 
+    pub fn ai_description(&self) -> &str {
+        &self.0.ai_description
+    }
+
     pub fn target(&self) -> &ProjectTarget {
         &self.0.target
     }
@@ -277,6 +289,9 @@ impl TryFrom<ProjectDraft> for ProjectDefinition {
     fn try_from(draft: ProjectDraft) -> Result<Self, Self::Error> {
         if !valid_text(&draft.name, 128) {
             return Err(ProjectValidationError::InvalidName);
+        }
+        if draft.ai_description.len() > 16384 {
+            return Err(ProjectValidationError::InvalidAiDescription);
         }
         draft.target.validate()?;
         draft.source.validate()?;

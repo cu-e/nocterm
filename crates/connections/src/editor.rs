@@ -271,9 +271,10 @@ impl ConnectionEditor {
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let address = self.jump_hosts.address().read(cx).focus_handle(cx);
         let description = self.connection.description().read(cx).focus_handle(cx);
+        let notes = self.connection.notes().read(cx).focus_handle(cx);
         if address.contains_focused(window, cx) {
             self.add_jump_address(window, cx);
-        } else if !description.contains_focused(window, cx) {
+        } else if !description.contains_focused(window, cx) && !notes.contains_focused(window, cx) {
             self.save(true, window, cx);
         }
     }
@@ -507,9 +508,12 @@ impl ConnectionEditor {
         };
         let focus = input
             .map(|input| input.read(cx).focus_handle(cx))
-            .or_else(|| {
-                matches!(error.field, ValidationField::Description)
-                    .then(|| self.connection.description().read(cx).focus_handle(cx))
+            .or_else(|| match error.field {
+                ValidationField::Description => {
+                    Some(self.connection.description().read(cx).focus_handle(cx))
+                }
+                ValidationField::Notes => Some(self.connection.notes().read(cx).focus_handle(cx)),
+                _ => None,
             });
         if let Some(focus) = focus {
             self.focus_after_render(section, focus, window, cx);

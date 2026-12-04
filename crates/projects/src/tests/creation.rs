@@ -12,6 +12,13 @@ fn creation_keeps_the_original_server_and_folder_after_another_connection_is_sel
         window.click("project-new", cx);
         window.render_frame(cx);
         fill(window, "project-name", "Original project", cx);
+        reveal_form(window, "project-ai-description", cx);
+        fill(
+            window,
+            "project-ai-description",
+            "Build and deploy project",
+            cx,
+        );
         assert!(window.try_find("project-form-server").is_some());
     })
     .unwrap();
@@ -25,6 +32,7 @@ fn creation_keeps_the_original_server_and_folder_after_another_connection_is_sel
     cx.update(|cx| {
         let saved = rig.installed.catalog(cx).iter().next().unwrap();
         assert_eq!(saved.name(), "Original project");
+        assert_eq!(saved.ai_description(), "Build and deploy project");
         assert_eq!(saved.host_folder().unwrap().0, &a);
         assert_eq!(
             saved.host_folder().unwrap().1.as_str(),

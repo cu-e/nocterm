@@ -7,11 +7,12 @@ use gpui_kit::{
     base::TestSupportExt as _,
     component::{
         ActiveTheme as _, StyledExt as _,
-        input::{Input, InputEvent, InputState},
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
         v_flex,
     },
     div,
     prelude::*,
+    px,
 };
 use nocterm_project_model::{
     ProjectDefinition, ProjectDraft, ProjectId, ProjectIdentity, ProjectSource, ProjectTarget,
@@ -25,6 +26,7 @@ pub(super) struct ProjectControls {
     original: Option<ProjectDefinition>,
     metadata: ProjectMetadata,
     name: Entity<InputState>,
+    ai_description: Entity<TextareaState>,
     path: Entity<InputState>,
     options: Option<Entity<WorkspaceOptions>>,
     source: Option<ProjectCreationSource>,
@@ -55,6 +57,7 @@ impl ProjectControls {
                 source: ProjectSource::Manual,
             },
             name,
+            ai_description: cx.new(|cx| TextareaState::new(window, cx)),
             path,
             options: Some(options),
             source: Some(source.clone()),
@@ -81,6 +84,9 @@ impl ProjectControls {
             input.set_value(crate::location::label(original.target()), window, cx);
             input
         });
+        let ai_description = cx.new(|cx| {
+            TextareaState::new(window, cx).default_value(original.ai_description().to_owned())
+        });
         Self {
             metadata: ProjectMetadata {
                 id: original.id(),
@@ -89,6 +95,7 @@ impl ProjectControls {
             },
             original: Some(original),
             name,
+            ai_description,
             path,
             options: None,
             source: None,
@@ -197,6 +204,14 @@ impl ProjectControls {
                 })
             })
             .collect();
+        let description_changed = changed.clone();
+        subscriptions.push(
+            cx.subscribe(&self.ai_description, move |_, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    description_changed(cx);
+                }
+            }),
+        );
         if let Some(options) = &self.options {
             subscriptions
                 .push(cx.subscribe(options, move |_, _: &WorkspaceDraftChanged, cx| changed(cx)));
@@ -249,6 +264,7 @@ impl ProjectControls {
         Ok(ProjectDraft {
             id: self.metadata.id,
             name: self.name.read(cx).value().trim().to_owned(),
+            ai_description: self.ai_description.read(cx).value().trim().to_owned(),
             target,
             source: self.metadata.source.clone(),
             updated: timestamp,
@@ -259,8 +275,9 @@ impl ProjectControls {
         &self,
         pending: bool,
         step: WizardStep,
-        _cx: &App,
+        cx: &App,
     ) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_3()
             .when(
@@ -297,5 +314,28 @@ impl ProjectControls {
                         )),
                 )
             })
+            .when(
+                self.original.is_some() || step == WizardStep::Project,
+                |form| {
+                    form.child(
+                        v_flex()
+                            .gap_1()
+                            .child(div().text_sm().font_medium().child("AI description"))
+                            .child(
+                                div().text_xs().text_color(muted).child(
+                                    "Shared with AI agents in this workspace. Avoid secrets.",
+                                ),
+                            )
+                            .child(
+                                div().id("project-ai-description").test_support().child(
+                                    Textarea::new(&self.ai_description)
+                                        .h(px(96.))
+                                        .aria_label("Workspace AI description")
+                                        .disabled(pending),
+                                ),
+                            ),
+                    )
+                },
+            )
     }
 }

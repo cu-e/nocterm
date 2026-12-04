@@ -17,6 +17,7 @@ fn profile() -> Profile {
         id: ProfileId::from_bytes([7; 16]),
         name: "Build".into(),
         description: "notes".into(),
+        notes: String::new(),
         target: Target::new("tester", "build.test", 22),
         options: Default::default(),
         auth: Auth::Auto,

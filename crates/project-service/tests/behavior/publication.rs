@@ -310,3 +310,39 @@ fn publication_observation_is_driven_by_commit_even_when_the_caller_drops_its_ta
     assert!(changed.load(Ordering::SeqCst) > before);
     drop(subscription);
 }
+
+#[gpui::test]
+async fn temporary_definitions_require_no_disk_write_and_are_excluded_from_later_writes(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (writer, release, writes) = gated_writer().into_parts();
+    let handle = install(
+        PreparedProjects::loaded(Ok(None), true),
+        writer,
+        &ShutdownCoordinator::default(),
+        cx,
+    );
+    let temporary = definition(1);
+    let binding = cx.update(|cx| handle.save_temporary(temporary.clone(), cx).unwrap());
+    let mut draft = temporary.to_draft();
+    draft.name = "Temporary edit".into();
+    let edited = ProjectDefinition::try_from(draft).unwrap();
+    cx.update(|cx| handle.save(edited.clone(), Some(temporary), cx))
+        .await
+        .unwrap();
+    assert!(writes.lock().unwrap().is_empty());
+    let persistent = definition(2);
+    let save = cx.update(|cx| handle.save(persistent.clone(), None, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        writes.lock().unwrap()[0].iter().collect::<Vec<_>>(),
+        vec![&persistent]
+    );
+    release.send(Ok(())).unwrap();
+    save.await.unwrap();
+    cx.update(|cx| {
+        handle.check_binding(binding, cx).unwrap();
+        assert_eq!(handle.catalog(cx).get(project(1)), Some(&edited));
+        assert!(handle.is_temporary(project(1), cx));
+    });
+}

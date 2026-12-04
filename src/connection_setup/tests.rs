@@ -49,6 +49,7 @@ fn profile(name: &str) -> Profile {
         id: nocterm_connections_model::test_support::profile_id_for(name),
         name: name.into(),
         description: String::new(),
+        notes: String::new(),
         options: Default::default(),
         target: Target::new("ci", "host", 22),
         auth: Auth::Password,

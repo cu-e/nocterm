@@ -10,6 +10,7 @@ use nocterm_session::DEFAULT_PORT;
 pub(super) struct ConnectionFields {
     name: Entity<InputState>,
     description: Entity<TextareaState>,
+    notes: Entity<TextareaState>,
     host: Entity<InputState>,
     port: Entity<InputState>,
     user: Entity<InputState>,
@@ -61,6 +62,10 @@ impl ConnectionFields {
             TextareaState::new(window, cx)
                 .default_value(profile.map(|p| p.description.clone()).unwrap_or_default())
         });
+        let notes = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .default_value(profile.map(|p| p.notes.clone()).unwrap_or_default())
+        });
         let subscriptions = [&name, &host, &port, &user, &group]
             .into_iter()
             .map(|input| watch(input, window, cx))
@@ -68,6 +73,7 @@ impl ConnectionFields {
         Self {
             name,
             description,
+            notes,
             host,
             port,
             user,
@@ -90,12 +96,16 @@ impl ConnectionFields {
     pub(super) fn description(&self) -> &Entity<TextareaState> {
         &self.description
     }
+    pub(super) fn notes(&self) -> &Entity<TextareaState> {
+        &self.notes
+    }
     pub(super) fn snapshot(&self, cx: &App) -> (MetadataDraft, EndpointDraft) {
         (
             MetadataDraft {
                 name: text(&self.name, cx),
                 group: text(&self.group, cx),
                 description: self.description.read(cx).value().to_string(),
+                notes: self.notes.read(cx).value().to_string(),
             },
             EndpointDraft {
                 host: text(&self.host, cx),
@@ -173,21 +183,38 @@ impl ConnectionFields {
             ),
             form::section(
                 "Notes",
-                [form::stacked_row(
-                    "Description",
-                    "Shared with AI agents when this connection is attached. Avoid secrets.",
-                    div()
-                        .id("editor-description")
-                        .test_support()
-                        .h(description_height)
-                        .child(
-                            Textarea::new(&self.description)
-                                .h(description_height)
-                                .aria_label("Connection description"),
-                        ),
-                    None,
-                    cx,
-                )],
+                [
+                    form::stacked_row(
+                        "Notes",
+                        "Personal reference; not included in AI context. Do not store secrets here.",
+                        div()
+                            .id("editor-notes")
+                            .test_support()
+                            .h(description_height)
+                            .child(
+                                Textarea::new(&self.notes)
+                                    .h(description_height)
+                                    .aria_label("Connection notes"),
+                            ),
+                        None,
+                        cx,
+                    ),
+                    form::stacked_row(
+                        "AI description",
+                        "Shared with AI agents when this connection is attached. Avoid secrets.",
+                        div()
+                            .id("editor-description")
+                            .test_support()
+                            .h(description_height)
+                            .child(
+                                Textarea::new(&self.description)
+                                    .h(description_height)
+                                    .aria_label("Connection AI description"),
+                            ),
+                        None,
+                        cx,
+                    ),
+                ],
                 cx,
             ),
         ]
