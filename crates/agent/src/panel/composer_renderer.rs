@@ -21,6 +21,14 @@ use super::{
 };
 use crate::thread::{AgentThread, config_label};
 
+fn codex_goal_mode_notice(thread: &AgentThread) -> bool {
+    thread.document().agent_id() == "codex"
+        && thread.draft_text().is_some_and(|draft| {
+            nocterm_ai::commands::invocation(draft, thread.configuration().commands())
+                .is_some_and(|command| command.name == "goal")
+        })
+}
+
 fn remove_image(origin: gpui_kit::EntityId, index: usize, cx: &mut Context<AgentPanel>) -> Button {
     Button::new(("remove-image", index))
         .ghost()
@@ -386,6 +394,17 @@ impl ComposerRenderer {
                             .text_color(cx.theme().muted_foreground)
                             .child("Preparing images…"),
                     )
+                    .into_any_element(),
+            );
+        }
+        if codex_goal_mode_notice(thread.read(cx)) {
+            notices.push(
+                div()
+                    .id("codex-goal-mode-notice")
+                    .test_support()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Codex goal commands may retain the last applied permission mode. After changing mode, send a regular message before starting or resuming a goal.")
                     .into_any_element(),
             );
         }

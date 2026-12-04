@@ -27,6 +27,58 @@ fn commands(f: &Fixture, values: Vec<AvailableCommand>, text: &str, cx: &mut Tes
 }
 
 #[gpui_kit::test]
+fn codex_goal_warns_about_the_effective_mode_instead_of_assuming_full_access(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture(cx);
+    f.commands.config.set_options(vec![
+        ConfigOption::select(
+            "mode",
+            "Mode",
+            "agent-full-access",
+            vec![
+                ConfigChoice::new("agent-full-access", "Full access"),
+                ConfigChoice::new("workspace-write", "Workspace access"),
+            ],
+        )
+        .category(ConfigCategory::Mode),
+    ]);
+    new_chat(&f, cx);
+    let goals = || vec![AvailableCommand::new("goal", "Work towards an objective")];
+    commands(&f, goals(), "Ordinary message", cx);
+    cx.update_window(f.handle, |_, window, _cx| {
+        assert!(window.try_find("codex-goal-mode-notice").is_none());
+    })
+    .unwrap();
+
+    commands(&f, goals(), "/goal resume", cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        assert!(window.try_find("codex-goal-mode-notice").is_some());
+        window.click("config-picker-mode", cx);
+        window.render_frame(cx);
+        window.click("config-mode-workspace-write", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("codex-goal-mode-notice").is_some());
+    })
+    .unwrap();
+    assert_eq!(f.commands.config.requests().len(), 1);
+    assert!(
+        f.commands.prompts.lock().unwrap().is_empty(),
+        "the notice must not send an implicit prompt"
+    );
+
+    commands(&f, goals(), "/goals", cx);
+    cx.update_window(f.handle, |_, window, _cx| {
+        assert!(window.try_find("codex-goal-mode-notice").is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 fn clicked_unicode_command_keeps_focus_and_appends_at_end(cx: &mut TestAppContext) {
     let f = fixture(cx);
     new_chat(&f, cx);

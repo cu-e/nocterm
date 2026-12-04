@@ -363,6 +363,9 @@ that format; command reports share explicit redaction policy and retain the actu
 exit, byte count and truncation. The panel decodes the same DTOs while retaining
 its labels, unknown-field display and historical provider-envelope fallbacks.
 These reports are observations, never execution or cancellation capabilities.
+The tool catalog advertises MCP read-only hints for observation tools only.
+Hints describe side effects, not grants; attachment scope and approvals are
+enforced independently of the advertised metadata.
 
 `nocterm-ai::agents` describes how a known agent deviates from plain ACP as an
 `AgentProfile`: its pinned launch, the home directories it writes, how it reports
