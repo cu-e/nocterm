@@ -115,6 +115,12 @@ impl Catalog {
         self.scroll.clone()
     }
 
+    pub(super) fn remeasure(&self, id: CredentialId) {
+        if let Some(index) = self.position(id) {
+            self.scroll.remeasure_items(index..index + 1);
+        }
+    }
+
     pub(super) fn rename_focus(&self, id: CredentialId, focus: Option<FocusHandle>) {
         if let Some(index) = self.position(id) {
             let top = self.scroll.logical_scroll_top();

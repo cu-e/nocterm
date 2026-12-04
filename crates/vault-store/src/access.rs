@@ -58,6 +58,9 @@ impl VaultAccess for VaultService {
     fn get(&self, id: CredentialId, binding: CredentialBinding) -> VaultFuture<Secret> {
         VaultService::get(self, id, binding)
     }
+    fn reveal_password(&self, id: CredentialId) -> VaultFuture<Secret> {
+        VaultService::reveal_password(self, id)
+    }
     fn put(
         &self,
         id: Option<CredentialId>,

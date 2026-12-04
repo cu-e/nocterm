@@ -134,3 +134,45 @@ async fn the_vault_locks_itself_after_a_quiet_period() {
     .unwrap();
     assert_eq!(vault.status(), VaultStatus::Locked);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn management_reveals_an_unbound_password_but_not_a_private_key() {
+    let (vault, _hub, _dir) = vault();
+    let id = vault
+        .put(
+            None,
+            "Password".into(),
+            CredentialBinding::password([]),
+            Secret::new("synthetic password"),
+        )
+        .await
+        .unwrap();
+    let key = vault
+        .put(
+            None,
+            "Key".into(),
+            CredentialBinding::PrivateKey {
+                public_key: "ssh-ed25519 synthetic".into(),
+            },
+            Secret::new("synthetic key"),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        vault.reveal_password(id).await.unwrap().expose(),
+        "synthetic password"
+    );
+    assert!(matches!(
+        vault.reveal_password(key).await,
+        Err(VaultError::Unsupported)
+    ));
+    assert!(matches!(
+        vault.get(id, binding()).await,
+        Err(VaultError::Binding)
+    ));
+    vault.lock();
+    assert!(matches!(
+        vault.reveal_password(id).await,
+        Err(VaultError::Locked)
+    ));
+}
