@@ -594,7 +594,7 @@ fn verified_destination_uses_the_connected_host_and_survives_rename_detach_and_r
         icon: None,
         flag: None,
     };
-    let directory = Rc::new(Directory(std::cell::RefCell::new(vec![summary])));
+    let directory = Rc::new(Directory::new(std::cell::RefCell::new(vec![summary])));
     cx.update(|cx| {
         f.workspace.update(cx, |workspace, _| {
             workspace.set_connection_directory(directory.clone())

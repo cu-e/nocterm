@@ -95,7 +95,7 @@ impl AgentPanel {
         let composer = composer_view::ComposerView::new(window, cx);
         let menus = menu_view::MenuView::new(composer.focus(cx), window, cx);
         let history = history_column::HistoryColumn::new(window, cx);
-        let layout = layout::PanelLayout::new(layout, cx);
+        let layout = layout::PanelLayout::new(layout, window, cx);
         let messages = message_list::MessageList::new(images, cx);
         let subscriptions = Self::bind_panel(&host, &settings, window, cx);
         // Whatever the panel redraws for, its cached regions redraw too; thread changes
@@ -455,6 +455,14 @@ impl AgentPanel {
     ) -> AnyElement {
         match kind {
             parts::PartKind::Transcript => self.render_transcript_part(cx),
+            parts::PartKind::Approvals => self
+                .current()
+                .and_then(|thread| self.render_approvals(&thread, window, cx))
+                .unwrap_or_else(|| div().into_any_element()),
+            parts::PartKind::Status => self
+                .current()
+                .and_then(|thread| self.chat_status(&thread, cx))
+                .unwrap_or_else(|| div().into_any_element()),
             parts::PartKind::Footer => self.render_footer(window, cx),
             parts::PartKind::Queue => self.render_queue_part(cx),
         }
@@ -629,6 +637,8 @@ impl Render for AgentPanel {
                 .min_w_0()
                 .min_h_0()
                 .child(self.layout.parts().transcript())
+                .child(self.layout.parts().approvals())
+                .child(self.layout.parts().status())
                 .child(self.layout.parts().footer(self.menus.current().is_some()))
                 .into_any_element();
             if self.layout.history() {

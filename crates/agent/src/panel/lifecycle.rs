@@ -507,7 +507,7 @@ impl AgentPanel {
             let stamp = super::parts::transcript_stamp(loaded.read(cx));
             let parts = self.layout.parts();
             parts.transcript_changed(rows, stamp, cx);
-            parts.notify(super::parts::PartKind::Footer, cx);
+            parts.notify_chat_footer(cx);
         }
         self.schedule_history_redraw(cx);
     }
