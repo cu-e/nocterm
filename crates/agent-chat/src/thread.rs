@@ -230,8 +230,8 @@ impl AgentThread {
         })
     }
 
-    pub fn begin_lease(&mut self, lease: SessionLease) {
-        self.session.accept_lease(lease);
+    fn begin_lease(&mut self, lease: SessionLease, cx: &App) {
+        self.session.accept_lease(lease, self.deps.timestamp(), cx);
     }
 
     pub fn release_resources(&mut self, cx: &mut Context<Self>) {
@@ -738,7 +738,7 @@ impl AgentThread {
         self.composer.pause();
         self.finish_pending_tools();
         self.cancel_pending();
-        if !self.session.begin_cancel() {
+        if !self.session.begin_cancel(self.notice.waiting_too_long()) {
             cx.notify();
             return;
         }
