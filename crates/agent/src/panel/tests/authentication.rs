@@ -65,7 +65,7 @@ fn ready_hides_auth_and_status_while_working_status_precedes_composer(cx: &mut T
         assert!(status.contains(&thinking.origin));
         assert_eq!(thinking.origin.x, status.origin.x + gpui_kit::px(12.));
         let thread = f.panel.read(cx).current().unwrap();
-        assert_eq!(thread.read(cx).status(), "Thinking…");
+        assert_eq!(thread.read(cx).status(), "Waiting for agent…");
         assert!(window.try_find("authenticate-sign-in").is_none());
     })
     .unwrap();
