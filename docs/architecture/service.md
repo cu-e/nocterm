@@ -31,6 +31,13 @@ and admission. Parent capture checks the actual view and advertised session epoc
 and the `ChatWorkspace` and
 `SignInTerminal` ports the window shell implements
 ([ADR 0063](../adr/0063-agent-chats-below-the-panel.md)).
+A leased chat records a system sleep notification (or a wall/monotonic clock gap)
+as connection staleness. Before admitting a new prompt, it retires an idle local
+agent lease through the existing release and restore path, retaining queued
+prompts and background terminals. Running work is never replayed automatically.
+The status notice distinguishes first-response waiting from received agent output,
+with a single cancellable delay notice; stopping a silent turn marks the local
+connection for retirement before a subsequent prompt.
 The retained runtime receives a session-domain `CommandJobsFactory`. A chat creates
 its own registry from that installation, and schedules the owned runners returned
 by the injected command port. `nocterm-agent-tools` implements native execution;

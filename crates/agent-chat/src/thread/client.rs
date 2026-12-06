@@ -178,6 +178,7 @@ impl AgentThread {
             self.finish(call, Err("Chat is unavailable.".into()));
             return;
         }
+        self.notice.received_response();
         self.record_tool_display(&mut call, None, cx);
         if let Err(error) = call.call.validate() {
             self.finish(call, Err(error.into()));
@@ -398,6 +399,7 @@ impl AgentThread {
             };
         match change {
             ThreadChange::Transcript => {
+                self.notice.received_response();
                 if let Some(index) = index {
                     self.mark_dirty(index);
                 }
@@ -718,7 +720,7 @@ impl AgentThread {
     pub(super) fn runtime_event(&mut self, event: SessionEvent, cx: &mut Context<Self>) {
         match event {
             SessionEvent::Leased(lease) => {
-                self.begin_lease(lease);
+                self.begin_lease(lease, cx);
                 self.offer_tools(cx);
             }
             SessionEvent::Connected {

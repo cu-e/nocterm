@@ -538,7 +538,21 @@ impl AgentThread {
         let _ = self.composer.take_next();
         self.mark_dirty(self.state.entries().len() - 1);
         self.persist(cx);
-        self.notice.present("Thinking…".into());
+        let authority = self.session.authority();
+        let wait = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(30))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.session.accepts_authority(&authority)
+                    && this.session.turn_current(authority.ticket())
+                    && this.notice.response_delayed()
+                {
+                    cx.notify();
+                }
+            });
+        });
+        self.notice.wait_for_response(wait);
         self.notice.clear_error();
         let is_command = prepared.is_command();
         let operation = super::session_driver::prompt_operation::PromptOperation::new(
@@ -742,6 +756,20 @@ impl AgentThread {
         let Some(prompt) = self.composer.queue().first().cloned() else {
             return;
         };
+        let wall = self.deps.timestamp();
+        let now = cx.background_executor().now();
+        if self.session.stale_connection(wall, now) {
+            if !self.session.busy() && !self.tools.busy() {
+                self.detach_session(cx);
+                self.request_activation(cx);
+                self.notice.present("Reconnecting agent…".into());
+                return;
+            }
+            // Do not interrupt a live job, but keep the connection marked for
+            // retirement when the next prompt can safely rotate it.
+            self.session.retire_connection();
+        }
+        self.session.refresh_clock(wall, now);
         // Context is fixed for this turn, including terminal tool access.
         let (attachments, saved) = prompt.into_parts();
         self.tools.capture_scope(attachments);

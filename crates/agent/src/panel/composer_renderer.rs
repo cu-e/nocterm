@@ -114,7 +114,13 @@ impl ComposerRenderer {
                         "Remove {label}{}",
                         if running { " · Running session" } else { "" }
                     ))
-                    .when(running, |button| button.child(running_dot(cx)))
+                    .when(running, |button| {
+                        button.child(
+                            running_dot(cx)
+                                .id(SharedString::from(format!("attachment-connected-{label}")))
+                                .test_support(),
+                        )
+                    })
                     .child(gpui_kit::component::Icon::new(IconName::X).xsmall())
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.on_attachment_selected(origin, value.clone(), cx);
