@@ -1,5 +1,13 @@
 # Changelog
 
+## [4.3.1](https://github.com/cu-e/nocterm/compare/v4.3.0...v4.3.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **agent:** recover stale sessions and show connection state ([#79](https://github.com/cu-e/nocterm/issues/79)) ([65e0825](https://github.com/cu-e/nocterm/commit/65e082570f9ab8ec0054dbd9d55f88e114344c17))
+* **agent:** stabilize agent activity feedback ([#76](https://github.com/cu-e/nocterm/issues/76)) ([ca14116](https://github.com/cu-e/nocterm/commit/ca14116bc6b8206863067da49d12a0b48daaa884))
+
 ## [4.3.0](https://github.com/cu-e/nocterm/compare/v4.2.1...v4.3.0) (2026-12-04)
 
 
