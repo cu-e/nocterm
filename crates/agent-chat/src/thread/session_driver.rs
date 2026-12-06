@@ -9,6 +9,7 @@ use nocterm_ai::{
 use std::{path::PathBuf, sync::Arc};
 pub(in crate::thread) mod authentication_operation;
 pub(in crate::thread) mod cancel_operation;
+mod connection_freshness;
 pub(in crate::thread) mod open_operation;
 mod operation_counter;
 pub(in crate::thread) mod prompt_operation;
@@ -23,6 +24,7 @@ pub(super) struct SessionDriver {
     operations: OperationCounter,
     restore: Option<Restore>,
     info: Option<AgentInfo>,
+    freshness: Option<connection_freshness::ConnectionFreshness>,
 }
 #[derive(Clone)]
 pub(super) struct SessionAuthority {
@@ -92,12 +94,31 @@ impl SessionDriver {
     pub(super) fn busy(&self) -> bool {
         self.phase.busy() || self.operations.active()
     }
-    pub(super) fn accept_lease(&mut self, lease: SessionLease) {
+    pub(super) fn accept_lease(&mut self, lease: SessionLease, wall: u64, cx: &gpui::App) {
         self.lease = Some(lease);
+        self.freshness = Some(connection_freshness::ConnectionFreshness::new(wall, cx));
         self.phase.leased();
     }
     pub(super) fn release_lease(&mut self) -> bool {
+        self.freshness = None;
         self.lease.take().is_some()
+    }
+    pub(super) fn refresh_clock(&mut self, wall: u64, now: std::time::Instant) {
+        if let Some(freshness) = &mut self.freshness {
+            freshness.observe(wall, now);
+        }
+    }
+    pub(super) fn stale_connection(&self, wall: u64, now: std::time::Instant) -> bool {
+        self.info().is_some_and(|info| !info.capabilities.own_tools)
+            && self
+                .freshness
+                .as_ref()
+                .is_some_and(|freshness| freshness.stale(wall, now))
+    }
+    pub(super) fn retire_connection(&mut self) {
+        if let Some(freshness) = &self.freshness {
+            freshness.retire();
+        }
     }
     pub(super) fn restore(&self) -> &Option<Restore> {
         &self.restore
@@ -219,8 +240,14 @@ impl SessionDriver {
     pub(super) fn begin_turn(&mut self) -> Option<Ticket> {
         self.phase.start_turn()
     }
-    pub(super) fn begin_cancel(&mut self) -> bool {
-        self.phase.stop()
+    pub(super) fn begin_cancel(&mut self, silent_provider: bool) -> bool {
+        if !self.phase.stop() {
+            return false;
+        }
+        if silent_provider {
+            self.retire_connection();
+        }
+        true
     }
     pub(super) fn begin_external_turn(&mut self) -> bool {
         self.phase.start_external_turn()

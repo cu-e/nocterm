@@ -341,3 +341,96 @@ fn prompt_transport_failure_keeps_the_queue_until_the_user_reconnects(cx: &mut T
         Content::Text(text) if text.text == "retained"
     )));
 }
+
+#[gpui_kit::test]
+fn a_clock_gap_reopens_the_agent_before_delivering_the_next_message(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    new_chat(&f, cx);
+    let session = exchange(&f, "first", "answered", cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    let original = cx.update(|cx| thread.read(cx).connection_key());
+    let attachments = cx.update(|cx| thread.read(cx).composer().attachments().to_vec());
+    let connects = f.connector.connects.load(Ordering::SeqCst);
+    // The wall clock advances during suspend, while the executor clock does not.
+    f._directory.metadata.timestamp_is(601);
+    send(&thread, "after wake", cx);
+    cx.update(|cx| {
+        assert_ne!(thread.read(cx).connection_key(), original);
+        assert!(thread.read(cx).session_generating());
+        assert_eq!(thread.read(cx).session().as_ref(), Some(&session));
+        assert_eq!(thread.read(cx).composer().attachments(), attachments);
+    });
+    assert_eq!(f.connector.connects.load(Ordering::SeqCst), connects + 1);
+    assert_eq!(f.commands.prompts.lock().unwrap().len(), 2);
+    assert_eq!(last_prompt_text(&f).last().unwrap(), "after wake");
+    complete_active(&f, cx);
+    f._directory.metadata.timestamp_is(661);
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    send(&thread, "normal follow-up", cx);
+    assert_eq!(f.connector.connects.load(Ordering::SeqCst), connects + 1);
+}
+
+#[gpui_kit::test]
+fn stopping_a_silent_provider_reconnects_without_replaying_the_prompt(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    let connects = f.connector.connects.load(Ordering::SeqCst);
+    send(&thread, "silent request", cx);
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(thread.read(cx).status().starts_with("Still waiting"));
+        assert!(thread.read(cx).session_generating());
+    });
+    thread.update(cx, |thread, cx| thread.stop(cx));
+    f.commands
+        .pending
+        .lock()
+        .unwrap()
+        .take()
+        .unwrap()
+        .send(PromptOutcome::new(StopReason::Cancelled))
+        .unwrap();
+    cx.run_until_parked();
+    send(&thread, "new request", cx);
+    assert_eq!(f.connector.connects.load(Ordering::SeqCst), connects + 1);
+    assert_eq!(f.commands.prompts.lock().unwrap().len(), 2);
+    assert_eq!(last_prompt_text(&f).last().unwrap(), "new request");
+}
+#[gpui_kit::test]
+fn receiving_output_replaces_waiting_and_cancels_the_silence_notice(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    send(&thread, "question", cx);
+    let session = cx.update(|cx| thread.read(cx).session().clone().unwrap());
+    f.events
+        .try_send(AgentEvent::Session(SessionNotice::new(
+            session,
+            SessionUpdate::AgentThoughtChunk(Content::Text(nocterm_ai::model::content::Text::new(
+                "reasoning",
+            ))),
+        )))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(thread.read(cx).status(), "Thinking…"));
+    cx.executor().advance_clock(Duration::from_secs(31));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(thread.read(cx).status(), "Thinking…"));
+}
+
+#[gpui_kit::test]
+fn a_remote_agent_keeps_its_session_across_a_local_clock_gap(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.connector.run_elsewhere();
+    new_chat(&f, cx);
+    exchange(&f, "first", "answered", cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    let connects = f.connector.connects.load(Ordering::SeqCst);
+    f._directory.metadata.timestamp_is(601);
+    send(&thread, "after wake", cx);
+    assert_eq!(f.connector.connects.load(Ordering::SeqCst), connects);
+    assert_eq!(last_prompt_text(&f).last().unwrap(), "after wake");
+}
