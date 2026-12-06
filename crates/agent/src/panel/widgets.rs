@@ -194,7 +194,7 @@ fn visible_server_raster(
     .flex_shrink_0()
     .into_any_element()
 }
-pub(super) fn running_dot(cx: &App) -> impl IntoElement {
+pub(super) fn running_dot(cx: &App) -> gpui_kit::Div {
     div()
         .flex_shrink_0()
         .size(px(5.))
