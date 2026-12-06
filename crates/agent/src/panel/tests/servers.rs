@@ -743,3 +743,52 @@ fn stale_background_opening_cannot_close_a_replacement_session(cx: &mut TestAppC
 
 mod background_opening;
 mod workspaces;
+
+#[gpui_kit::test]
+fn a_saved_server_chip_shows_a_live_session_and_loses_its_dot_when_closed(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    install(&f, cx);
+    *f.access.profile().borrow_mut() = Some("web".into());
+    f.access.link().remote().set(true);
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    thread.update(cx, |thread, cx| {
+        thread.attach(Attachment::Connection("web".into()), cx)
+    });
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("attachment-connected-web").is_some());
+    })
+    .unwrap();
+    f.access.link().closed().set(true);
+    f.workspace.update(cx, |_, cx| {
+        cx.emit(nocterm_workspace::WorkspaceEvent::ActiveSessionChanged)
+    });
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("attachment-connected-web").is_none());
+        assert!(window.try_find("chip-web").is_some());
+    })
+    .unwrap();
+    // A folder is connected when at least one of its saved servers is live.
+    thread.update(cx, |thread, cx| {
+        thread.attach(Attachment::Connection("web".into()), cx);
+        thread.attach(Attachment::Group("prod".into()), cx);
+    });
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("attachment-connected-Group prod").is_none());
+    })
+    .unwrap();
+    f.access.link().closed().set(false);
+    f.workspace.update(cx, |_, cx| {
+        cx.emit(nocterm_workspace::WorkspaceEvent::ActiveSessionChanged)
+    });
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("attachment-connected-Group prod").is_some());
+    })
+    .unwrap();
+}
