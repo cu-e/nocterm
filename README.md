@@ -132,6 +132,9 @@ Retry retains its server and destination even after switching tabs or directorie
 Replace requires the server's atomic POSIX rename extension. Network loss can
 leave an owned `.nocterm-*.part` file when the server cannot be reached for cleanup.
 
+Local and remote terminals display [images, animated GIFs and plots](docs/TERMINAL_GRAPHICS.md)
+sent as iTerm2 inline files, Kitty direct graphics or SIXEL.
+
 Toggle the local terminal with its bottom button, `Ctrl+J` or `Ctrl+backtick`
 (`Cmd+J`, `Cmd+backtick` on macOS). Hiding keeps it running; Close local terminal ends it.
 The local Explorer footer shows immediate file/folder counts and recursive logical

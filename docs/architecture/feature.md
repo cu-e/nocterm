@@ -72,6 +72,12 @@ no layout rule. The application places the section in the ordinary Appearance pa
 
 ## Terminal
 
+A visible terminal requests graphics through its installation's bounded worker
+pool. It clips each projected span against the grid, keeps frames by source
+allocation identity and drops unused atlas entries. Animation invalidates
+paint at the nearest visible deadline
+([ADR 0185](../adr/0185-terminal-inline-graphics.md)).
+
 `CredentialCapture` owns one immutable `CredentialOriginGuard` and connection
 options. New terminals capture once; reconnect and observations preserve owner
 identity. A program tab inherits its host's `SessionSource`, with a fail-closed

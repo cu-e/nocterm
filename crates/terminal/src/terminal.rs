@@ -184,7 +184,7 @@ impl Terminal {
             ),
             recording: crate::OutputRecording::default(),
             credentials: crate::credentials::CredentialState::default(),
-            screen: presentation::TerminalScreen::new(options),
+            screen: presentation::TerminalScreen::new(options, deps.graphics_enabled()),
             _settings: deps
                 .settings()
                 .observe_section::<TerminalSettings>(cx, move |cx| {

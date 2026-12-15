@@ -25,7 +25,9 @@ nocterm-vt.workspace = true
 nocterm-workspace.workspace = true
 nocterm-workspace-ports.workspace = true
 
+async-channel.workspace = true
 gpui-kit.workspace = true
+image = { version = "0.25", default-features = false }
 tracing.workspace = true
 thiserror.workspace = true
 

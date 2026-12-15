@@ -36,7 +36,7 @@ Derived from Cargo manifests. Check boundaries with `cargo xtask architecture`.
 | `nocterm-hubs` | service | `nocterm-core`, `nocterm-hubs-model`, `nocterm-session`, `nocterm-settings`, `nocterm-store` | The hubs this device knows: connection status shared by every window, and sign-in. |
 | `nocterm-hubs-model` | domain | `nocterm-core`, `nocterm-session`, `nocterm-settings` | Hub addresses and trust rules, the hubs settings section and the hub access ports. |
 | `nocterm-hubs-ui` | feature | `nocterm-core`, `nocterm-hub-agents`, `nocterm-hub-agents-model`, `nocterm-hubs`, `nocterm-hubs-model`, `nocterm-session`, `nocterm-settings`, `nocterm-ssh-keys`, `nocterm-store`, `nocterm-ui`, `nocterm-workspace` | The environment menu, the sign-in dialog and the Servers page of nocterm hubs. |
-| `nocterm-image-codec` | adapter | `nocterm-ai` | Bounded native image inspection and preview encoding. |
+| `nocterm-image-codec` | adapter | `nocterm-ai`, `nocterm-vt` | Bounded native image inspection, previews and terminal graphics. |
 | `nocterm-keymap` | ui | `nocterm-core`, `nocterm-store` | Key bindings: the default keymap, the user's changes and their merge. |
 | `nocterm-keymap-ui` | feature | `nocterm-keymap`, `nocterm-settings`, `nocterm-store`, `nocterm-ui` | Keymap settings page: search, rebind and reset key bindings. |
 | `nocterm-layout-ui` | feature | `nocterm-plugin-enablement`, `nocterm-plugin-model`, `nocterm-settings`, `nocterm-store`, `nocterm-ui`, `nocterm-window-layout`, `nocterm-workspace` | The editor of the status bar and the panel groups, inside Appearance. |
@@ -306,6 +306,7 @@ graph TD
     nocterm_hubs_ui --> nocterm_ui
     nocterm_hubs_ui --> nocterm_workspace
     nocterm_image_codec --> nocterm_ai
+    nocterm_image_codec --> nocterm_vt
     nocterm_keymap --> nocterm_core
     nocterm_keymap --> nocterm_store
     nocterm_keymap_ui --> nocterm_keymap

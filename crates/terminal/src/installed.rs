@@ -128,6 +128,7 @@ impl CredentialProvider {
 
 pub struct Deps {
     remote: Arc<dyn Transport>,
+    graphics: Option<crate::element::GraphicWork>,
     local: LocalSessions,
     credentials: Option<CredentialProvider>,
     recording: Option<Arc<nocterm_store::RecordingRegistry>>,
@@ -138,12 +139,20 @@ impl Deps {
     pub fn new(remote: Arc<dyn Transport>, local: LocalSessions) -> Self {
         Self {
             remote,
+            graphics: None,
             local,
             credentials: None,
             recording: None,
             containers: None,
             workspace_sessions: None,
         }
+    }
+    pub fn with_graphic_decoder(
+        mut self,
+        decoder: Arc<dyn nocterm_vt::graphics::GraphicDecoder>,
+    ) -> Self {
+        self.graphics = Some(crate::element::GraphicWork::new(decoder));
+        self
     }
     pub fn with_container_sessions(
         mut self,
@@ -170,6 +179,7 @@ impl Deps {
     pub(crate) fn install(self, settings: nocterm_store::SettingsHandle) -> Installed {
         Installed(Arc::new(InstalledDeps {
             remote: self.remote,
+            graphics: self.graphics,
             local: self.local,
             credentials: self.credentials,
             recording: self.recording,
@@ -180,8 +190,10 @@ impl Deps {
         }))
     }
 }
+#[derive(Clone)]
 struct InstalledDeps {
     remote: Arc<dyn Transport>,
+    graphics: Option<crate::element::GraphicWork>,
     local: LocalSessions,
     credentials: Option<CredentialProvider>,
     recording: Option<Arc<nocterm_store::RecordingRegistry>>,
@@ -193,6 +205,12 @@ struct InstalledDeps {
 #[derive(Clone)]
 pub struct Installed(Arc<InstalledDeps>);
 impl Installed {
+    pub(crate) fn graphic_decoder(&self) -> Option<crate::element::GraphicWork> {
+        self.0.graphics.clone()
+    }
+    pub(crate) fn graphics_enabled(&self) -> bool {
+        self.0.graphics.is_some()
+    }
     pub(crate) fn with_workspace_sessions(&self) -> Self {
         let Some(factory) = &self.0.workspace_sessions else {
             return self.clone();
@@ -210,12 +228,8 @@ impl Installed {
                 factory: local,
                 default_program: self.0.local.default_program.clone(),
             },
-            credentials: self.0.credentials.clone(),
-            recording: self.0.recording.clone(),
-            containers: self.0.containers.clone(),
-            workspace_sessions: self.0.workspace_sessions.clone(),
-            settings: self.0.settings.clone(),
             container: false,
+            ..(*self.0).clone()
         }))
     }
     /// A copy of this installation that answers prompts from another
@@ -223,14 +237,8 @@ impl Installed {
     /// settings, stays shared with the original, which keeps its own provider.
     pub fn with_credentials(&self, credentials: CredentialProvider) -> Self {
         Self(Arc::new(InstalledDeps {
-            remote: self.0.remote.clone(),
-            local: self.0.local.clone(),
             credentials: Some(credentials),
-            recording: self.0.recording.clone(),
-            containers: self.0.containers.clone(),
-            workspace_sessions: self.0.workspace_sessions.clone(),
-            settings: self.0.settings.clone(),
-            container: self.0.container,
+            ..(*self.0).clone()
         }))
     }
     pub(crate) fn with_program_source(&self, source: nocterm_workspace::SessionSource) -> Self {
@@ -270,13 +278,8 @@ impl Installed {
     pub(crate) fn with_remote(&self, remote: Arc<dyn Transport>) -> Self {
         Self(Arc::new(InstalledDeps {
             remote,
-            local: self.0.local.clone(),
-            credentials: self.0.credentials.clone(),
-            recording: self.0.recording.clone(),
-            containers: self.0.containers.clone(),
-            workspace_sessions: self.0.workspace_sessions.clone(),
-            settings: self.0.settings.clone(),
             container: true,
+            ..(*self.0).clone()
         }))
     }
     pub(crate) fn is_container(&self) -> bool {
