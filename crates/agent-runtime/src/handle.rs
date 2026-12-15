@@ -256,13 +256,11 @@ impl RuntimeHandle {
     pub fn remember_choice(
         &self,
         agent: &str,
-        option: &ConfigOption,
-        value: &nocterm_ai::session_config::ConfigValue,
+        choice: nocterm_ai::favorites::ComposerPreference,
         cx: &mut App,
     ) {
-        self.runtime.update(cx, |runtime, cx| {
-            runtime.remember_choice(agent, option, value, cx)
-        })
+        self.runtime
+            .update(cx, |runtime, cx| runtime.remember_choice(agent, choice, cx))
     }
     pub fn set_last_agent(&self, agent: &str, cx: &mut App) {
         self.runtime

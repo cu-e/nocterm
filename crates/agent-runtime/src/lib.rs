@@ -243,23 +243,18 @@ impl Runtime {
             cx,
         );
     }
-    /// Keeps a model or reasoning effort choice for `agent`'s next chats.
+    /// Keeps an explicit composer choice for `agent`'s next chats.
     pub fn remember_choice(
         &mut self,
         agent: &str,
-        option: &ConfigOption,
-        value: &nocterm_ai::session_config::ConfigValue,
+        choice: nocterm_ai::favorites::ComposerPreference,
         cx: &mut Context<Self>,
     ) {
-        if self.shutting_down {
+        if self.shutting_down || self.favorites(cx).prefers(agent, &choice) {
             return;
         }
-        self.state.edit(
-            |state| {
-                state.remember_choice(agent, option, value);
-            },
-            cx,
-        );
+        self.state
+            .edit(|state| state.remember_choice(agent, choice), cx);
     }
     /// Remembers `agent` as the one new chats start with by default.
     pub fn set_last_agent(&mut self, agent: &str, cx: &mut Context<Self>) {
