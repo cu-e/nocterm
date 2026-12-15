@@ -1,3 +1,4 @@
+// Modified by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
 use crate::{ActiveTheme, Disableable, StyledExt, h_flex};
 use gpui::{
     AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, MouseButton,
@@ -113,13 +114,20 @@ impl RenderOnce for MenuItemElement {
                 this.on_hover(move |hovered, window, cx| (on_hover)(hovered, window, cx))
             })
             .when(!self.disabled, |this| {
+                let theme = cx.theme();
+                let accent = theme.tokens.accent.background;
+                // Some themes use the same solid fill for accents and popovers.
+                // Let the surface show through a tint, preserving custom gradients.
+                let highlight = if accent.as_solid() == Some(theme.popover) {
+                    theme.popover_foreground.opacity(0.16).into()
+                } else {
+                    accent
+                };
                 this.group_hover(self.group_name, |this| {
-                    this.bg(cx.theme().tokens.accent)
-                        .text_color(cx.theme().accent_foreground)
+                    this.bg(highlight).text_color(theme.accent_foreground)
                 })
                 .when(self.selected, |this| {
-                    this.bg(cx.theme().tokens.accent)
-                        .text_color(cx.theme().accent_foreground)
+                    this.bg(highlight).text_color(theme.accent_foreground)
                 })
                 .when_some(self.on_click, |this, on_click| {
                     this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
@@ -138,6 +146,58 @@ impl RenderOnce for MenuItemElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        Theme,
+        menu::{PopupMenu, PopupMenuItem},
+    };
+    use gpui::{point, px, rgb};
+
+    #[gpui::test]
+    fn hover_highlights_enabled_rows_even_when_the_accent_matches_the_menu(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, cx| {
+            PopupMenu::new(cx)
+                .item(PopupMenuItem::new("Paste"))
+                .item(PopupMenuItem::new("Cut").disabled(true))
+        });
+
+        for (surface, foreground, accent) in [
+            (0x2a2a2d, 0xefeeea, 0x2a2a2d),
+            (0xe9e6df, 0x161616, 0xe9e6df),
+            (0x2a2a2d, 0xefeeea, 0x493e64),
+        ] {
+            let highlight = cx.update(|window, cx| {
+                Theme::update(cx, |theme| {
+                    theme.popover = rgb(surface).into();
+                    theme.popover_foreground = rgb(foreground).into();
+                    theme.accent = rgb(accent).into();
+                });
+                window.draw(cx).clear(cx);
+                if surface == accent {
+                    cx.theme().popover_foreground.opacity(0.16)
+                } else {
+                    cx.theme().accent
+                }
+            });
+            for (y, expected) in [(17., true), (45., false), (1., false)] {
+                cx.simulate_mouse_move(point(px(30.), px(y)), None, Default::default());
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    window.draw(cx).clear(cx);
+                    let painted = window
+                        .painted_quads()
+                        .iter()
+                        .any(|quad| quad.background.as_solid() == Some(highlight));
+                    assert_eq!(
+                        painted, expected,
+                        "surface={surface:x} accent={accent:x} y={y}"
+                    );
+                });
+            }
+        }
+    }
 
     #[gpui::test]
     fn aria_label_sets_accessible_name(_cx: &mut gpui::TestAppContext) {

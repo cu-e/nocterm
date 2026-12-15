@@ -11,6 +11,11 @@ commit `0c830f4d257e69fdd17200650533ab4ca9a40cc0`, path `crates/component`.
 The upstream source, copyright notices and Apache-2.0 license are retained.
 This is an internal Cargo patch; the crate is excluded from Nocterm's workspace.
 
+`src/menu/menu_item.rs` tints enabled popup rows on hover and keyboard
+selection when the solid accent matches the popover background. Distinct
+accent fills and gradients keep their theme colors. The Linux text edit
+menu uses the same rows as the application's context menus.
+
 `src/command` folds each search query once. When editing it keeps the same
 built-in rows, the component reuses their measured heights. Custom rows
 still measure their children, and changes to layout inputs or the installed
