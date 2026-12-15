@@ -1,4 +1,5 @@
 //! App-owned checked settings catalogs and native action routing.
+use nocterm_connections::TabBar;
 use nocterm_plugin_model::PluginCatalog;
 use nocterm_settings_ui::{SettingsCatalog, SettingsCatalogError, SettingsPageRegistration};
 use nocterm_store::SettingsHandle;
@@ -29,6 +30,7 @@ pub(crate) struct GuestPages {
     pages: Vec<SettingsPageRegistration>,
     plugins: Arc<PluginCatalog>,
     appearance: Vec<EmbeddedPageSpec>,
+    tabs: TabBar,
 }
 impl GuestPages {
     pub(crate) fn new(pages: Vec<SettingsPageRegistration>, plugins: Arc<PluginCatalog>) -> Self {
@@ -36,7 +38,20 @@ impl GuestPages {
             pages,
             plugins,
             appearance: Vec::new(),
+            tabs: TabBar::local(None),
         }
+    }
+    /// The main tab gesture and its settings page share the window's connections.
+    pub(crate) fn with_tabs(mut self, tabs: TabBar) -> Self {
+        let index = self
+            .pages
+            .iter()
+            .position(|page| page.id() == PLUGINS_PAGE)
+            .unwrap_or(self.pages.len());
+        self.pages
+            .insert(index, SettingsPageRegistration::lazy(tabs.settings_page()));
+        self.tabs = tabs;
+        self
     }
     /// Sections shown below Appearance in the ordinary Settings window.
     pub(crate) fn with_appearance_sections(mut self, sections: Vec<EmbeddedPageSpec>) -> Self {
@@ -49,6 +64,7 @@ impl GuestPages {
 pub(crate) struct SettingsPages {
     installed: SettingsHandle,
     ordinary: SettingsCatalog,
+    tabs: TabBar,
     startup: Option<SettingsCatalog>,
     plugins: Arc<PluginCatalog>,
 }
@@ -105,6 +121,7 @@ impl SettingsPages {
             pages,
             plugins,
             appearance,
+            tabs,
         } = guests;
         let vault = startup_vault.clone().map(SettingsPageRegistration::lazy);
         let mut ordinary_builtins = builtins.clone();
@@ -122,23 +139,28 @@ impl SettingsPages {
         Ok(Self {
             installed,
             ordinary,
+            tabs,
             startup,
             plugins,
         })
     }
-    /// The same pages with the Vault page of `vault` instead of the one they had: the pages of
-    /// a window whose vault is another one. Built-in and guest pages stay as they are.
-    pub(crate) fn with_vault(&self, vault: SettingsPageSpec) -> Result<Self, SettingsCatalogError> {
+    /// Rebind both source-specific pages before publishing the window's catalog.
+    pub(crate) fn with_source(
+        &self,
+        vault: SettingsPageSpec,
+        tabs: TabBar,
+    ) -> Result<Self, SettingsCatalogError> {
         let vault = SettingsPageRegistration::lazy(vault);
-        let ordinary = catalog_replacing_vault(self.ordinary.pages(), &vault)?;
+        let ordinary = catalog_replacing_source(self.ordinary.pages(), &vault, &tabs)?;
         let startup_base = self.startup.as_ref().map_or_else(
             || &self.ordinary.pages()[..BUILTIN_PAGES],
             SettingsCatalog::pages,
         );
-        let startup = catalog_replacing_vault(startup_base, &vault)?;
+        let startup = catalog_replacing_source(startup_base, &vault, &tabs)?;
         Ok(Self {
             installed: self.installed.clone(),
             ordinary,
+            tabs,
             startup: Some(startup),
             plugins: self.plugins.clone(),
         })
@@ -154,6 +176,7 @@ impl SettingsPages {
         self.startup.as_ref()
     }
     pub(crate) fn register(&self, workspace: &mut Workspace, themes: ThemeUi) {
+        self.tabs.register(workspace, self.installed.clone());
         register_appearance_commands(workspace, themes, self.installed.clone());
         nocterm_settings_ui::register(workspace, self.ordinary.clone(), self.installed.clone());
         open_on::<DefaultSessionSettings>(workspace, "ssh", &self.ordinary, self.installed.clone());
@@ -268,16 +291,23 @@ pub(crate) fn guest_pages(
     pages.push(SettingsPageRegistration::lazy(plugins_page));
     GuestPages::new(pages, plugins)
 }
-/// The pages without the Vault page, followed by `vault`.
-fn catalog_replacing_vault(
+/// Replace Tabs in place when present and append Vault.
+fn catalog_replacing_source(
     pages: &[SettingsPageRegistration],
     vault: &SettingsPageRegistration,
+    tabs: &TabBar,
 ) -> Result<SettingsCatalog, SettingsCatalogError> {
     SettingsCatalog::new(
         pages
             .iter()
             .filter(|page| page.id() != VAULT_PAGE)
-            .cloned()
+            .map(|page| {
+                if page.id() == "tabs" {
+                    SettingsPageRegistration::lazy(tabs.settings_page())
+                } else {
+                    page.clone()
+                }
+            })
             .chain([vault.clone()])
             .collect(),
         APPEARANCE_PAGE,

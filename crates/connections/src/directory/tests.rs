@@ -7,24 +7,7 @@ use nocterm_session::{Auth, Target};
 use super::*;
 use nocterm_connections_model::profiles::{ProfileId, Recent};
 
-fn profile(name: &str) -> Profile {
-    Profile {
-        description: String::new(),
-        notes: String::new(),
-        options: Default::default(),
-        id: nocterm_connections_model::test_support::profile_id_for(name),
-        name: name.into(),
-        target: Target::new("root", "192.0.2.1", 22),
-        auth: Auth::Auto,
-        group: None,
-        credential: None,
-        launch: None,
-        icon: None,
-        icon_color: None,
-        country: None,
-        jump_hosts: Vec::new(),
-    }
-}
+use crate::test_support::profile;
 
 fn recent(profile: Option<ProfileId>) -> Recent {
     Recent {
