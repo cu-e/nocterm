@@ -7,6 +7,9 @@ pub(super) struct BackgroundSessions {
     entries: Vec<TabEntry>,
 }
 impl BackgroundSessions {
+    pub(super) fn has_open_sessions(&self, cx: &App) -> bool {
+        self.entries.iter().any(|entry| entry.has_open_session(cx))
+    }
     pub(super) fn ids(&self) -> Vec<EntityId> {
         self.entries.iter().map(TabEntry::id).collect()
     }

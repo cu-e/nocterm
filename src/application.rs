@@ -3,13 +3,16 @@
 use std::path::PathBuf;
 
 use gpui_kit::{
-    App,
+    AnyWindowHandle, App, Entity,
+    base::Root,
     component::{WindowExt as _, button::Button, v_flex},
     prelude::*,
 };
 use nocterm_core::Paths;
 use nocterm_store::SettingsHandle;
-use nocterm_workspace::{About, CloseWindow, LogsDirectory, NewWindow, ProfilesDirectory, Quit};
+use nocterm_workspace::{
+    About, CloseWindow, LogsDirectory, NewWindow, ProfilesDirectory, Quit, Workspace,
+};
 
 // release-please's authoritative version file, also used by packaging.
 pub(crate) const VERSION: &str = include_str!("../version.txt");
@@ -28,7 +31,7 @@ pub(crate) fn register(
         cx,
     );
     nocterm_workspace::command_palette::init(cx);
-    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.on_action(|_: &Quit, cx| cx.defer(request_quit));
     cx.on_action(move |_: &NewWindow, cx| {
         let booted = booted.clone();
         cx.defer(move |cx| {
@@ -40,7 +43,17 @@ pub(crate) fn register(
     cx.on_action(|_: &CloseWindow, cx| {
         if let Some(handle) = cx.active_window() {
             cx.defer(move |cx| {
-                let _ = handle.update(cx, |_, window, _| window.remove_window());
+                let workspace = window_workspace(handle, cx);
+                let _ = handle.update(cx, |_, window, cx| {
+                    let close = workspace.is_none_or(|workspace| {
+                        workspace.update(cx, |workspace, cx| {
+                            workspace.should_close_window(window, cx)
+                        })
+                    });
+                    if close {
+                        window.remove_window();
+                    }
+                });
             });
         }
     });
@@ -67,6 +80,40 @@ pub(crate) fn register(
                 });
             });
         }
+    });
+}
+
+fn window_workspace(handle: AnyWindowHandle, cx: &App) -> Option<Entity<Workspace>> {
+    handle
+        .read::<Root, _, _>(cx, |root, cx| {
+            root.read(cx).view().clone().downcast::<Workspace>().ok()
+        })
+        .ok()
+        .flatten()
+}
+
+/// Read window roots only after action dispatch has released the active window.
+fn request_quit(cx: &mut App) {
+    let open = cx.windows().into_iter().find_map(|handle| {
+        let workspace = window_workspace(handle, cx)?;
+        workspace
+            .read(cx)
+            .needs_close_confirmation(cx)
+            .then_some((handle, workspace))
+    });
+    let Some(open) = open else {
+        cx.quit();
+        return;
+    };
+    let (handle, workspace) = cx
+        .active_window()
+        .and_then(|handle| window_workspace(handle, cx).map(|workspace| (handle, workspace)))
+        .unwrap_or(open);
+    let _ = handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        workspace.update(cx, |workspace, cx| {
+            workspace.confirm_quit(window, cx, App::quit)
+        });
     });
 }
 

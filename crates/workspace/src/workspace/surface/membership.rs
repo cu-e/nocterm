@@ -31,6 +31,9 @@ impl SurfaceContent {
     pub(in crate::workspace) fn tabs(&self) -> &tabs::Tabs {
         &self.tabs
     }
+    pub(in crate::workspace) fn has_open_sessions(&self, cx: &App) -> bool {
+        self.tabs.has_open_sessions(cx) || self.background.has_open_sessions(cx)
+    }
     pub(in crate::workspace) fn contains(&self, id: EntityId) -> bool {
         self.tabs.contains(id) || self.background.contains(id)
     }

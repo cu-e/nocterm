@@ -2,7 +2,7 @@ use super::*;
 use crate::{SessionSpec, test_support::SessionProbe};
 use std::io::Write as _;
 
-fn spec(index: usize) -> SessionSpec {
+pub(super) fn spec(index: usize) -> SessionSpec {
     SessionSpec {
         options: Default::default(),
         title: format!("Terminal {index}").into(),

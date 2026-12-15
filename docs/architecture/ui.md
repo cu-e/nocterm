@@ -171,6 +171,12 @@ Immutable observations expose tab identities and native pane order without givin
 callers mutable native entities. Transitions commit membership and subscriptions
 before the shell emits events or changes focus (ADR 0026).
 
+The shell owns the `[confirmations]` settings and the Confirmations page. It asks once
+before closing a workspace or a set of tabs that includes a workspace with open
+sessions. The prompt captures the original surface and tab IDs so cancelling a batch
+leaves all tabs in place. The separate window and quit preference also covers local,
+hidden and off-dock sessions. Both checks read current terminal status on demand.
+
 `WindowSurfaces` retains the outer connection dock. Each workspace is an outer
 `ProjectView` Item containing its own `ProjectSurface` with ordinary terminal tabs,
 splits and background sessions. Both docks use the existing tab engine. Window

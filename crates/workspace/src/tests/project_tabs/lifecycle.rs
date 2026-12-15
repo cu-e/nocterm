@@ -261,3 +261,61 @@ fn source_bound_background_admission_and_promotion_keep_hidden_workspace_focus(
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn closing_all_tabs_checks_hidden_background_sessions_before_closing_any_tab(
+    cx: &mut TestAppContext,
+) {
+    use crate::{TabCloseScope, test_support::SessionProbe};
+    let (window, workspace) = fixture(cx);
+    cx.update_window(window, |_, window, cx| {
+        let (_, surface) = add_project(&workspace, 1, window, cx);
+        let background =
+            SessionProbe::from_app(super::super::tab_projection::spec(1), true, None, cx);
+        surface.add_background_item(background, window, cx).unwrap();
+        let (other, _) = add_project(&workspace, 2, window, cx);
+        let close_all = |window: &mut Window, cx: &mut App| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.close_tabs(other.entity_id(), TabCloseScope::All, window, cx);
+            });
+            window.render_frame(cx);
+        };
+        assert!(workspace.read(cx).needs_close_confirmation(cx));
+        close_all(window, cx);
+        window.click("cancel-session-close", cx);
+        window.render_frame(cx);
+        assert_eq!(workspace.read(cx).items(cx).count(), 2);
+        close_all(window, cx);
+        window.click("confirm-session-close", cx);
+        assert_eq!(workspace.read(cx).items(cx).count(), 0);
+        assert!(!workspace.read(cx).needs_close_confirmation(cx));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn disabling_workspace_warnings_keeps_the_window_warning(cx: &mut TestAppContext) {
+    use crate::{confirmations::CloseSettings, test_support::SessionProbe};
+    let (window, workspace, _) = fixture_with_deps(cx, |layout, cx| {
+        let mut document = nocterm_settings::SettingsDocument::default();
+        document.set(CloseSettings {
+            workspace: false,
+            application: true,
+        });
+        let settings = nocterm_store::SettingsConfig::in_memory(document).install(cx);
+        crate::Deps::new(layout).with_settings(settings)
+    });
+    cx.update_window(window, |_, window, cx| {
+        let (_, surface) = add_project(&workspace, 1, window, cx);
+        let terminal =
+            SessionProbe::from_app(super::super::tab_projection::spec(2), true, None, cx);
+        surface
+            .add_item(surface.selection_receipt(cx), terminal, window, cx)
+            .unwrap();
+        assert!(workspace.read(cx).needs_close_confirmation(cx));
+        workspace.update(cx, |workspace, cx| workspace.close_item(0, window, cx));
+        assert_eq!(workspace.read(cx).items(cx).count(), 0);
+        assert!(!workspace.read(cx).needs_close_confirmation(cx));
+    })
+    .unwrap();
+}

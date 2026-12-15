@@ -1,9 +1,11 @@
 //! Window-local source routing and UI selection; no Item or pane-order mirror.
 use super::*;
+use crate::confirmations::ClosePrompts;
 use gpui_kit::WeakEntity;
 
 pub(in crate::workspace) struct SurfaceWindow {
     owner: ContextWindowReceipt,
+    prompts: ClosePrompts,
     sources: std::cell::RefCell<Vec<WeakEntity<TabSurface>>>,
     generation: Cell<u64>,
     closed: Cell<bool>,
@@ -11,9 +13,16 @@ pub(in crate::workspace) struct SurfaceWindow {
     top_toolbars: Rc<crate::workspace::chrome::TopToolbars>,
 }
 impl SurfaceWindow {
-    pub(in crate::workspace) fn new(owner: ContextWindowReceipt) -> Rc<Self> {
+    pub(in crate::workspace) fn prompts(&self) -> &ClosePrompts {
+        &self.prompts
+    }
+    pub(in crate::workspace) fn new(
+        owner: ContextWindowReceipt,
+        prompts: ClosePrompts,
+    ) -> Rc<Self> {
         Rc::new(Self {
             owner,
+            prompts,
             sources: Default::default(),
             generation: Cell::new(0),
             closed: Cell::new(false),
