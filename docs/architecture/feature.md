@@ -402,6 +402,8 @@ absent; unobservable limits never become a host memory percentage
 The Workspaces page edits the default for private AI chat history. Saved and
 temporary workspace settings can override it or return to the default. Turning
 it off asks for confirmation before deleting private conversations on this device.
+Empty workspaces can switch without a prompt. Saving checks again for new chats
+([ADR 0187](../adr/0187-empty-workspace-history.md)).
 The agent panel receives the effective preference from bootstrap and uses the
 shared General history when disabled. Its terminal seat retains the original
 surface ([ADR 0182](../adr/0182-workspace-chat-history.md)).

@@ -30,6 +30,11 @@ impl FileChatRepository {
     }
 }
 impl WorkspaceHistoryErase for FileChatRepository {
+    fn is_empty(&self, scopes: Vec<ContextId>) -> StorageFuture<bool> {
+        let root = self.root.clone();
+        Box::pin(async move { crate::erase::is_empty(&root, scopes) })
+    }
+
     fn erase(&self, scopes: Vec<ContextId>) -> StorageFuture<()> {
         let root = self.root.clone();
         Box::pin(async move { crate::erase::workspaces(&root, scopes) })

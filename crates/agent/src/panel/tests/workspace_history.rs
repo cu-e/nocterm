@@ -134,3 +134,87 @@ async fn failed_workspace_erasure_does_not_publish_preferences_and_can_be_retrie
         2
     );
 }
+
+#[gpui_kit::test]
+async fn an_empty_history_change_fences_claims_and_never_issues_a_delete(cx: &mut TestAppContext) {
+    use nocterm_agent_runtime::DocumentClaimOutcome;
+    let f = fixture(cx);
+    let scope = ContextId::Project(ProjectId::from_bytes([9; 16]));
+    let runtime = f.installation.installed.runtime().for_scope(scope);
+    let check = f
+        .repository
+        .block_next(StorageOperation::InspectWorkspaceHistory);
+    let published = Rc::new(Cell::new(false));
+    let state = published.clone();
+    let changed = cx.update(|cx| {
+        runtime.if_workspace_history_empty(
+            vec![scope],
+            Some(Box::new(move |_| {
+                state.set(true);
+                gpui_kit::Task::ready(Ok(()))
+            })),
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(!published.get());
+    let claim = |cx: &mut App| {
+        runtime
+            .claim_document("pending".into(), f.workspace.entity_id(), cx)
+            .unwrap()
+    };
+    assert!(matches!(cx.update(claim), DocumentClaimOutcome::Deleted));
+    check.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert!(changed.await.unwrap());
+    assert!(published.get());
+    let owned = cx.update(claim);
+    assert!(matches!(owned, DocumentClaimOutcome::Owned(_)));
+    let reserved = cx.update(|cx| runtime.if_workspace_history_empty(vec![scope], None, cx));
+    assert!(!reserved.await.unwrap());
+    drop(owned);
+    assert!(
+        !f.repository
+            .operations()
+            .contains(&StorageOperation::EraseWorkspaceHistory)
+    );
+}
+
+#[gpui_kit::test]
+async fn unavailable_storage_or_an_unsaved_workspace_draft_prevents_a_silent_switch(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture(cx);
+    let project = ProjectId::from_bytes([10; 16]);
+    let scope = ContextId::Project(project);
+    let runtime = f.installation.installed.runtime().for_scope(scope);
+    let attempt = |cx: &mut App| {
+        runtime.if_workspace_history_empty(
+            vec![scope],
+            Some(Box::new(|_| panic!("history was not empty"))),
+            cx,
+        )
+    };
+    f.repository.fail_next(
+        StorageOperation::InspectWorkspaceHistory,
+        AgentStorageError::Interrupted,
+    );
+    let failed = cx.update(attempt);
+    cx.run_until_parked();
+    assert!(failed.await.is_err());
+    enter(&f, project, cx);
+    new_chat(&f, cx);
+    set_input(&f, "private draft", cx);
+    let protected = cx.update(attempt);
+    cx.run_until_parked();
+    assert!(!protected.await.unwrap());
+    cx.update(|cx| {
+        assert_eq!(f.panel.read(cx).composer_text(cx).as_ref(), "private draft");
+        assert!(!runtime.history_is_clearing(cx));
+    });
+    assert!(
+        !f.repository
+            .operations()
+            .contains(&StorageOperation::EraseWorkspaceHistory)
+    );
+}

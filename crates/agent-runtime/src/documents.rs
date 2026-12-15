@@ -10,7 +10,7 @@ use nocterm_ai::{
     storage::AgentStorageError,
 };
 use nocterm_store::StoreError;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 #[derive(Clone)]
 enum ChatIntent {
@@ -43,7 +43,7 @@ pub(super) struct ChatStore {
     registry: Rc<RefCell<DocumentRegistry>>,
     writer: Entity<publication::Writer>,
     catalog: crate::catalog::Catalog,
-    changing: Option<std::collections::HashSet<ContextId>>,
+    changing: Option<HashSet<ContextId>>,
     admission: crate::history_admission::LocalHistoryAllocations,
 }
 impl ChatStore {
@@ -71,23 +71,49 @@ impl ChatStore {
             .as_ref()
             .is_some_and(|targets| targets.contains(&context))
     }
-    pub(super) fn begin_change(
-        &mut self,
-        scopes: Vec<ContextId>,
-        eraser: Option<Arc<dyn nocterm_ai::storage::WorkspaceHistoryErase>>,
-        cx: &mut Context<Runtime>,
-    ) -> Result<HistoryChange, StoreError> {
+    fn change_targets(&self, scopes: Vec<ContextId>) -> Result<HashSet<ContextId>, StoreError> {
         if self.registry.borrow().closing() {
             return Err(StoreError::Closing);
         }
         if self.changing.is_some() {
             return Err(StoreError::PendingWrites);
         }
-        let targets = nocterm_ai::storage::workspace_history_targets(scopes)
+        Ok(nocterm_ai::storage::workspace_history_targets(scopes)
             .map_err(StoreError::edit)?
             .into_iter()
             .map(ContextId::Project)
-            .collect::<std::collections::HashSet<_>>();
+            .collect())
+    }
+    /// The catalog excludes pending writes and hidden chats. A live reservation
+    /// or any retained save prevents publication without destructive consent.
+    pub(super) fn check_empty(
+        &mut self,
+        scopes: Vec<ContextId>,
+        publishing: bool,
+        cx: &App,
+    ) -> Result<bool, StoreError> {
+        let targets = self.change_targets(scopes)?;
+        if self.registry.borrow().holds_any(&targets) {
+            return Ok(false);
+        }
+        let mut pending = false;
+        self.writer.read(cx).visit_retained_values(|intent| {
+            if let ChatIntent::Save(chat) = intent {
+                pending |= targets.contains(&chat.header.scope);
+            }
+        });
+        if publishing && !pending {
+            self.changing = Some(targets);
+        }
+        Ok(!pending)
+    }
+    pub(super) fn begin_change(
+        &mut self,
+        scopes: Vec<ContextId>,
+        eraser: Option<Arc<dyn nocterm_ai::storage::WorkspaceHistoryErase>>,
+        cx: &mut Context<Runtime>,
+    ) -> Result<HistoryChange, StoreError> {
+        let targets = self.change_targets(scopes)?;
         let pending = if targets.is_empty() {
             None
         } else {

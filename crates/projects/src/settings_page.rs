@@ -1,5 +1,5 @@
 //! Workspace defaults edit the original installed settings through shared checked text receipts.
-use crate::history;
+use crate::history::{self, Consent};
 use gpui_kit::component::{Disableable as _, switch::Switch};
 use gpui_kit::{App, AppContext as _, Context, FocusHandle, Focusable, Window, prelude::*};
 use nocterm_project_model::RootPath;
@@ -52,10 +52,22 @@ impl WorkspacesPage {
     }
     fn toggle(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
         if enabled {
-            self.apply(true, Vec::new(), window, cx);
+            self.apply(true, Vec::new(), Consent::Unconfirmed, window, cx);
             return;
         }
         let targets = history::inherited(&self.installed, cx);
+        if !targets.is_empty() && self.installed.empty_history_check().is_none() {
+            self.confirm(targets, window, cx);
+        } else {
+            self.apply(false, targets, Consent::Unconfirmed, window, cx);
+        }
+    }
+    fn confirm(
+        &self,
+        targets: Vec<nocterm_project_model::ContextId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let page = cx.weak_entity();
         history::confirm(
             format!(
@@ -67,7 +79,7 @@ impl WorkspacesPage {
             cx,
             move |window, cx| {
                 let _ = page.update(cx, |page, cx| {
-                    page.apply(false, targets.clone(), window, cx)
+                    page.apply(false, targets.clone(), Consent::Confirmed, window, cx)
                 });
             },
         );
@@ -76,6 +88,7 @@ impl WorkspacesPage {
         &mut self,
         enabled: bool,
         targets: Vec<nocterm_project_model::ContextId>,
+        consent: Consent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -84,19 +97,21 @@ impl WorkspacesPage {
         }
         self.pending = true;
         cx.notify();
-        let saved = history::change_default(&self.installed, enabled, targets, cx);
+        let saved = history::change_default(&self.installed, enabled, targets.clone(), consent, cx);
         cx.spawn_in(window, async move |page, cx| {
             let result = saved.await;
             let _ = page.update_in(cx, |page, window, cx| {
                 page.pending = false;
-                if let Err(error) = result {
-                    nocterm_ui::notice::error(
+                match result {
+                    Ok(true) => {}
+                    Ok(false) => page.confirm(targets, window, cx),
+                    Err(error) => nocterm_ui::notice::error(
                         window,
                         cx,
                         "workspace-history",
                         "Could not change AI history",
                         error.to_string(),
-                    );
+                    ),
                 }
                 cx.notify();
             });

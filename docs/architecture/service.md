@@ -132,7 +132,11 @@ across windows and accounts, rather than copied from the single-document cap
 not eager memory allocations or an aggregate disk quota.
 
 Chat scope selects document ownership and history. The original workspace
-surface selects the tool seat. On confirmed removal of private history the runtime
+surface selects the tool seat. A silent switch to shared history requires an
+empty local repository across all partitions, no current claims and no retained
+saves. The runtime fences new claims during inspection for publication and
+through the preference write ([ADR 0187](../adr/0187-empty-workspace-history.md)).
+On confirmed removal of private history the runtime
 withdraws the affected claims, fences new ones and orders the local erase through
 the shared document writer before publishing the preference
 ([ADR 0182](../adr/0182-workspace-chat-history.md)). All scopes use the existing local ACP connector, workdir preparation,

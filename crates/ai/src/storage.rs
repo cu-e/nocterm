@@ -133,10 +133,12 @@ pub fn require_local_scope(
     require_chat_scope(expected.context(), actual.context())
 }
 pub type StorageFuture<T> = BoxFuture<'static, Result<T, AgentStorageError>>;
-/// Explicitly erase selected workspaces' local history in every device-local
+/// Check or explicitly erase selected workspaces' local history in every device-local
 /// account partition. Never remove General or send a request to a server.
 /// The caller orders this action against saves. A partial failure can be retried.
 pub trait WorkspaceHistoryErase: Send + Sync {
+    /// Check all partitions, including records omitted by the catalog. No writes.
+    fn is_empty(&self, scopes: Vec<ContextId>) -> StorageFuture<bool>;
     fn erase(&self, scopes: Vec<ContextId>) -> StorageFuture<()>;
 }
 

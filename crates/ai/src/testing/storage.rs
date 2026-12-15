@@ -25,6 +25,7 @@ pub enum StorageOperation {
     Decoded(String),
     Save(String),
     Delete(String),
+    InspectWorkspaceHistory,
     EraseWorkspaceHistory,
 }
 type Release = oneshot::Receiver<Result<(), AgentStorageError>>;
@@ -200,6 +201,26 @@ impl AgentStateRepository for InMemoryAgentRepository {
     }
 }
 impl WorkspaceHistoryErase for InMemoryAgentRepository {
+    fn is_empty(&self, scopes: Vec<history::ContextId>) -> StorageFuture<bool> {
+        let this = self.clone();
+        Box::pin(async move {
+            let projects = workspace_history_targets(scopes)?;
+            if projects.is_empty() {
+                return Ok(true);
+            }
+            this.begin(StorageOperation::InspectWorkspaceHistory)
+                .await?;
+            let state = this
+                .state
+                .lock()
+                .map_err(|_| AgentStorageError::Interrupted)?;
+            Ok(!state.chats.iter().any(|(scope, records)| {
+                matches!(scope.context(), history::ContextId::Project(id) if projects.contains(&id))
+                    && !records.is_empty()
+            }))
+        })
+    }
+
     fn erase(&self, scopes: Vec<history::ContextId>) -> StorageFuture<()> {
         let this = self.clone();
         Box::pin(async move {

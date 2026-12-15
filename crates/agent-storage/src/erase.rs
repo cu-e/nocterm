@@ -1,4 +1,4 @@
-//! Device-local workspace deletion uses the captured project IDs, including
+//! Device-local workspace history inspection and deletion use the captured project IDs, including
 //! records outside the visible catalog and accounts that are currently offline.
 use crate::{
     input::Input,
@@ -11,13 +11,41 @@ use nocterm_ai::{
 use nocterm_session::local_fs::{LocalDirectory, LocalFsError};
 use std::{ffi::OsStr, sync::Arc};
 
+pub(super) fn is_empty(root: &Root, scopes: Vec<ContextId>) -> Result<bool, AgentStorageError> {
+    visit_workspaces(root, scopes, |directory, _, _| {
+        let mut entries = directory.entries()?;
+        while let Some(name) = entries.next()? {
+            if Partition::id(&name).is_some() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    })
+}
+
 pub(super) fn workspaces(root: &Root, scopes: Vec<ContextId>) -> Result<(), AgentStorageError> {
+    visit_workspaces(root, scopes, |directory, scope, key| {
+        erase_records(directory, scope, key)?;
+        Ok(true)
+    })?;
+    Ok(())
+}
+
+// Returning false stops at the first occupied directory. Both operations must
+// address exactly the same partitions, even after changing local accounts.
+type Visit = fn(&dyn LocalDirectory, ContextId, Option<&str>) -> Result<bool, AgentStorageError>;
+
+fn visit_workspaces(
+    root: &Root,
+    scopes: Vec<ContextId>,
+    visit: Visit,
+) -> Result<bool, AgentStorageError> {
     let targets = workspace_history_targets(scopes)?;
     let Some(&first) = targets.first() else {
-        return Ok(());
+        return Ok(true);
     };
     let Some(root) = root.open(false)? else {
-        return Ok(());
+        return Ok(true);
     };
     if !root.identity().is_held() {
         return Err(AgentStorageError::ScopeUnsupported(ContextId::Project(
@@ -30,11 +58,13 @@ pub(super) fn workspaces(root: &Root, scopes: Vec<ContextId>) -> Result<(), Agen
         .collect::<Vec<_>>();
     // Remove older device records first. A failed operation cannot reveal
     // stale history underneath a preferred v3 record.
-    if let Some(old) = held_child(&root, "scoped-v2")? {
-        erase_projects(&old, &projects, None)?;
+    if let Some(old) = held_child(&root, "scoped-v2")?
+        && !visit_projects(&old, &projects, None, visit)?
+    {
+        return Ok(false);
     }
     let Some(current) = held_child(&root, "scoped-v3")? else {
-        return Ok(());
+        return Ok(true);
     };
     let mut keys = current.entries()?;
     while let Some(name) = keys.next()? {
@@ -44,11 +74,12 @@ pub(super) fn workspaces(root: &Root, scopes: Vec<ContextId>) -> Result<(), Agen
                 .bytes()
                 .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             && let Some(environment) = held_child(&current, key)?
+            && !visit_projects(&environment, &projects, Some(key), visit)?
         {
-            erase_projects(&environment, &projects, Some(key))?;
+            return Ok(false);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn held_child(
@@ -63,20 +94,23 @@ fn held_child(
     }
 }
 
-fn erase_projects(
+fn visit_projects(
     parent: &Arc<dyn LocalDirectory>,
     projects: &[(String, ContextId)],
     key: Option<&str>,
-) -> Result<(), AgentStorageError> {
+    visit: Visit,
+) -> Result<bool, AgentStorageError> {
     let Some(bucket) = held_child(parent, "projects")? else {
-        return Ok(());
+        return Ok(true);
     };
     for (name, scope) in projects {
-        if let Some(directory) = held_child(&bucket, name)? {
-            erase_records(directory.as_ref(), *scope, key)?;
+        if let Some(directory) = held_child(&bucket, name)?
+            && !visit(directory.as_ref(), *scope, key)?
+        {
+            return Ok(false);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn erase_records(

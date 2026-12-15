@@ -1,5 +1,7 @@
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ProjectOpenError {
+    #[error("This workspace now has private chats. Confirm before deleting them.")]
+    HistoryNeedsConfirmation,
     #[error("Could not change chat history: {0}")]
     History(#[from] nocterm_store::StoreError),
     #[error(transparent)]
