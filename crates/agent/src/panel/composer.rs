@@ -178,12 +178,7 @@ impl AgentPanel {
             cx,
         );
         let terminal = self.host.sign_in().is_some();
-        let notices = composer_renderer::ComposerRenderer::render_notices(
-            &self.composer,
-            terminal,
-            thread,
-            cx,
-        );
+        let notices = composer_renderer::ComposerRenderer::render_notices(terminal, thread, cx);
         composer_renderer::ComposerRenderer::compose(
             chips,
             input,

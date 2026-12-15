@@ -332,7 +332,7 @@ impl AgentPanel {
         .with_fork_available(true);
         let (row, pending) = EntryRenderer::render(frame, entry, &self.messages, cx);
         for source in pending {
-            preview_operation::PreviewOperation::cached(
+            preview_operation::PreviewOperation::request(
                 &mut self.messages,
                 source,
                 Some(index),

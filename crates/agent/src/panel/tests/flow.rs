@@ -556,6 +556,14 @@ fn pending_image_preparation_blocks_early_submit_and_retains_prompt(cx: &mut Tes
     let (ready, wait) = oneshot::channel();
     let bytes = image_bytes();
     let codec = image_codec();
+    let composer_bounds = |cx: &mut TestAppContext| {
+        queue_layout::settle(&f, cx);
+        cx.update_window(f.handle, |_, window, _| {
+            window.find("agent-composer").bounds()
+        })
+        .unwrap()
+    };
+    let before = composer_bounds(cx);
     cx.update_window(f.handle, |_, window, cx| {
         replace_composer_value(
             f.panel.read(cx).composer_focus(cx),
@@ -581,11 +589,20 @@ fn pending_image_preparation_blocks_early_submit_and_retains_prompt(cx: &mut Tes
         });
     })
     .unwrap();
+    assert_eq!(
+        composer_bounds(cx),
+        before,
+        "preparation must not insert a row"
+    );
     cx.update_window(f.handle, |_, window, cx| window.press("enter", cx))
         .unwrap();
     assert!(f.commands.prompts.lock().unwrap().is_empty());
     ready.send(()).unwrap();
-    cx.run_until_parked();
+    assert_eq!(
+        composer_bounds(cx),
+        before,
+        "one inline chip fits beside the prompt"
+    );
     cx.update(|cx| {
         assert!(!f.panel.read(cx).preparing_images());
         assert_eq!(thread.read(cx).composer().images().len(), 1);

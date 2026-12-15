@@ -1,6 +1,7 @@
 //! Finite thumbnail work retains original list/row generation and installs into MessageList.
 use super::{
     AgentPanel,
+    image_chip::ImageChip,
     image_pipeline::{CompletedPreview, PreviewSource, PreviewTicket},
     message_list::{ActiveListBinding, MessageList},
 };
@@ -19,17 +20,7 @@ enum PreviewWork {
     ),
 }
 impl PreviewOperation {
-    pub(super) fn cached(
-        messages: &mut MessageList,
-        source: PreviewSource,
-        row: Option<usize>,
-        cx: &mut Context<AgentPanel>,
-    ) -> gpui_kit::AnyElement {
-        let key = source.key();
-        Self::request(messages, source, row, cx);
-        super::entries::EntryRenderer::image(messages.preview_state(&key))
-    }
-    fn request(
+    pub(super) fn request(
         messages: &mut MessageList,
         source: PreviewSource,
         row: Option<usize>,
@@ -106,7 +97,7 @@ impl PreviewOperation {
         messages: &mut MessageList,
         thread: &gpui_kit::Entity<crate::thread::AgentThread>,
         cx: &mut Context<AgentPanel>,
-    ) -> Vec<Option<std::sync::Weak<gpui_kit::RenderImage>>> {
+    ) -> Vec<ImageChip> {
         let previews = thread
             .read(cx)
             .composer()
@@ -119,12 +110,7 @@ impl PreviewOperation {
             .map(|source| {
                 let key = source.key();
                 Self::request(messages, source, None, cx);
-                match messages.preview_state(&key) {
-                    Some(super::image_pipeline::PreviewState::Ready(image)) => {
-                        Some(std::sync::Arc::downgrade(image.rendered()))
-                    }
-                    _ => None,
-                }
+                ImageChip::from_preview(messages.preview_state(&key))
             })
             .collect()
     }
@@ -171,7 +157,9 @@ fn queue_image(
             }
             let mut element = panel
                 .update(cx, |panel, cx| {
-                    PreviewOperation::cached(&mut panel.messages, source, None, cx)
+                    let key = source.key();
+                    PreviewOperation::request(&mut panel.messages, source, None, cx);
+                    super::entries::EntryRenderer::image(panel.messages.preview_state(&key))
                 })
                 .ok()?;
             element.layout_as_root(

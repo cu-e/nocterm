@@ -14,6 +14,7 @@ use nocterm_ui::IconName;
 
 use super::{
     AgentPanel,
+    image_chip::ImageChip,
     image_pipeline::PreviewState,
     message_actions::{CopyExtent, MESSAGE_GROUP, MessageCopy, MessageRowActions, escape_markdown},
     widgets::{chat_markdown, chat_markdown_in, disclosure_header, safe_markdown},
@@ -82,24 +83,24 @@ impl EntryRenderer {
             Entry::Thought(text) => Self::thought(row, &frame, text, messages, cx),
             Entry::Tool(call) => Self::tool(row, &frame, call, cx),
             Entry::Content(Content::Image(image)) => {
-                row.child(Self::pending_image(image, messages, &mut pending))
+                row.child(Self::image(Self::preview(image, messages, &mut pending)))
             }
             Entry::Content(_) => row.child("Agent supplied additional content."),
         };
         let row = messages.menu().row(row, frame.index);
         (row.test_support().into_any_element(), pending)
     }
-    fn pending_image(
+    fn preview<'a>(
         image: &nocterm_ai::model::content::Image,
-        messages: &super::message_list::MessageList,
+        messages: &'a super::message_list::MessageList,
         pending: &mut Vec<super::image_pipeline::PreviewSource>,
-    ) -> gpui_kit::AnyElement {
+    ) -> Option<&'a PreviewState> {
         let source = super::image_pipeline::PreviewSource::Encoded(image.data.clone());
         let state = messages.preview_state(&source.key());
         if matches!(state, None | Some(PreviewState::Loading(_))) {
             pending.push(source);
         }
-        Self::image(state)
+        state
     }
     fn user(
         mut row: gpui_kit::Stateful<gpui_kit::Div>,
@@ -134,7 +135,14 @@ impl EntryRenderer {
                     ));
                 }
                 Content::Image(image) => {
-                    bubble = bubble.child(Self::pending_image(image, messages, pending));
+                    let state = Self::preview(image, messages, pending);
+                    bubble = bubble.child(
+                        ImageChip::from_preview(state)
+                            .render(("user-image", part_index), false, cx)
+                            .self_start()
+                            .h_5()
+                            .pr_1(),
+                    );
                 }
                 Content::ResourceReference(link) if nocterm_ai::images::is_picture(part) => {
                     bubble = bubble.child(Self::file(&link.name, IconName::Image, cx));
