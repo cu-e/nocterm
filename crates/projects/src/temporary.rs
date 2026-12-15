@@ -48,6 +48,7 @@ pub(crate) fn create(
         },
         source: ProjectSource::Manual,
         ai_description: String::new(),
+        private_chat_history: None,
         updated: identity.created,
     })?;
     let session = installed.terminals().capture(

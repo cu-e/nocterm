@@ -5,7 +5,8 @@ use nocterm_ai::{
     local_environment::ChatScope,
     storage::{AgentStorageError, require_local_scope},
 };
-use nocterm_session::local_fs::{LocalFsError, LocalSource};
+use nocterm_session::local_fs::{LocalDirectory, LocalFsError, LocalSource};
+use std::ffi::OsStr;
 
 pub(super) struct Input {
     source: Box<dyn LocalSource>,
@@ -17,13 +18,21 @@ impl Input {
         id: &str,
         extension: &str,
     ) -> Result<Self, AgentStorageError> {
-        let source = partition
-            .directory()
-            .open_source(&partition.name(id, extension)?)
-            .map_err(|error| match error {
-                LocalFsError::NotFound(_) => AgentStorageError::NotFound(id.into()),
-                error => error.into(),
-            })?;
+        Self::open_named(
+            partition.directory().as_ref(),
+            &partition.name(id, extension)?,
+            id,
+        )
+    }
+    pub(super) fn open_named(
+        directory: &dyn LocalDirectory,
+        name: &OsStr,
+        id: &str,
+    ) -> Result<Self, AgentStorageError> {
+        let source = directory.open_source(name).map_err(|error| match error {
+            LocalFsError::NotFound(_) => AgentStorageError::NotFound(id.into()),
+            error => error.into(),
+        })?;
         let metadata = source.metadata()?;
         let bytes = metadata.size.ok_or(HistoryCodecError::EncodedLimit)?;
         if bytes > MAX_FILE_BYTES {

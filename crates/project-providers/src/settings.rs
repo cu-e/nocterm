@@ -10,12 +10,15 @@ use serde::{Deserialize, Serialize};
 pub struct WorkspacesSettings {
     /// Absolute POSIX project directory used when a container directory is left empty.
     pub container_directory: String,
+    /// Keep a separate AI history unless the workspace overrides this setting.
+    pub private_chat_history: bool,
 }
 
 impl Default for WorkspacesSettings {
     fn default() -> Self {
         Self {
             container_directory: "/home".into(),
+            private_chat_history: true,
         }
     }
 }
@@ -39,6 +42,7 @@ mod tests {
         assert_eq!(WorkspacesSettings::default().container_directory, "/home");
         let mut custom = WorkspacesSettings {
             container_directory: "/home/team project".into(),
+            ..Default::default()
         };
         custom.sanitize();
         assert_eq!(custom.container_directory, "/home/team project");
@@ -56,6 +60,7 @@ mod tests {
         ] {
             let mut settings = WorkspacesSettings {
                 container_directory: invalid.into(),
+                ..Default::default()
             };
             settings.sanitize();
             assert_eq!(settings.container_directory, "/home", "{invalid:?}");

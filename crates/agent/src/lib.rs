@@ -30,7 +30,8 @@
 //! Settings section: reads ai; its schema belongs to nocterm-ai.
 //! Globals: none.
 //! Invariants: preview cache generations reject stale same-key delivery after clear or chat
-//! changes. Committed outer-surface changes select one scoped roster; async delivery keeps
+//! changes. The installed history policy chooses General or private membership
+//! independently of the original seat. Committed outer-surface changes select one scoped roster; async delivery keeps
 //! its original owner. Accepted hidden forks finish in that original collection without
 //! changing the visible chat. Ordinary terminal operations retain the original surface;
 //! explicitly attached saved servers open into that same terminal collection.
@@ -130,7 +131,7 @@ pub fn register(
 ) -> Result<(), nocterm_workspace::RegistrationError> {
     let owner = cx.entity().downgrade();
     let source = workspace.context_source(cx);
-    let host = match chat_host::ChatHost::new(owner, installed, source) {
+    let host = match chat_host::ChatHost::new(owner, installed, source, cx) {
         Ok(host) => host,
         Err(error) => {
             tracing::warn!(%error, "could not bind agent panel context");

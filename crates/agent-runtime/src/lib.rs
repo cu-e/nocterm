@@ -4,7 +4,7 @@
 //! keyed write admission, typed persistence-failure classification, lazy history
 //! hydration and usage projections.
 //! Does not own: settings storage, history/favorites files, ACP subprocesses or views.
-//! Ports used: AgentConnector, ToolBridge, AgentStateRepository, ChatRepository,
+//! Ports used: AgentConnector, ToolBridge, AgentStateRepository, ChatRepository, WorkspaceHistoryErase,
 //! WorkdirResolver, CommandJobsFactory, explicit SettingsHandle and host-supplied ShutdownCoordinator
 //! at installation.
 //! Ports provided: SessionClient/SessionEvent, HistoryReader, HolderEvent (what windows hold,

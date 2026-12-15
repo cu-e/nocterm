@@ -126,7 +126,9 @@ fn workspace_settings_reject_invalid_literals_and_flush_to_the_original_installa
     let settings = original.installed.settings().clone();
     let (window, page) = cx.update(|cx| {
         gpui_kit::open_window(Default::default(), cx, |window, cx| {
-            cx.new(|cx| crate::settings_page::WorkspacesPage::new(settings.clone(), window, cx))
+            cx.new(|cx| {
+                crate::settings_page::WorkspacesPage::new(original.installed.clone(), window, cx)
+            })
         })
         .unwrap()
     });

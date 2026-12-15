@@ -77,6 +77,22 @@ impl ContextChats {
     pub(super) fn all(&self) -> impl Iterator<Item = &ScopeChats> {
         std::iter::once(&self.selected).chain(self.hidden.values())
     }
+    /// The runtime already withdrew these claims, so releasing resources cannot
+    /// save erased documents, even when an external observer holds the chat.
+    pub(super) fn clear_revoked(&mut self, cx: &mut gpui::App) -> bool {
+        let mut clear = |scope: &mut ScopeChats| {
+            if !scope.host.runtime().history_is_clearing(cx) {
+                return false;
+            }
+            for thread in scope.chats.iter() {
+                thread.update(cx, |thread, cx| thread.release_resources(cx));
+            }
+            scope.chats = ChatList::default();
+            true
+        };
+        self.hidden.retain(|_, scope| !clear(scope));
+        clear(&mut self.selected)
+    }
     pub(super) fn remove_all(&mut self, ids: &[EntityId]) {
         self.selected.chats.remove_admitted(ids);
         self.hidden.retain(|_, scope| {

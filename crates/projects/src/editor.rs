@@ -128,6 +128,7 @@ pub(crate) struct ProjectEditor {
     environment: Option<gpui_kit::Entity<crate::environment::EnvironmentControls>>,
     navigation: WizardNavigation,
     pending: bool,
+    history_default: bool,
     error: Option<ProjectOpenError>,
     dismissed: Arc<AtomicBool>,
     dialog_focus: Option<FocusHandle>,
@@ -151,6 +152,7 @@ impl ProjectEditor {
         }
         subscriptions.push(cx.on_release(|this, cx| this.dismiss(cx)));
         Self {
+            history_default: crate::history::default_enabled(&installed, cx),
             installed,
             controls,
             environment,
@@ -421,6 +423,76 @@ impl ProjectEditor {
                     }),
             )
     }
+    fn history_row(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let choice = self.controls.private_history();
+        let checked = choice.unwrap_or(self.history_default);
+        let hint = if choice.is_none() {
+            "Uses the default in Settings → Workspaces."
+        } else if checked {
+            "Only chats from this workspace appear here."
+        } else {
+            "Uses the shared chat history."
+        };
+        let buttons =
+            h_flex()
+                .gap_2()
+                .when(choice.is_some(), |row| {
+                    row.child(
+                        Button::new("workspace-history-reset")
+                            .ghost()
+                            .small()
+                            .disabled(self.pending)
+                            .label("Use default")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.choose_history(None, window, cx)
+                            })),
+                    )
+                })
+                .child(
+                    gpui_kit::component::switch::Switch::new("workspace-history")
+                        .accessibility_label("Private AI chat history")
+                        .checked(checked)
+                        .disabled(self.pending)
+                        .on_change(cx.listener(|this, value: &bool, window, cx| {
+                            this.choose_history(Some(*value), window, cx);
+                        })),
+                );
+        nocterm_ui::form::row("Private AI chat history", hint, buttons, cx)
+    }
+    fn choose_history(
+        &mut self,
+        choice: Option<bool>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(original) = self.controls.original() else {
+            return;
+        };
+        let enabled = original
+            .private_chat_history()
+            .unwrap_or(self.history_default);
+        if enabled && !choice.unwrap_or(self.history_default) {
+            let editor = cx.weak_entity();
+            crate::history::confirm(
+                format!(
+                    "Saving will stop and permanently delete private AI chats for “{}” on this device. The workspace will use shared history. Chats on the hub are unchanged.",
+                    original.name()
+                ),
+                "Turn off on save",
+                window,
+                cx,
+                move |_, cx| {
+                    let _ = editor.update(cx, |editor, cx| {
+                        editor.controls.set_private_history(choice);
+                        cx.notify();
+                    });
+                },
+            );
+        } else {
+            self.controls.set_private_history(choice);
+            cx.notify();
+        }
+    }
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let creating = self.controls.original().is_none();
         let final_step = !creating || self.navigation.final_step();
@@ -517,6 +589,7 @@ impl Render for ProjectEditor {
                                 self.navigation.current(),
                                 cx,
                             ))
+                            .when(!creating, |view| view.child(self.history_row(cx)))
                             .when_some(self.environment.clone(), |view, environment| {
                                 view.child(environment)
                             }),

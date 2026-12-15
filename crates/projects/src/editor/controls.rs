@@ -24,6 +24,7 @@ use std::rc::Rc;
 
 pub(super) struct ProjectControls {
     original: Option<ProjectDefinition>,
+    private_history: Option<bool>,
     metadata: ProjectMetadata,
     name: Entity<InputState>,
     ai_description: Entity<TextareaState>,
@@ -51,6 +52,7 @@ impl ProjectControls {
             cx.new(|cx| WorkspaceOptions::new(source.clone(), installed.clone(), window, cx));
         Self {
             original: None,
+            private_history: None,
             metadata: ProjectMetadata {
                 id: identity.id,
                 target: None,
@@ -93,6 +95,7 @@ impl ProjectControls {
                 target: Some(original.target().clone()),
                 source: original.source().clone(),
             },
+            private_history: original.private_chat_history(),
             original: Some(original),
             name,
             ai_description,
@@ -256,11 +259,18 @@ impl ProjectControls {
             id: self.metadata.id,
             name: self.name.read(cx).value().trim().to_owned(),
             ai_description: self.ai_description.read(cx).value().trim().to_owned(),
+            private_chat_history: self.private_history,
             target,
             source: self.metadata.source.clone(),
             updated: timestamp,
         }
         .try_into()?)
+    }
+    pub(super) fn private_history(&self) -> Option<bool> {
+        self.private_history
+    }
+    pub(super) fn set_private_history(&mut self, value: Option<bool>) {
+        self.private_history = value
     }
     pub(super) fn render(
         &self,

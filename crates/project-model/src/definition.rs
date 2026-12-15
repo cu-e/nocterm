@@ -168,6 +168,9 @@ pub struct ProjectDraft {
     pub name: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub ai_description: String,
+    /// None follows the installation default, including for existing workspaces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_chat_history: Option<bool>,
     pub target: ProjectTarget,
     pub source: ProjectSource,
     /// Supplied Unix timestamp; the domain never reads a clock.
@@ -188,6 +191,8 @@ struct CurrentDraft {
     name: String,
     #[serde(default)]
     ai_description: String,
+    #[serde(default)]
+    private_chat_history: Option<bool>,
     target: ProjectTarget,
     source: ProjectSource,
     updated: u64,
@@ -217,6 +222,7 @@ impl<'de> Deserialize<'de> for ProjectDraft {
                 id: saved.id,
                 name: saved.name,
                 ai_description: saved.ai_description,
+                private_chat_history: saved.private_chat_history,
                 target: saved.target,
                 source: saved.source,
                 updated: saved.updated,
@@ -225,6 +231,7 @@ impl<'de> Deserialize<'de> for ProjectDraft {
                 id: saved.id,
                 name: saved.name,
                 ai_description: saved.ai_description,
+                private_chat_history: None,
                 target: ProjectTarget::HostFolder {
                     host: saved.host,
                     root: saved.root,
@@ -260,6 +267,10 @@ impl ProjectDefinition {
 
     pub fn ai_description(&self) -> &str {
         &self.0.ai_description
+    }
+
+    pub fn private_chat_history(&self) -> Option<bool> {
+        self.0.private_chat_history
     }
 
     pub fn target(&self) -> &ProjectTarget {

@@ -7,10 +7,13 @@ use nocterm_ui::{LayoutHandle, UiReady};
 use std::{rc::Rc, sync::Arc};
 mod source;
 use crate::hub_access::HubAgentsAccess;
+use nocterm_project_model::{ContextId, ProjectId};
 use source::SourceBinding;
+type PrivateHistory = Rc<dyn Fn(ProjectId, &App) -> bool>;
 #[derive(Clone)]
 pub struct Installed {
     inner: Rc<Installation>,
+    private_history: PrivateHistory,
     source: SourceBinding,
     hubs: Option<HubAgentsAccess>,
 }
@@ -24,6 +27,19 @@ struct Installation {
     _settings_observation: Subscription,
 }
 impl Installed {
+    pub fn with_private_history(
+        mut self,
+        private: impl Fn(ProjectId, &App) -> bool + 'static,
+    ) -> Self {
+        self.private_history = Rc::new(private);
+        self
+    }
+    pub(crate) fn history_context(&self, surface: ContextId, cx: &App) -> ContextId {
+        match surface {
+            ContextId::Project(id) if !(self.private_history)(id, cx) => ContextId::General,
+            _ => surface,
+        }
+    }
     pub fn runtime(&self) -> &runtime::RuntimeHandle {
         self.source.runtime()
     }
@@ -33,6 +49,7 @@ impl Installed {
     ) -> Result<Self, nocterm_ai::storage::AgentStorageError> {
         Ok(Self {
             inner: self.inner.clone(),
+            private_history: self.private_history.clone(),
             hubs: self.hubs.clone(),
             source: SourceBinding::fixed(self.runtime().for_environment(access)?),
         })
@@ -41,6 +58,7 @@ impl Installed {
     pub fn unavailable_account(&self) -> Self {
         Self {
             inner: self.inner.clone(),
+            private_history: self.private_history.clone(),
             hubs: self.hubs.clone(),
             source: SourceBinding::fixed(self.runtime().unavailable_account()),
         }
@@ -51,6 +69,7 @@ impl Installed {
     ) -> Self {
         Self {
             inner: self.inner.clone(),
+            private_history: self.private_history.clone(),
             hubs: self.hubs.clone(),
             source: SourceBinding::account(self.runtime(), factory),
         }
@@ -129,6 +148,7 @@ pub(crate) fn install(
         Installed {
             hubs,
             source: SourceBinding::fixed(runtime.clone()),
+            private_history: Rc::new(|_, _| true),
             inner: Rc::new(Installation {
                 agents,
                 settings,

@@ -3,7 +3,7 @@
 //! and native chat identity/time facts.
 //! Does not own: conversation rules, views, scheduling or shutdown deadlines.
 //! Ports used/provided: injected session LocalFs/LocalDirectory; AI
-//! AgentStateRepository, ChatRepository and
+//! AgentStateRepository, ChatRepository, local-only WorkspaceHistoryErase,
 //! ChatMetadataSource and bounded PreparedChatLoad using core allocation leases.
 //! Settings section: none. Globals: none.
 //! Invariants: (environment, context, ID) selects one held v3 namespace. Bounded
@@ -13,6 +13,7 @@
 //! identities support only old General history.
 mod catalog;
 mod chats;
+mod erase;
 mod input;
 mod metadata;
 mod namespace;

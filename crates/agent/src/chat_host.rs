@@ -22,6 +22,7 @@ impl ChatHost {
         workspace: WeakEntity<Workspace>,
         installed: crate::Installed,
         source: ProjectSurfaceReceipt,
+        cx: &gpui_kit::App,
     ) -> Result<Self, ChatHostError> {
         if source.window().workspace_id() != workspace.entity_id() {
             return Err(ChatHostError::WindowMismatch);
@@ -29,7 +30,7 @@ impl ChatHost {
         let runtime = installed
             .capture_runtime()
             .unwrap_or_else(|_| installed.runtime().unavailable_account())
-            .for_scope(source.context());
+            .for_scope(installed.history_context(source.context(), cx));
         let seat = Rc::new(
             crate::workspace_seat::WorkspaceSeat::new(workspace.clone(), source)
                 .with_runtime(runtime.clone()),
@@ -72,6 +73,7 @@ impl ChatHost {
     pub(crate) fn deps_for_source(
         &self,
         source: ProjectSurfaceReceipt,
+        cx: &gpui_kit::App,
     ) -> Result<ChatDeps, ChatHostError> {
         if source.window().workspace_id() != self.workspace.entity_id() {
             return Err(ChatHostError::WindowMismatch);
@@ -79,7 +81,7 @@ impl ChatHost {
         let runtime = self
             .installed
             .capture_runtime()?
-            .for_scope(source.context());
+            .for_scope(self.installed.history_context(source.context(), cx));
         Ok(ChatDeps::new(
             runtime.clone(),
             self.installed.agents().clone(),

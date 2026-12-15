@@ -11,6 +11,8 @@ use gpui::{EntityId, EventEmitter};
 pub enum HolderEvent {
     /// A window began to hold a chat.
     Changed,
+    /// Drop every retained view of these private documents, including hidden ones.
+    Clearing,
     /// The window holding chat `chat` shows it and comes forward.
     Reveal { chat: EntityId },
     /// Chat `chat` moved to another window: its window stops listing it.
