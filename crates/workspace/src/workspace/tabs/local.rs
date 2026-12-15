@@ -6,7 +6,6 @@ use nocterm_ui::ActiveDesign as _;
 pub(super) struct LocalDockState {
     selected: Option<EntityId>,
     height: Option<Pixels>,
-    header_origin: Rc<Cell<Option<EntityId>>>,
 }
 impl LocalDockState {
     pub(super) fn selected(&self) -> Option<EntityId> {
@@ -22,8 +21,5 @@ impl LocalDockState {
         self.height.unwrap_or_else(|| {
             rems(cx.design().layout.local_terminal_height).to_pixels(window.rem_size())
         })
-    }
-    pub(super) fn header_origin(&self) -> Rc<Cell<Option<EntityId>>> {
-        self.header_origin.clone()
     }
 }

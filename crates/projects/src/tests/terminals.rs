@@ -2,6 +2,8 @@
 use super::{support::*, *};
 use nocterm_workspace::test_support::ProjectTerminalProbe;
 
+mod header;
+
 struct FolderFixture {
     rig: Fixture,
     terminals: ProjectTerminalProbe,
@@ -69,6 +71,39 @@ fn a_saved_folder_opens_one_ordinary_terminal_and_repeated_open_reuses_it(cx: &m
             *definition(1).host_folder().unwrap().1
         );
         assert!(f.terminals.resolutions().is_empty());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn double_clicking_the_free_workspace_header_opens_one_more_folder_terminal(
+    cx: &mut TestAppContext,
+) {
+    let f = FolderFixture::new(cx);
+    f.open(1, cx);
+    cx.update_window(f.rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("project-terminal-free-header", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(f.terminals.attempts().len(), 1);
+    cx.update_window(f.rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.double_click("project-terminal-free-header", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let attempts = f.terminals.attempts();
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0].0.surface(), attempts[1].0.surface());
+    assert_eq!(attempts[0].1, attempts[1].1);
+    cx.update_window(f.rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("local-terminal-new").is_none());
+        let workspace = f.rig.workspace.read(cx);
+        assert_eq!(workspace.items(cx).count(), 2);
+        assert_eq!(workspace.terminals(cx).len(), 2);
     })
     .unwrap();
 }
@@ -667,5 +702,14 @@ fn temporary_workspace_from_tab_retains_source_and_uses_edited_root_for_new_term
     .unwrap();
     assert_eq!(f.terminals.attempts().len(), 2);
     assert_eq!(f.terminals.attempts()[1].1.as_str(), "/srv/changed");
+    cx.run_until_parked();
+    cx.update_window(f.rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.double_click("project-terminal-free-header", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(f.terminals.attempts().len(), 3);
+    assert_eq!(f.terminals.attempts()[2].1.as_str(), "/srv/changed");
     assert!(f.terminals.resolutions().is_empty());
 }

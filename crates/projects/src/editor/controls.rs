@@ -18,7 +18,7 @@ use nocterm_project_model::{
     ProjectDefinition, ProjectDraft, ProjectId, ProjectIdentity, ProjectSource, ProjectTarget,
     RootPath,
 };
-use nocterm_project_providers::{ContainerLocation, ProjectSetupRequest};
+use nocterm_project_providers::ProjectSetupRequest;
 use nocterm_workspace_ports::ProjectCreationSource;
 use std::rc::Rc;
 
@@ -241,17 +241,8 @@ impl ProjectControls {
         let target = match target {
             Some(target) => target,
             None => match self.metadata.target.as_ref() {
-                Some(ProjectTarget::HostFolder { host, .. }) => ProjectTarget::HostFolder {
-                    host: host.clone(),
-                    root: RootPath::parse(self.path.read(cx).value().to_string())?,
-                },
-                Some(target @ ProjectTarget::Provider { .. }) => {
-                    match ContainerLocation::from_target(target) {
-                        Ok(location) => location
-                            .with_root(RootPath::parse(self.path.read(cx).value().to_string())?)
-                            .to_target()?,
-                        Err(_) => target.clone(),
-                    }
+                Some(target) => {
+                    crate::location::edit_root(target, self.path.read(cx).value().to_string())?
                 }
                 None => {
                     return Err(nocterm_project_providers::ProjectSetupError::InvalidInput(

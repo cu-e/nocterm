@@ -6,11 +6,9 @@ pub(super) fn bind(root: Div, cx: &mut Context<TabSurface>) -> Div {
     layout(tabs(root, cx), cx)
 }
 fn tabs(root: Div, cx: &mut Context<TabSurface>) -> Div {
-    root.on_action(cx.listener(|this, _: &NewTab, _, cx| {
+    root.on_action(cx.listener(|this, _: &NewTab, window, cx| {
         cx.stop_propagation();
-        if this.terminal_creation_allowed() {
-            cx.emit(SurfaceEvent::OpenTerminal(this.selection(), None));
-        }
+        this.new_project_terminal(None, window, cx);
     }))
     .on_action(
         cx.listener(|this, _: &CloseTab, window, cx| {
