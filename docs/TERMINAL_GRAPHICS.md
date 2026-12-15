@@ -26,7 +26,9 @@ printf '\033P0;1q"1;1;96;18#1;2;28;76;95!24~-!64~-!96~\033\\\r\n'
 New local terminals set `TERM_PROGRAM=nocterm-kitty-graphics` so clients such
 as [Codex CLI 0.177.3](https://github.com/openai/codex/blob/rust-v0.177.3/codex-rs/tui/src/terminal_capabilities/images.rs#L184-L200)
 can select direct Kitty transfers. The configured `TERM` stays unchanged.
-An explicit session environment takes precedence.
+Nocterm sets `COLORTERM=truecolor`. When a headless launcher uses `TERM=dumb`,
+its `NO_COLOR` flag is cleared for the new PTY. Explicit session environment
+settings take precedence.
 
 Open a new terminal after updating. For an existing POSIX shell or an SSH
 session where the program name is unavailable, try `TERM_PROGRAM=nocterm-kitty-graphics codex`.
