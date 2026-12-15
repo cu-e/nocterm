@@ -92,7 +92,9 @@ fn an_open_session_receives_only_the_choices_it_lacks_in_option_order() {
         ("web".into(), value("on")),
         ("gone".into(), value("x")),
     ]);
-    let requests = requests(&options(), &choices);
+    let requests = requests(&options(), &choices)
+        .map(|(id, value)| (id.clone(), value.clone()))
+        .collect::<Vec<_>>();
     assert_eq!(
         requests,
         [
@@ -104,17 +106,44 @@ fn an_open_session_receives_only_the_choices_it_lacks_in_option_order() {
     for (id, value) in &requests {
         choose(&mut applied, id.as_str(), value);
     }
-    assert!(super::requests(&applied, &choices).is_empty());
+    assert!(super::requests(&applied, &choices).next().is_none());
 }
 
 #[test]
-fn only_model_and_effort_carry_over_to_new_chats() {
+fn every_composer_option_carries_over_but_server_access_is_per_chat() {
     let remembered = options()
         .iter()
         .filter(|option| remembered(option))
         .map(|option| option.id.to_string())
         .collect::<Vec<_>>();
-    assert_eq!(remembered, ["model", "effort"]);
+    assert_eq!(remembered, ["model", "effort", "mode", "web"]);
+}
+
+#[test]
+fn preferences_keep_explicit_agent_choices_separate_from_last_reported_values() {
+    use crate::favorites::{AgentStateFile, ComposerPreference};
+    let mut state: AgentStateFile = toml::from_str("[choices.a]\nmodel = 'opus'").unwrap();
+    state.remember_options("a", &options());
+    state.remember_choice(
+        "a",
+        ComposerPreference::Option("mode".into(), value("auto")),
+    );
+    state.remember_choice(
+        "a",
+        ComposerPreference::Option("web".into(), ConfigValue::Flag(true)),
+    );
+    state.remember_choice("b", ComposerPreference::Mode("code".into()));
+    let mut loaded: AgentStateFile = toml::from_str(&toml::to_string(&state).unwrap()).unwrap();
+    let shown = current(&loaded.preview("a", &loaded.choices("a")));
+    assert_eq!(shown["model"], value("opus"));
+    assert_eq!(shown["mode"], value("auto"));
+    assert_eq!(shown["web"], ConfigValue::Flag(true));
+    assert!(!shown.contains_key("server:1"));
+    assert!(loaded.mode("a").is_none());
+    assert_eq!(loaded.mode("b").unwrap().as_str(), "code");
+    assert!(loaded.choices("b").is_empty());
+    assert!(loaded.remember_options("a", &[]));
+    assert!(loaded.preview("a", &loaded.choices("a")).is_empty());
 }
 
 #[test]

@@ -1,13 +1,16 @@
-//! Feature-owned chat configuration; legacy wire values remain at existing seams.
+//! Per-chat choices and reconciliation with the agent's current session.
 use nocterm_ai::model::commands::AvailableCommand;
-use nocterm_ai::model::controls::{ConfigCategory, ConfigOption, ConfigSetting, Modes};
+use nocterm_ai::model::controls::{
+    ConfigCategory, ConfigChoices, ConfigKind, ConfigOption, ConfigSetting, Modes,
+};
 use nocterm_ai::model::ids::{ConfigId, ModeId, SessionId};
 use nocterm_ai::model::session::{SessionNotice, SessionUpdate};
 pub(in crate::thread) mod operation;
 use nocterm_ai::{
     AgentError,
+    favorites::{AgentStateFile, ComposerPreference},
     session::{SessionPhase, Ticket},
-    session_config::{self, Choices, ConfigValue, StoredOption},
+    session_config::{self, Choices, ConfigValue},
 };
 
 #[derive(Default)]
@@ -29,7 +32,7 @@ struct Reconciliation {
     attempted: Vec<Attempt>,
 }
 enum Attempt {
-    Option(String, ConfigValue),
+    Option(ConfigId, ConfigValue),
     Mode(ModeId),
 }
 pub(super) enum ConfigStep {
@@ -39,18 +42,14 @@ pub(super) enum ConfigStep {
     Stale,
 }
 pub(super) struct ChoiceOutcome {
-    accepted: bool,
     durable_changed: bool,
-    remember: Option<(ConfigOption, ConfigValue)>,
+    remember: Option<ComposerPreference>,
 }
 impl ChoiceOutcome {
-    pub(super) fn accepted(&self) -> bool {
-        self.accepted
-    }
     pub(super) fn durable_changed(&self) -> bool {
         self.durable_changed
     }
-    pub(super) fn remember(self) -> Option<(ConfigOption, ConfigValue)> {
+    pub(super) fn remember(self) -> Option<ComposerPreference> {
         self.remember
     }
 }
@@ -67,6 +66,15 @@ pub(super) struct RestartConfig {
     last_saved_model: Option<String>,
 }
 impl ChatConfig {
+    /// Only a new chat adopts the agent's preferences. An older chat with
+    /// missing settings keeps the defaults its own session reports.
+    pub(super) fn for_new_chat(state: &AgentStateFile, agent: &str) -> Self {
+        Self {
+            choices: state.choices(agent),
+            mode_choice: state.mode(agent).cloned(),
+            ..Self::default()
+        }
+    }
     pub fn options(&self) -> &[ConfigOption] {
         &self.options
     }
@@ -121,45 +129,43 @@ impl ChatConfig {
     pub(super) fn saved_model(&mut self, model: Option<String>) {
         self.last_saved_model = model;
     }
-    pub(super) fn preview(&mut self, mut defaults: Choices, stored: &[StoredOption]) {
-        defaults.extend(std::mem::take(&mut self.choices));
-        self.choices = defaults;
-        self.options = session_config::with_choices(session_config::restore(stored), &self.choices);
+    pub(super) fn preview(&mut self, state: &AgentStateFile, agent: &str) {
+        self.options = state.preview(agent, &self.choices);
     }
-    pub(super) fn choose_option(&mut self, id: &ConfigId, value: &ConfigSetting) -> ChoiceOutcome {
-        let ignored = || ChoiceOutcome {
-            accepted: false,
-            durable_changed: false,
-            remember: None,
-        };
+    pub(super) fn choose_option(
+        &mut self,
+        id: &ConfigId,
+        value: &ConfigSetting,
+    ) -> Option<ChoiceOutcome> {
+        let option = self.options.iter_mut().find(|option| option.id == *id)?;
         let choice = ConfigValue::from_setting(value);
-        let Some(option) = self.options.iter().find(|option| option.id == *id).cloned() else {
-            return ignored();
-        };
-        let mut offered = vec![option.clone()];
-        // choose reports whether the displayed value changes; current is also a valid selection.
-        let current = session_config::current(&offered)
-            .get(&id.to_string())
-            .cloned();
-        if current.as_ref() != Some(&choice)
-            && !session_config::choose(&mut offered, id.as_str(), &choice)
-        {
-            return ignored();
+        if !session_config::choose_value(option, &choice) {
+            return None;
         }
-        session_config::choose(&mut self.options, id.as_str(), &choice);
-        let changed = self.choices.get(&id.to_string()) != Some(&choice);
-        self.choices.insert(id.to_string(), choice.clone());
-        ChoiceOutcome {
-            accepted: true,
-            durable_changed: changed,
-            remember: Some((option, choice)),
-        }
+        let previous = self.choices.insert(id.to_string(), choice.clone());
+        Some(ChoiceOutcome {
+            durable_changed: previous.as_ref() != Some(&choice),
+            remember: session_config::remembered(option)
+                .then(|| ComposerPreference::Option(id.clone(), choice)),
+        })
     }
-    pub(super) fn choose_mode(&mut self, mode: ModeId) -> bool {
-        let changed = self.mode_choice.as_ref() != Some(&mode);
-        self.mode_choice = Some(mode.clone());
-        self.current_mode = Some(mode);
-        changed
+    fn offers_mode(&self, id: &ModeId) -> bool {
+        !self.config_overrides_modes()
+            && self
+                .modes
+                .as_ref()
+                .is_some_and(|modes| modes.choices.iter().any(|mode| &mode.id == id))
+    }
+    pub(super) fn choose_mode(&mut self, mode: &ModeId) -> Option<ChoiceOutcome> {
+        if !self.offers_mode(mode) {
+            return None;
+        }
+        let previous = self.mode_choice.replace(mode.clone());
+        self.current_mode = Some(mode.clone());
+        Some(ChoiceOutcome {
+            durable_changed: previous.as_ref() != Some(mode),
+            remember: Some(ComposerPreference::Mode(mode.clone())),
+        })
     }
     pub(super) fn opening_started(&mut self, ticket: Ticket) {
         self.pending_controls.clear();
@@ -245,9 +251,16 @@ impl ChatConfig {
         let Some(state) = self.reconciliation.as_mut() else {
             return ConfigStep::Stale;
         };
-        if let Some((id, value)) = session_config::requests(&self.options, &self.choices).into_iter().find(|(id, value)| !state.attempted.iter().any(|old| matches!(old, Attempt::Option(was, choice) if *was == *id.as_str() && choice == value))) {
-            state.attempted.push(Attempt::Option(id.to_string(), value.clone()));
-            return ConfigStep::SetOption(id, value);
+        for (id, value) in session_config::requests(&self.options, &self.choices) {
+            if state.attempted.iter().any(
+                |old| matches!(old, Attempt::Option(was, choice) if was == id && choice == value),
+            ) {
+                continue;
+            }
+            state
+                .attempted
+                .push(Attempt::Option(id.clone(), value.clone()));
+            return ConfigStep::SetOption(id.clone(), value.clone());
         }
         if let Some(wanted) = self.pending_mode() {
             let Some(state) = self.reconciliation.as_mut() else {
@@ -265,14 +278,10 @@ impl ChatConfig {
         ConfigStep::Ready
     }
     fn pending_mode(&self) -> Option<ModeId> {
-        if self.config_overrides_modes() {
-            return None;
-        }
         let wanted = self.mode_choice.as_ref()?;
         let modes = self.modes.as_ref()?;
         let current = self.current_mode.as_ref().unwrap_or(&modes.current);
-        (current != wanted && modes.choices.iter().any(|mode| &mode.id == wanted))
-            .then(|| wanted.clone())
+        (current != wanted && self.offers_mode(wanted)).then(|| wanted.clone())
     }
     pub(super) fn accept_option_result(
         &mut self,
@@ -333,7 +342,7 @@ impl ChatConfig {
             .options
             .iter()
             .find(|option| option.category == Some(ConfigCategory::Model))
-            .map(super::config_label)
+            .map(config_label)
             .filter(|model| !model.is_empty());
     }
     pub(super) fn detached(&mut self) {
@@ -374,6 +383,27 @@ impl ChatConfig {
             last_saved_model: saved.last_saved_model,
             ..Self::default()
         };
+    }
+}
+
+pub fn config_label(option: &ConfigOption) -> String {
+    match &option.kind {
+        ConfigKind::Select(select) => {
+            let current = match &select.choices {
+                ConfigChoices::Flat(values) => {
+                    values.iter().find(|value| value.id == select.current)
+                }
+                ConfigChoices::Grouped(groups) => groups
+                    .iter()
+                    .flat_map(|group| &group.choices)
+                    .find(|value| value.id == select.current),
+            };
+            current
+                .map(|value| value.name.clone())
+                .unwrap_or_else(|| select.current.to_string())
+        }
+        ConfigKind::Boolean(true) => "On".into(),
+        ConfigKind::Boolean(false) => "Off".into(),
     }
 }
 

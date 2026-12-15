@@ -4,7 +4,7 @@ use futures::FutureExt as _;
 use gpui::{AnyWindowHandle, App, AppContext as _, Context, EntityId, Window};
 use nocterm_ai::context::{ServerDescriptor, TerminalDescriptor};
 use nocterm_ai::model::auth::AuthFlow;
-use nocterm_ai::model::controls::{ConfigChoices, ConfigKind, ConfigOption};
+use nocterm_ai::model::controls::ConfigOption;
 use nocterm_ai::model::ids::{AuthMethodId, SessionId};
 use nocterm_ai::{
     AgentCommands, AgentInfo, BridgeRegistration, TerminalCall, session::SessionPhase,
@@ -25,7 +25,7 @@ mod config;
 mod notice;
 pub use client_port::client;
 pub use composer::Composer;
-pub use config::ChatConfig;
+pub use config::{ChatConfig, config_label};
 mod approval_inbox;
 mod background_open;
 mod bound_call;
@@ -414,7 +414,7 @@ impl AgentThread {
         allocation: crate::thread::local_payloads::LocalPayloadAllocation,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::from_document(
+        let mut thread = Self::from_document(
             document::ChatDocument::new(
                 chat.header.agent_id.clone(),
                 nocterm_ai::execution_origin::ChatKey::from_header(&chat.header),
@@ -423,7 +423,12 @@ impl AgentThread {
             deps,
             allocation,
             cx,
-        )
+        );
+        thread.config = config::ChatConfig::for_new_chat(
+            thread.deps.runtime().favorites(cx),
+            thread.state.agent_id(),
+        );
+        thread
     }
     pub(crate) fn archived(
         row: nocterm_agent_runtime::CatalogRow,
@@ -768,32 +773,6 @@ impl AgentThread {
                 "Cancellation timed out. The next message reconnects the agent.",
                 cx,
             );
-        }
-    }
-}
-
-pub fn config_label(option: &ConfigOption) -> String {
-    match &option.kind {
-        ConfigKind::Select(select) => {
-            let options = match &select.choices {
-                ConfigChoices::Flat(values) => values.iter().collect::<Vec<_>>(),
-                ConfigChoices::Grouped(groups) => groups
-                    .iter()
-                    .flat_map(|group| group.choices.iter())
-                    .collect(),
-            };
-            options
-                .iter()
-                .find(|value| value.id == select.current)
-                .map(|value| value.name.clone())
-                .unwrap_or_else(|| select.current.to_string())
-        }
-        ConfigKind::Boolean(value) => {
-            if *value {
-                "On".into()
-            } else {
-                "Off".into()
-            }
         }
     }
 }
