@@ -137,3 +137,8 @@ review every metadata hook against its character-writing, row-editing, clearing
 and resize paths, then rerun both suites. Keep the upstream cell-size cap and
 other unit assertions intact. Do not replace the cell lineage with a parallel
 snapshot line counter: snapshots cannot distinguish wraps, redraws or reflow.
+
+Nocterm can place an opaque row marker in a cell's optional extra storage.
+It survives scrolling and reflow, disappears on reset or replacement, and
+has no text or serialized representation. The host owns all image data.
+Remove this patch when upstream exposes equivalent grid-attached markers.
