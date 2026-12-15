@@ -6,7 +6,9 @@ use super::{
         PreviewTicket,
     },
     message_markdown::MessageMarkdown,
+    message_menu::MessageMenu,
     navigation::MessageNavigation,
+    parts::PartKind,
     stream::{REVEAL_INTERVAL, StreamReveal},
 };
 use gpui_kit::{
@@ -34,25 +36,37 @@ pub(super) struct MessageRows {
     count: usize,
     changed: Vec<usize>,
 }
+/// Only the last copied row shows feedback. Replacing it, the transcript
+/// or the active binding drops its timeout.
+struct CopiedRow {
+    index: usize,
+    _timeout: Task<()>,
+}
+
 pub(super) struct MessageList {
     pipeline: ImagePipeline,
     scroller: Entity<MessageScrollerState>,
     reveal: StreamReveal,
     tick: Option<Task<()>>,
+    copied: Option<CopiedRow>,
     row_count: usize,
     navigation: MessageNavigation,
     expanded: HashSet<usize>,
     binding: Option<ActiveListBinding>,
     thread: Option<WeakEntity<crate::thread::AgentThread>>,
     markdown: MessageMarkdown,
+    menu: MessageMenu,
 }
 impl MessageList {
     pub(super) fn new(images: crate::ImageDeps, cx: &mut Context<AgentPanel>) -> Self {
+        let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
         Self {
             pipeline: ImagePipeline::new(images),
-            scroller: cx.new(|cx| MessageScrollerState::new(0, cx)),
+            menu: MessageMenu::new(&scroller, cx),
+            scroller,
             reveal: StreamReveal::default(),
             tick: None,
+            copied: None,
             row_count: 0,
             navigation: MessageNavigation::default(),
             expanded: HashSet::new(),
@@ -77,6 +91,25 @@ impl MessageList {
     }
     pub(super) fn binding(&self) -> Option<ActiveListBinding> {
         self.binding.clone()
+    }
+    pub(super) fn copied(&self, index: usize) -> bool {
+        self.copied.as_ref().is_some_and(|row| row.index == index)
+    }
+    pub(super) fn mark_copied(&mut self, index: usize, cx: &mut Context<AgentPanel>) -> bool {
+        let changed = !self.copied(index);
+        let timer = cx.background_executor().timer(Duration::from_millis(1500));
+        let timeout = cx.spawn(async move |panel, cx| {
+            timer.await;
+            let _ = panel.update(cx, |panel, cx| {
+                panel.messages.copied = None;
+                panel.layout.parts().notify(PartKind::Transcript, cx);
+            });
+        });
+        self.copied = Some(CopiedRow {
+            index,
+            _timeout: timeout,
+        });
+        changed
     }
     pub(super) fn bind_thread(
         &mut self,
@@ -112,6 +145,7 @@ impl MessageList {
     }
     pub(super) fn reset(&mut self, cx: &mut Context<AgentPanel>) {
         self.tick = None;
+        self.copied = None;
         self.reveal = StreamReveal::default();
         self.scroller.update(cx, |list, cx| list.reset(0, cx));
         self.row_count = 0;
@@ -121,6 +155,7 @@ impl MessageList {
         self.binding = None;
         self.thread = None;
         self.markdown.clear();
+        self.menu.reset(cx);
     }
     pub(super) fn observe_rows(
         &mut self,
@@ -135,6 +170,7 @@ impl MessageList {
         let previous = self.row_count;
         self.row_count = entries.len();
         let changed = if replaced {
+            self.copied = None;
             self.navigation.clear();
             self.navigation.observe(chat, entries, &[]);
             self.tick = None;
@@ -259,7 +295,7 @@ impl MessageList {
         update: super::message_markdown::MarkdownUpdate,
         cx: &mut Context<AgentPanel>,
     ) {
-        self.markdown.prepare(row, update, cx);
+        self.markdown.prepare(row, update, &self.menu, cx);
     }
     pub(super) fn markdown(&self, row: usize) -> Option<&Entity<TextViewState>> {
         self.markdown.state(row)
@@ -317,6 +353,12 @@ impl MessageList {
             self.scroller.clone(),
             cx.processor(|panel, index, _, cx| panel.render_entry(index, cx)),
         )
+    }
+    pub(super) fn menu(&self) -> &MessageMenu {
+        &self.menu
+    }
+    pub(super) fn anchors(&self) -> &MessageNavigation {
+        &self.navigation
     }
     pub(super) fn navigate(&self, first: bool, cx: &mut Context<AgentPanel>) {
         let top = self.scroller.read(cx).logical_scroll_top();

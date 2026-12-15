@@ -1,4 +1,4 @@
-//! User-message anchors stay independent of virtual row heights and tail following.
+//! User and response anchors stay independent of virtual row heights and tail following.
 use super::AgentPanel;
 use gpui_kit::{
     AnyElement, Context, EntityId, ListOffset, TestSupportExt as _,
@@ -18,6 +18,7 @@ pub(super) struct MessageNavigation {
     owner: Option<EntityId>,
     known_rows: usize,
     anchors: Vec<usize>,
+    responses: Vec<usize>,
     #[cfg(test)]
     inspections: usize,
 }
@@ -38,8 +39,12 @@ impl MessageNavigation {
         }
         let known = self.known_rows;
         for (index, entry) in entries.iter().enumerate().skip(known) {
-            if self.is_user_message(entry) {
+            let (user, response) = self.classify(entry);
+            if user {
                 self.anchors.push(index);
+            }
+            if response {
+                self.responses.push(index);
             }
         }
         for &index in dirty {
@@ -49,24 +54,56 @@ impl MessageNavigation {
             let Some(entry) = entries.get(index) else {
                 continue;
             };
-            let message = self.is_user_message(entry);
-            match (self.anchors.binary_search(&index), message) {
-                (Ok(position), false) => {
-                    self.anchors.remove(position);
-                }
-                (Err(position), true) => self.anchors.insert(position, index),
-                _ => {}
-            }
+            let (user, response) = self.classify(entry);
+            Self::refresh(&mut self.anchors, index, user);
+            Self::refresh(&mut self.responses, index, response);
         }
         self.known_rows = entries.len();
     }
 
-    fn is_user_message(&mut self, entry: &Entry) -> bool {
+    fn refresh(rows: &mut Vec<usize>, index: usize, present: bool) {
+        match (rows.binary_search(&index), present) {
+            (Ok(position), false) => {
+                rows.remove(position);
+            }
+            (Err(position), true) => rows.insert(position, index),
+            _ => {}
+        }
+    }
+
+    fn classify(&mut self, entry: &Entry) -> (bool, bool) {
         #[cfg(test)]
         {
             self.inspections += 1;
         }
-        matches!(entry, Entry::User(_))
+        (
+            matches!(entry, Entry::User(_)),
+            matches!(entry, Entry::Agent(_)),
+        )
+    }
+
+    pub(super) fn previous_response(&self, before: usize) -> Option<usize> {
+        let end = self.responses.partition_point(|&row| row < before);
+        self.responses[..end].last().copied()
+    }
+
+    /// Reasoning, tool calls and attachments belong to their own turn. Never
+    /// offer to copy an unrelated response while this turn is still in progress.
+    pub(super) fn response_for(&self, row: usize) -> Option<usize> {
+        let turn = self.anchors.partition_point(|&anchor| anchor <= row);
+        let start = turn.checked_sub(1).map_or(0, |i| self.anchors[i]);
+        let end = self.anchors.get(turn).copied().unwrap_or(self.known_rows);
+        let next = self.responses.partition_point(|&response| response < row);
+        self.responses
+            .get(next)
+            .copied()
+            .filter(|&i| i < end)
+            .or_else(|| {
+                self.responses[..next]
+                    .last()
+                    .copied()
+                    .filter(|&i| i >= start)
+            })
     }
 
     pub(super) fn previous(&self, top: ListOffset) -> Option<usize> {
@@ -93,6 +130,7 @@ impl NavigationRenderer {
                 .id("agent-message-navigation")
                 .test_support()
                 .absolute()
+                .block_mouse_except_scroll()
                 .right_3()
                 .bottom(rems(1.))
                 .px_1()

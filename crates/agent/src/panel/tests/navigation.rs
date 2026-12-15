@@ -5,6 +5,8 @@ use nocterm_ai::model::session::{SessionNotice, SessionUpdate};
 use nocterm_ai::model::tools::ToolRecord;
 use nocterm_ai::thread::Entry;
 
+mod menu;
+
 #[gpui_kit::test]
 fn borrowed_local_rows_keep_their_copy_and_fork_actions(cx: &mut TestAppContext) {
     let f = fixture(cx);
@@ -368,10 +370,12 @@ fn navigation_pill_fits_narrow_chat_in_both_themes_and_keeps_rows_virtual(cx: &m
             assert!(pill.top() >= transcript.top());
             assert!(pill.bottom() < transcript.bottom());
             assert!(pill.size.width <= px(44.));
+            let row = window.find(("agent-entry", 5usize)).bounds();
             let user = window.find(("agent-user-bubble", 5usize)).bounds();
+            assert!((row.right() - transcript.right()).abs() <= px(1.));
             assert!(
-                user.right() <= pill.left() - px(4.),
-                "navigation overlaps readable message content"
+                (user.right() - pill.right()).abs() <= px(1.),
+                "floating navigation must not reserve a gutter in message rows"
             );
             let latest = window
                 .find((

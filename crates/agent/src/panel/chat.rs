@@ -275,7 +275,13 @@ impl AgentPanel {
             .size_full()
             .min_h_0()
             .min_w_0()
-            .child(TranscriptView::area(scroller, navigation, overlay, cx))
+            .child(TranscriptView::area(
+                scroller,
+                navigation,
+                overlay,
+                &self.messages,
+                cx,
+            ))
             .children(plan)
             .into_any_element()
     }
