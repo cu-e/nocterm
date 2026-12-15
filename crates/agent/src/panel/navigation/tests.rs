@@ -133,3 +133,27 @@ fn truncate_chat_switch_clear_empty_and_tools_only_reset_targets() {
     assert!(navigation.owner.is_none());
     assert_eq!(navigation.known_rows, 0);
 }
+
+#[test]
+fn response_navigation_tracks_dirty_rows_and_copy_stays_within_the_turn() {
+    let mut entries = mixed();
+    let mut navigation = MessageNavigation::default();
+    navigation.observe(1.into(), &entries, &[]);
+    assert_eq!(navigation.response_for(2), Some(4));
+    assert_eq!(navigation.response_for(5), Some(4));
+    assert_eq!(navigation.response_for(6), None);
+    assert_eq!(navigation.previous_response(4), None);
+    entries[3] = Entry::Agent("first response".into());
+    entries.push(Entry::Agent("last response".into()));
+    navigation.observe(1.into(), &entries, &[3, 3]);
+    assert_eq!(navigation.previous_response(4), Some(3));
+    assert_eq!(navigation.previous_response(7), Some(4));
+    assert_eq!(navigation.response_for(6), Some(7));
+    entries[4] = Entry::Thought("reasoning".into());
+    navigation.observe(1.into(), &entries, &[4]);
+    assert_eq!(navigation.previous_response(7), Some(3));
+    assert_eq!(navigation.response_for(5), Some(3));
+    navigation.observe(2.into(), &mixed(), &[]);
+    assert_eq!(navigation.previous_response(7), Some(4));
+    assert_eq!(navigation.response_for(6), None);
+}
