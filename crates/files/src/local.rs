@@ -54,6 +54,7 @@ mod tests {
                 name: name.clone(),
                 kind: EntryKind::File,
                 is_symlink: false,
+                completion_directory: false,
             }],
         });
         let entry = &result.entries()[0];

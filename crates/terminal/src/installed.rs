@@ -3,6 +3,7 @@ use crate::credentials::CredentialAssociationError;
 use gpui_kit::{App, Task};
 use nocterm_project_providers::LocalTransportFactory;
 use nocterm_session::{CredentialId, CredentialStore, ShellLaunch, Transport};
+use nocterm_ui::directory::DirectoryRead;
 use nocterm_workspace::SessionSpec;
 use std::sync::Arc;
 
@@ -128,6 +129,7 @@ impl CredentialProvider {
 
 pub struct Deps {
     remote: Arc<dyn Transport>,
+    local_directories: Option<Arc<dyn DirectoryRead>>,
     graphics: Option<crate::element::GraphicWork>,
     local: LocalSessions,
     credentials: Option<CredentialProvider>,
@@ -139,6 +141,7 @@ impl Deps {
     pub fn new(remote: Arc<dyn Transport>, local: LocalSessions) -> Self {
         Self {
             remote,
+            local_directories: None,
             graphics: None,
             local,
             credentials: None,
@@ -146,6 +149,10 @@ impl Deps {
             containers: None,
             workspace_sessions: None,
         }
+    }
+    pub fn with_local_directories(mut self, reader: Arc<dyn DirectoryRead>) -> Self {
+        self.local_directories = Some(reader);
+        self
     }
     pub fn with_graphic_decoder(
         mut self,
@@ -179,6 +186,7 @@ impl Deps {
     pub(crate) fn install(self, settings: nocterm_store::SettingsHandle) -> Installed {
         Installed(Arc::new(InstalledDeps {
             remote: self.remote,
+            local_directories: self.local_directories,
             graphics: self.graphics,
             local: self.local,
             credentials: self.credentials,
@@ -193,6 +201,7 @@ impl Deps {
 #[derive(Clone)]
 struct InstalledDeps {
     remote: Arc<dyn Transport>,
+    local_directories: Option<Arc<dyn DirectoryRead>>,
     graphics: Option<crate::element::GraphicWork>,
     local: LocalSessions,
     credentials: Option<CredentialProvider>,
@@ -205,6 +214,10 @@ struct InstalledDeps {
 #[derive(Clone)]
 pub struct Installed(Arc<InstalledDeps>);
 impl Installed {
+    /// Path suggestions for settings concerning this computer.
+    pub fn local_directories(&self) -> Option<Arc<dyn DirectoryRead>> {
+        self.0.local_directories.clone()
+    }
     pub(crate) fn graphic_decoder(&self) -> Option<crate::element::GraphicWork> {
         self.0.graphics.clone()
     }

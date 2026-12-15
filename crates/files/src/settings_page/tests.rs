@@ -72,6 +72,58 @@ fn settings_window(
     .unwrap()
 }
 
+#[cfg(unix)]
+#[gpui_kit::test]
+fn local_editor_executable_can_be_chosen_with_tab(cx: &mut TestAppContext) {
+    use nocterm_explorer::testing::MemoryDirectoryReader;
+    use nocterm_session::testing::InMemoryFs;
+    use std::path::Path;
+
+    let fs = Arc::new(InMemoryFs::default());
+    fs.seed_native_directory(Path::new("/tools")).unwrap();
+    fs.seed_native_file(Path::new("/tools/edit"), vec![])
+        .unwrap();
+    let settings = cx.update(|cx| SettingsConfig::in_memory(Default::default()).install(cx));
+    let (_page, window) = cx.add_window_view(|window, cx| {
+        gpui_kit::init(cx);
+        nocterm_ui::directory::install_bindings(cx);
+        let ready = nocterm_ui::init(nocterm_ui::DesignTokens::builtin(), settings.clone(), cx);
+        ready.settings().register::<ExplorerSettings>(cx);
+        ExplorerPage::new(settings.clone(), window, cx)
+            .with_local_directories(Arc::new(MemoryDirectoryReader::local(fs)))
+    });
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        window.click("explorer-local-program", cx);
+        window.press("ctrl-a", cx);
+        window.input("/tools/ed", cx);
+        window.press("tab", cx);
+    });
+    window.run_until_parked();
+    window.update(|window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("path-suggestion", 0usize)).label(),
+            Some("edit")
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("explorer-local-program").value(),
+            Some("/tools/edit")
+        );
+        assert!(window.try_find(("path-suggestion", 0usize)).is_none());
+        window.press("enter", cx);
+    });
+    window.run_until_parked();
+    window.update(|_, cx| {
+        assert_eq!(
+            settings.setting::<ExplorerSettings>(cx).open.local.program,
+            "/tools/edit"
+        );
+    });
+}
+
 #[gpui_kit::test]
 fn shared_explorer_pages_keep_policy_after_unrelated_owner_and_source_window_close(
     cx: &mut TestAppContext,

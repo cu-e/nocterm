@@ -60,6 +60,7 @@ pub(crate) fn edit(
     window: &mut Window,
     cx: &mut App,
 ) {
+    let reader = crate::context::settings_reader(&definition, &installed, &workspace, cx);
     let environment = cx.new(|cx| {
         crate::environment::EnvironmentControls::new(
             installed.clone(),
@@ -71,7 +72,7 @@ pub(crate) fn edit(
     });
     show(
         installed,
-        ProjectControls::edit(definition, window, cx),
+        ProjectControls::edit(definition, reader, window, cx),
         Some(environment),
         false,
         window,

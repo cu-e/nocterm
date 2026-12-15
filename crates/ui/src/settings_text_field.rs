@@ -1,5 +1,6 @@
 //! A native text setting retains literal drafts until its original checked receipt resolves.
-use std::{rc::Rc, time::Duration};
+use crate::directory::{CompletionKind, DirectoryRead, PathInput};
+use std::{rc::Rc, sync::Arc, time::Duration};
 
 use futures::FutureExt as _;
 use gpui_kit::{
@@ -91,6 +92,25 @@ impl SettingsTextField {
         self.0.clone().into_any_element()
     }
 
+    /// Attach suggestions to the original input. Only an accepted suggestion
+    /// edits the native draft and goes through the usual checked receipt.
+    pub fn complete_paths(
+        &self,
+        reader: Arc<dyn DirectoryRead>,
+        kind: CompletionKind,
+        window: &Window,
+        cx: &mut App,
+    ) {
+        self.0.update(cx, |this, cx| {
+            let id = this.id.clone();
+            this.path = Some(cx.new(|cx| {
+                PathInput::field(this.input.clone(), None, reader, window, cx)
+                    .completion_kind(kind)
+                    .configure_input(move |input, _| input.id(id.clone()).small())
+            }));
+        });
+    }
+
     pub fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.0.read(cx).focus_handle(cx)
     }
@@ -128,6 +148,7 @@ impl SettingsTextField {
 
 struct TextField {
     input: Entity<InputState>,
+    path: Option<Entity<PathInput>>,
     settings: SettingsHandle,
     bindings: Bindings,
     confirmed: String,
@@ -163,6 +184,7 @@ impl TextField {
         });
         Self {
             input,
+            path: None,
             settings,
             bindings,
             confirmed,
@@ -321,7 +343,13 @@ impl Focusable for TextField {
 
 impl Render for TextField {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        Input::new(&self.input).id(self.id.clone()).small()
+        match &self.path {
+            Some(path) => path.clone().into_any_element(),
+            None => Input::new(&self.input)
+                .id(self.id.clone())
+                .small()
+                .into_any_element(),
+        }
     }
 }
 

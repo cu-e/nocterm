@@ -4,10 +4,14 @@ use super::{
     AgentSettingsPage, AiPage,
     field::{FieldError, environment, json, optional, string_list},
 };
-use gpui_kit::{AppContext as _, Context, Window, component::input::InputState};
+use gpui_kit::{
+    AppContext as _, Context, Window,
+    component::{Sizable as _, input::InputState},
+};
 use nocterm_ai::{
     AgentCatalog, AgentServerSettings, AiSettings, sandbox::SandboxProbe, validate_agent,
 };
+use nocterm_ui::directory::{CompletionKind, PathInput};
 use std::collections::BTreeSet;
 impl AiPage {
     pub(super) fn new(probe: std::sync::Arc<dyn SandboxProbe>, cx: &mut gpui_kit::App) -> Self {
@@ -18,6 +22,7 @@ impl AiPage {
             list: super::listing::AgentList::new(cx),
             new_id: None,
             new_command: None,
+            new_command_path: None,
             add_error: None,
             error: None,
             sandbox: None,
@@ -48,6 +53,7 @@ pub(super) fn add_fields(
 ) {
     view.add_field(
         "ai.working_directory",
+        Some(CompletionKind::Directories),
         |s: &AiSettings| s.working_directory.clone().unwrap_or_default(),
         |s: &mut AiSettings, text| {
             let path = optional(text);
@@ -63,9 +69,22 @@ pub(super) fn add_fields(
         cx,
     );
     view.ai.new_id = Some(cx.new(|cx| InputState::new(window, cx).placeholder("Id, e.g. gemini")));
-    view.ai.new_command = Some(
-        cx.new(|cx| InputState::new(window, cx).placeholder("Executable, e.g. /usr/bin/gemini")),
-    );
+    let command =
+        cx.new(|cx| InputState::new(window, cx).placeholder("Executable, e.g. /usr/bin/gemini"));
+    view.ai.new_command_path = view.reader.as_ref().map(|reader| {
+        let settings = view.settings().clone();
+        cx.new(|cx| {
+            PathInput::field(command.clone(), None, reader.clone(), window, cx)
+                .files()
+                .configure_input(move |input, cx| {
+                    input
+                        .id("ai-new-command")
+                        .small()
+                        .disabled(!settings.setting::<AiSettings>(cx).enabled)
+                })
+        })
+    });
+    view.ai.new_command = Some(command);
     view.ai.sandbox = Some(view.ai.probe.availability());
     sync(view, window, cx);
 }
@@ -183,6 +202,7 @@ fn agent_fields(
         let catalog = view.agents().catalog().clone();
         view.add_field(
             format!("agent.{id}.{name}"),
+            (name == "command").then_some(CompletionKind::Paths),
             move |s: &AiSettings| match s.agents.get(&read_id) {
                 Some(agent) => get(agent),
                 None => get(&AgentServerSettings::default()),

@@ -5,18 +5,44 @@ pub use error::DirectoryError;
 use futures::future::BoxFuture;
 use nocterm_session::{
     DirEntry, EntryKind, RemoteFs,
-    local_fs::{CancelFlag, LocalEntries},
+    local_fs::{BrowsePurpose, CancelFlag, LocalEntries},
 };
 pub use path::{Candidate, Cycle, Directory, PathError, Query, query, resolve};
 use std::sync::Arc;
 
 pub type DirectoryFuture<T> = BoxFuture<'static, Result<T, DirectoryError>>;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompletionKind {
+    #[default]
+    Directories,
+    Paths,
+}
+
+impl From<CompletionKind> for BrowsePurpose {
+    fn from(kind: CompletionKind) -> Self {
+        match kind {
+            CompletionKind::Directories => Self::DirectoryCompletion,
+            CompletionKind::Paths => Self::PathCompletion,
+        }
+    }
+}
+
 /// A captured filesystem source. Futures may block: poll on a background executor.
-/// `list` must actually read the directory, reporting permission and type errors.
+/// Both modes must actually read the directory, reporting permission and type errors.
 pub trait DirectoryRead: Send + Sync + 'static {
+    /// Parse an absolute path using the source's native or POSIX syntax without I/O.
+    fn absolute(&self, path: &str) -> Option<Directory>;
     fn home(&self) -> DirectoryFuture<Directory>;
-    fn list(&self, directory: Directory, cancel: CancelFlag) -> DirectoryFuture<DirectoryListing>;
+    fn list(&self, directory: Directory, cancel: CancelFlag) -> DirectoryFuture<DirectoryListing> {
+        self.completions(directory, cancel, CompletionKind::Directories)
+    }
+    fn completions(
+        &self,
+        directory: Directory,
+        cancel: CancelFlag,
+        kind: CompletionKind,
+    ) -> DirectoryFuture<DirectoryListing>;
 }
 
 /// Composition supplies source adapters; views never select a native implementation.
@@ -35,11 +61,15 @@ impl DirectoryListing {
         let candidates = listing
             .entries
             .into_iter()
-            .filter_map(|entry| entry.name.into_string().ok())
-            .filter(|name| valid_name(name, true))
-            .map(|name| Candidate {
-                name,
-                directory: true,
+            .filter(|entry| {
+                entry.completion_directory || entry.kind == EntryKind::File || entry.is_symlink
+            })
+            .filter_map(|entry| {
+                let name = entry.name.into_string().ok()?;
+                valid_name(&name, true).then_some(Candidate {
+                    name,
+                    directory: entry.completion_directory,
+                })
             })
             .collect();
         Self {
@@ -47,7 +77,11 @@ impl DirectoryListing {
             candidates,
         }
     }
-    pub fn remote(directory: String, entries: Vec<DirEntry>) -> Result<Self, DirectoryError> {
+    pub fn remote(
+        directory: String,
+        entries: Vec<DirEntry>,
+        kind: CompletionKind,
+    ) -> Result<Self, DirectoryError> {
         if entries.len() > 100_000
             || entries.iter().map(|entry| entry.name.len()).sum::<usize>() > 8 * 1024 * 1024
         {
@@ -55,10 +89,14 @@ impl DirectoryListing {
         }
         let candidates = entries
             .into_iter()
-            .filter(|entry| entry.kind == EntryKind::Directory && valid_name(&entry.name, false))
+            .filter(|entry| {
+                (entry.kind == EntryKind::Directory
+                    || kind == CompletionKind::Paths && entry.kind == EntryKind::File)
+                    && valid_name(&entry.name, false)
+            })
             .map(|entry| Candidate {
                 name: entry.name,
-                directory: true,
+                directory: entry.kind == EntryKind::Directory,
             })
             .collect();
         Ok(Self {
@@ -68,7 +106,13 @@ impl DirectoryListing {
     }
 }
 fn sorted(mut candidates: Vec<Candidate>) -> Vec<Candidate> {
-    candidates.sort_by_cached_key(|entry| (entry.name.to_lowercase(), entry.name.clone()));
+    candidates.sort_by_cached_key(|entry| {
+        (
+            !entry.directory,
+            entry.name.to_lowercase(),
+            entry.name.clone(),
+        )
+    });
     candidates
 }
 pub fn valid_name(name: &str, local: bool) -> bool {
@@ -80,6 +124,14 @@ pub fn valid_name(name: &str, local: bool) -> bool {
         && !name.chars().any(char::is_control)
 }
 impl Directory {
+    pub fn local_absolute(path: &str) -> Option<Self> {
+        std::path::Path::new(path)
+            .is_absolute()
+            .then(|| Self::Local(path.into()))
+    }
+    pub fn remote_absolute(path: &str) -> Option<Self> {
+        path.starts_with('/').then(|| Self::Remote(path.into()))
+    }
     /// A display value cannot replace a native non-UTF8 path's identity.
     pub fn text(&self) -> Option<&str> {
         match self {

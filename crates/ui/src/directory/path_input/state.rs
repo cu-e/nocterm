@@ -1,5 +1,5 @@
 //! Location, editor navigation and completion each own their transitions.
-use super::{Candidate, Cycle, Directory, NavigationMode, Query};
+use super::{Candidate, CompletionKind, Cycle, Directory, NavigationMode, Query};
 use gpui_kit::Task;
 use nocterm_explorer::directory::DirectoryRead;
 use nocterm_session::local_fs::CancelFlag;
@@ -29,6 +29,9 @@ impl LocationState {
     }
     pub(super) fn directory(&self) -> Option<&Directory> {
         self.directory.as_ref()
+    }
+    pub(super) fn remember_home(&mut self, home: Directory) {
+        self.home = Some(home);
     }
     pub(super) fn home(&self) -> Option<&Directory> {
         self.home.as_ref()
@@ -126,12 +129,22 @@ impl NavigationState {
 pub(super) struct CompletionState {
     generation: u64,
     cycle: Option<Cycle>,
-    cache: Option<(Directory, Vec<Candidate>)>,
-    pending: Option<(Query, i64)>,
+    cache: Option<(Directory, Arc<[Candidate]>)>,
+    pending: Option<i64>,
+    kind: CompletionKind,
     cancel: CancelFlag,
     task: Option<Task<()>>,
 }
 impl CompletionState {
+    pub(super) fn set_kind(&mut self, kind: CompletionKind) {
+        if self.kind != kind {
+            self.invalidate(true);
+            self.kind = kind;
+        }
+    }
+    pub(super) fn kind(&self) -> CompletionKind {
+        self.kind
+    }
     pub(super) fn generation(&self) -> u64 {
         self.generation
     }
@@ -168,7 +181,7 @@ impl CompletionState {
         false
     }
     pub(super) fn adjust_pending(&mut self, reverse: bool) -> bool {
-        let Some((_, position)) = &mut self.pending else {
+        let Some(position) = &mut self.pending else {
             return false;
         };
         *position = position.saturating_add(if reverse { -1 } else { 1 });
@@ -178,25 +191,26 @@ impl CompletionState {
         if let Some((directory, entries)) = &self.cache
             && directory == &query.directory
         {
-            self.cycle = Some(Cycle::new(query, entries));
+            self.cycle = Some(Cycle::matching(query, entries.clone(), self.kind));
             Ok(())
         } else {
             Err(query)
         }
     }
-    pub(super) fn begin(&mut self, query: Query, reverse: bool) -> (u64, CancelFlag) {
+    pub(super) fn begin(&mut self, reverse: bool) -> (u64, CancelFlag) {
         self.generation = self.generation.wrapping_add(1);
         self.cancel = CancelFlag::default();
-        self.pending = Some((query, if reverse { -1 } else { 0 }));
+        self.pending = Some(if reverse { -1 } else { 0 });
         (self.generation, self.cancel.clone())
     }
     pub(super) fn own_task(&mut self, task: Task<()>) {
         self.task = Some(task);
     }
-    pub(super) fn loaded(&mut self, entries: Vec<Candidate>) -> Option<String> {
-        let (query, position) = self.pending.take()?;
-        self.cache = Some((query.directory.clone(), entries.clone()));
-        let mut cycle = Cycle::new(query, &entries);
+    pub(super) fn loaded(&mut self, query: Query, entries: Arc<[Candidate]>) -> Option<String> {
+        let position = self.pending.take()?;
+        let directory = query.directory.clone();
+        let mut cycle = Cycle::matching(query, entries.clone(), self.kind);
+        self.cache = Some((directory, entries));
         let value = if cycle.candidate_count() == 0 {
             None
         } else {

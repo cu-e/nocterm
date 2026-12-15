@@ -144,6 +144,65 @@ fn no_error(window: AnyWindowHandle, cx: &mut TestAppContext) {
     .unwrap();
 }
 
+#[cfg(unix)]
+#[gpui_kit::test]
+fn browsing_a_setting_never_saves_a_highlight_and_enter_keeps_the_native_draft(
+    cx: &mut TestAppContext,
+) {
+    use crate::directory::CompletionKind;
+    use nocterm_explorer::testing::MemoryDirectoryReader;
+    use nocterm_session::testing::InMemoryFs;
+    use std::{path::Path, sync::Arc, time::Duration};
+
+    let fs = Arc::new(InMemoryFs::default());
+    fs.seed_native_directory(Path::new("/tools")).unwrap();
+    for path in ["/tools/first", "/tools/second"] {
+        fs.seed_native_file(Path::new(path), vec![]).unwrap();
+    }
+    let f = fixture(Some("/tools/"), cx);
+    cx.update_window(f.window, |_, window, cx| {
+        crate::directory::install_bindings(cx);
+        f.field.complete_paths(
+            Arc::new(MemoryDirectoryReader::local(fs)),
+            CompletionKind::Paths,
+            window,
+            cx,
+        );
+        window.render_frame(cx);
+        window.click("font", cx);
+        window.press("tab", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(f.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("path-suggestion", 0usize)).label(),
+            Some("first")
+        );
+        window.press("down", cx);
+    })
+    .unwrap();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    literal(f.window, "/tools/", cx);
+    assert!(written(&f.writes).is_empty());
+    enter(f.window, cx);
+    cx.update_window(f.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("path-suggestion", 0usize)).is_none());
+        assert!(f.field.focus_handle(cx).is_focused(window));
+    })
+    .unwrap();
+    literal(f.window, "/tools/second", cx);
+    assert!(written(&f.writes).is_empty());
+    enter(f.window, cx);
+    f.release.send(Ok(())).unwrap();
+    cx.run_until_parked();
+    assert_eq!(written(&f.writes), vec![Some("/tools/second".into())]);
+    assert_eq!(saved(&f.settings, cx).as_deref(), Some("/tools/second"));
+}
+
 #[gpui_kit::test]
 fn older_success_keeps_newer_draft_and_original_settings_after_another_installation(
     cx: &mut TestAppContext,

@@ -78,14 +78,14 @@ pub(crate) fn browse_entries(
         if count > limits.entries() || name_bytes > limits.name_bytes() {
             return Err(LocalFsError::BoundExceeded("Explorer listing"));
         }
-        if purpose == BrowsePurpose::Files
-            || kind == EntryKind::Directory
-            || is_symlink && directory.target_is_directory(name)
-        {
+        let completion_directory = purpose != BrowsePurpose::Files
+            && (kind == EntryKind::Directory || is_symlink && directory.target_is_directory(name));
+        if purpose != BrowsePurpose::DirectoryCompletion || completion_directory {
             entries.push(LocalEntry {
                 name: name.to_owned(),
                 kind,
                 is_symlink,
+                completion_directory,
             });
         }
     }

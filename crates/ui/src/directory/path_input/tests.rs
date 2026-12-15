@@ -491,3 +491,119 @@ fn clicking_non_utf8_directory_shows_readonly_diagnostic_without_lossy_draft(
     })
     .unwrap();
 }
+
+fn file_field(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<PathInput>, Arc<InMemoryFs>) {
+    let (handle, _, fs) = fixture(cx);
+    let path = cx
+        .update_window(handle, |_, window, cx| {
+            let path = window.replace_root(cx, |window, cx| {
+                let input = cx.new(|cx| InputState::new(window, cx));
+                PathInput::field(
+                    input,
+                    None,
+                    Arc::new(MemoryDirectoryReader::remote(fs.clone())),
+                    window,
+                    cx,
+                )
+                .files()
+                .configure_input(|input, _| input.id("file-path"))
+            });
+            window.activate_window();
+            window.render_frame(cx);
+            window.click("file-path", cx);
+            window.render_frame(cx);
+            path
+        })
+        .unwrap();
+    (handle, path, fs)
+}
+
+#[gpui_kit::test]
+fn bordered_fields_preserve_the_draft_until_enter_or_click_and_reopen_in_the_folder(
+    cx: &mut TestAppContext,
+) {
+    let (handle, _, fs) = file_field(cx);
+    cx.update_window(handle, |_, window, cx| window.press("tab", cx))
+        .unwrap();
+    cx.run_until_parked();
+    take(&fs, "/")
+        .send(Ok(vec![entry("file", false), entry("folder", true)]))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("file-path").value(), Some(""));
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("file-path").value(), Some(""));
+        assert_eq!(
+            window.find(("path-suggestion", 1usize)).selected(),
+            Some(true)
+        );
+        window.press("up", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("path-suggestion", 0usize)).label(),
+            Some("folder")
+        );
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("file-path").value(), Some("/folder/"));
+        assert_eq!(window.find("file-path").focused(), Some(true));
+        assert!(window.try_find(("path-suggestion", 0usize)).is_none());
+        window.press("tab", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    take(&fs, "/folder/")
+        .send(Ok(vec![entry("key.pem", false)]))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("path-suggestion", 0usize), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("file-path").value(), Some("/folder/key.pem"));
+        assert_eq!(window.find("file-path").focused(), Some(true));
+        assert!(window.try_find(("path-suggestion", 0usize)).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn replacement_discards_pending_field_suggestions_and_reuses_the_original_input(
+    cx: &mut TestAppContext,
+) {
+    let (handle, path, fs) = file_field(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.input("/etc/k", cx);
+        window.press("tab", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let old = take(&fs, "/etc/");
+    let next = Arc::new(InMemoryFs::default());
+    next.script_listings();
+    path.update(cx, |path, cx| {
+        path.set_source(
+            None,
+            Arc::new(MemoryDirectoryReader::remote(next.clone())),
+            cx,
+        )
+    });
+    let _ = old.send(Ok(vec![entry("key.old", false)]));
+    cx.run_until_parked();
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("file-path").value(), Some("/etc/k"));
+        assert!(window.try_find(("path-suggestion", 0usize)).is_none());
+        window.press("tab", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    take(&next, "/etc/")
+        .send(Ok(vec![entry("key.new", false)]))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(suggestions(cx), vec!["key.new"]);
+}

@@ -60,12 +60,7 @@ impl PathEditor {
     }
 
     fn candidate(&self, cx: &App) -> Result<Option<ProjectDefinition>, ProjectOpenError> {
-        let mut path = self.input.read(cx).draft(cx);
-        // Completion leaves a separator to continue typing into the folder.
-        // RootPath requires the normalized spelling when committing it.
-        if path.len() > 1 && path.ends_with('/') {
-            path.pop();
-        }
+        let path = self.input.read(cx).draft(cx);
         let target = location::edit_root(self.expected.target(), path)?;
         if &target == self.expected.target() {
             return Ok(None);
@@ -77,7 +72,11 @@ impl PathEditor {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.input.read(cx).navigating() {
+        if self.input.read(cx).navigating()
+            || self
+                .input
+                .update(cx, |input, cx| input.accept_suggestion(window, cx))
+        {
             return;
         }
         let candidate = match self.candidate(cx) {

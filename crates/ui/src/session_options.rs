@@ -1,4 +1,5 @@
 //! Shared standard controls for global defaults and per-profile inheritance.
+use crate::directory::{DirectoryRead, PathInput};
 use gpui_kit::{
     App, Context, Entity, Focusable as _, Subscription, Window,
     component::{
@@ -13,6 +14,7 @@ use gpui_kit::{
 use nocterm_session::{
     Charset, LoggingOptions, ProxyConfig, SessionOptions, SessionOptionsError, TERM_PRESETS,
 };
+use std::sync::Arc;
 /// An input that cannot be turned into validated session overrides.
 #[derive(Debug, thiserror::Error)]
 pub enum SessionOptionsInputError {
@@ -42,6 +44,11 @@ fn log_size(value: &str) -> Result<u32, SessionOptionsInputError> {
 const HUB: &str = "Nocterm hub";
 
 type Choice = Entity<SelectState<SearchableVec<&'static str>>>;
+struct LogCompletion {
+    reader: Arc<dyn DirectoryRead>,
+    path: Entity<PathInput>,
+}
+
 pub struct SessionOptionsEditor {
     inherit: bool,
     term: Choice,
@@ -53,6 +60,7 @@ pub struct SessionOptionsEditor {
     port: Entity<InputState>,
     hub: Entity<InputState>,
     directory: Entity<InputState>,
+    log_completion: Option<LogCompletion>,
     limit: Entity<InputState>,
     remote_dns: bool,
     _subscriptions: Vec<Subscription>,
@@ -180,11 +188,30 @@ impl SessionOptionsEditor {
             port,
             hub,
             directory,
+            log_completion: None,
             limit,
             remote_dns,
             _subscriptions: subscriptions,
         }
     }
+
+    /// Session logs are written on this computer, including for SSH profiles.
+    pub fn with_local_directories(
+        mut self,
+        reader: Option<Arc<dyn DirectoryRead>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        self.log_completion = reader.map(|reader| LogCompletion {
+            path: cx.new(|cx| {
+                PathInput::field(self.directory.clone(), None, reader.clone(), window, cx)
+                    .configure_input(|input, _| input.id("session-log-directory"))
+            }),
+            reader,
+        });
+        self
+    }
+
     fn selected(choice: &Choice, cx: &App) -> &'static str {
         choice
             .read(cx)
@@ -259,7 +286,9 @@ impl SessionOptionsEditor {
             ]
             .iter()
             .any(|input| input.read(cx).focus_handle(cx).contains_focused(window, cx));
-        *self = Self::new(options, self.inherit, window, cx);
+        let reader = self.log_completion.as_ref().map(|log| log.reader.clone());
+        *self =
+            Self::new(options, self.inherit, window, cx).with_local_directories(reader, window, cx);
         if was_focused {
             window.focus(&self.term.read(cx).focus_handle(cx), cx);
         }
@@ -270,6 +299,18 @@ impl SessionOptionsEditor {
             .gap_1()
             .child(div().text_sm().child(label))
             .child(Input::new(input))
+    }
+
+    fn log_directory(&self) -> impl IntoElement {
+        v_flex()
+            .gap_1()
+            .child(div().text_sm().child("Log directory (empty: default)"))
+            .child(match &self.log_completion {
+                Some(log) => log.path.clone().into_any_element(),
+                None => Input::new(&self.directory)
+                    .id("session-log-directory")
+                    .into_any_element(),
+            })
     }
 }
 
@@ -298,7 +339,7 @@ impl Render for SessionOptionsEditor {
                 .child(div().text_xs().text_color(cx.theme().muted_foreground).child("The hub relays the first connection and sees the address, not the traffic. Host keys and sign-in stay on this computer; sign in to the hub first.")))
             .child(div().text_sm().child("Session output logging"))
             .child(Select::new(&self.logging).id("session-logging").w_full())
-            .when(logging!="Inherit",|form|form.child(Self::field("Log directory (empty: default)",&self.directory)).child(Self::field("Maximum log size (MiB)",&self.limit)).child(div().text_xs().text_color(cx.theme().muted_foreground).child("Logs contain received terminal output, including escape sequences and any sensitive text the remote program prints. Authentication prompts and sent input are excluded.")))
+            .when(logging!="Inherit",|form|form.child(self.log_directory()).child(Self::field("Maximum log size (MiB)",&self.limit)).child(div().text_xs().text_color(cx.theme().muted_foreground).child("Logs contain received terminal output, including escape sequences and any sensitive text the remote program prints. Authentication prompts and sent input are excluded.")))
     }
 }
 
@@ -496,6 +537,67 @@ mod tests {
                     SessionOptionsError::Proxy(nocterm_session::ProxyError::EmptyHubAddress)
                 ))
             ));
+        })
+        .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn log_directory_completion_stays_local_after_reset(cx: &mut TestAppContext) {
+        use nocterm_explorer::testing::MemoryDirectoryReader;
+        use nocterm_session::testing::InMemoryFs;
+        use std::path::Path;
+
+        let fs = Arc::new(InMemoryFs::default());
+        fs.seed_native_directory(Path::new("/logs")).unwrap();
+        fs.seed_native_directory(Path::new("/logs/work")).unwrap();
+        fs.seed_native_file(Path::new("/logs/ignored"), vec![])
+            .unwrap();
+        let (handle, editor) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::directory::install_bindings(cx);
+            crate::init(
+                crate::DesignTokens::builtin(),
+                nocterm_store::SettingsConfig::in_memory(Default::default()).install(cx),
+                cx,
+            );
+            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
+                cx.new(|cx| {
+                    SessionOptionsEditor::new(Default::default(), true, window, cx)
+                        .with_local_directories(
+                            Some(Arc::new(MemoryDirectoryReader::local(fs))),
+                            window,
+                            cx,
+                        )
+                })
+            })
+            .unwrap()
+        });
+        cx.update_window(handle, |_, window, cx| {
+            let options = SessionOptions {
+                logging: Some(LoggingOptions {
+                    directory: Some("/logs/".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            editor.update(cx, |editor, cx| editor.reset(options, window, cx));
+            window.render_frame(cx);
+            window.click("session-log-directory", cx);
+            window.press("tab", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(("path-suggestion", 0usize)).label(),
+                Some("work")
+            );
+            assert!(window.try_find(("path-suggestion", 1usize)).is_none());
+            window.press("enter", cx);
+            let log = editor.read(cx).options(cx).unwrap().logging.unwrap();
+            assert_eq!(log.directory.as_deref(), Some(Path::new("/logs/work")));
         })
         .unwrap();
     }

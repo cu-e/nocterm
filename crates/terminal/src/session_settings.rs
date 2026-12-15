@@ -91,7 +91,11 @@ impl SessionSettings {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let options = cx.new(|cx| SessionOptionsEditor::new(options, true, window, cx));
+        let reader = terminal.read(cx).installed().local_directories();
+        let options = cx.new(|cx| {
+            SessionOptionsEditor::new(options, true, window, cx)
+                .with_local_directories(reader, window, cx)
+        });
         let subscription = cx.observe(&options, |_, _, cx| cx.notify());
         Self {
             terminal: terminal.downgrade(),

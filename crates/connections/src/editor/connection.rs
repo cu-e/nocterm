@@ -99,6 +99,13 @@ impl ConnectionFields {
     pub(super) fn notes(&self) -> &Entity<TextareaState> {
         &self.notes
     }
+    pub(super) fn endpoint(&self, cx: &App) -> EndpointDraft {
+        EndpointDraft {
+            host: text(&self.host, cx),
+            port: text(&self.port, cx),
+            user: text(&self.user, cx),
+        }
+    }
     pub(super) fn snapshot(&self, cx: &App) -> (MetadataDraft, EndpointDraft) {
         (
             MetadataDraft {
@@ -107,11 +114,7 @@ impl ConnectionFields {
                 description: self.description.read(cx).value().to_string(),
                 notes: self.notes.read(cx).value().to_string(),
             },
-            EndpointDraft {
-                host: text(&self.host, cx),
-                port: text(&self.port, cx),
-                user: text(&self.user, cx),
-            },
+            self.endpoint(cx),
         )
     }
 }
@@ -167,10 +170,9 @@ impl ConnectionFields {
                         &self.group,
                         cx,
                     ),
-                    field_row(
+                    launch.directory_row(
                         "Starting directory",
                         "Where the shell starts; empty for home.",
-                        &launch.inputs()[2],
                         cx,
                     ),
                 ],

@@ -760,4 +760,5 @@ mod agent_access;
 mod appearance;
 mod jump_hosts;
 mod passwords;
+mod paths;
 mod vault_keys;

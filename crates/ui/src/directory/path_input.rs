@@ -1,7 +1,8 @@
-//! Editable Explorer location, with asynchronous Tab completion below the field.
+//! Explorer navigation, inline edits and form fields share one asynchronous completion lifecycle.
 #[cfg(test)]
 mod navigation_tests;
 mod popup;
+mod request;
 mod state;
 #[cfg(test)]
 mod tests;
@@ -20,9 +21,9 @@ use gpui_kit::{
 };
 use nocterm_explorer::directory::Directory;
 use nocterm_explorer::directory::{
-    Candidate, Cycle, DirectoryError, DirectoryRead, Query, query, resolve,
+    Candidate, CompletionKind, Cycle, DirectoryError, DirectoryRead, Query, resolve,
 };
-use nocterm_session::local_fs::CancelFlag;
+use request::Request;
 use state::{CompletionState, LocationState, NavigationState};
 use std::sync::Arc;
 
@@ -49,9 +50,16 @@ fn path_metrics<T: Styled>(element: T) -> T {
         .py(gpui_kit::px(4.))
 }
 
+type ConfigureInput = Box<dyn Fn(Input, &App) -> Input>;
+enum Presentation {
+    Explorer,
+    Inline(&'static str, &'static str),
+    Field(Option<ConfigureInput>),
+}
+
 pub struct PathInput {
     input: Entity<InputState>,
-    inline: Option<(&'static str, &'static str)>,
+    presentation: Presentation,
     window: AnyWindowHandle,
     focus: FocusHandle,
     location: LocationState,
@@ -94,10 +102,70 @@ impl PathInput {
             input
         });
         let mut editor = Self::with_input(input, reader, window, cx);
-        editor.inline = Some((id, label));
+        editor.presentation = Presentation::Inline(id, label);
         editor.navigation.edit(value);
         editor.location.accept(directory, None);
         editor
+    }
+
+    /// Reuse a form's input, focus and change subscriptions. Cycling candidates
+    /// leaves the native text untouched until Enter or a pointer selection.
+    pub fn field(
+        input: Entity<InputState>,
+        base: Option<Directory>,
+        reader: Arc<dyn DirectoryRead>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut editor = Self::with_input(input, Some(reader), window, cx);
+        editor.presentation = Presentation::Field(None);
+        editor
+            .navigation
+            .edit(editor.input.read(cx).value().as_ref());
+        if let Some(directory) = base {
+            editor.location.accept(directory, None);
+        }
+        editor
+    }
+
+    pub fn configure_input(mut self, configure: impl Fn(Input, &App) -> Input + 'static) -> Self {
+        if let Presentation::Field(style) = &mut self.presentation {
+            *style = Some(Box::new(configure));
+        }
+        self
+    }
+
+    pub fn completion_kind(mut self, kind: CompletionKind) -> Self {
+        self.completion.set_kind(kind);
+        self
+    }
+
+    pub fn files(self) -> Self {
+        self.completion_kind(CompletionKind::Paths)
+    }
+
+    /// Retain the native draft, discarding suggestions from the old source.
+    pub fn set_source(
+        &mut self,
+        base: Option<Directory>,
+        reader: Arc<dyn DirectoryRead>,
+        cx: &mut Context<Self>,
+    ) {
+        self.invalidate(true);
+        self.location.replace_reader(Some(reader));
+        if let Some(directory) = base {
+            self.location.accept(directory, None);
+        }
+        self.navigation.edit(self.input.read(cx).value().as_ref());
+        cx.notify();
+    }
+
+    fn explorer(&self) -> bool {
+        matches!(self.presentation, Presentation::Explorer)
+    }
+
+    fn field_mode(&self) -> bool {
+        matches!(self.presentation, Presentation::Field(_))
     }
 
     fn with_input(
@@ -118,14 +186,16 @@ impl PathInput {
             }
             InputEvent::Blur => {
                 this.invalidate(false);
-                this.navigation.close_editor();
+                if this.explorer() {
+                    this.navigation.close_editor();
+                }
                 cx.notify();
             }
             _ => {}
         });
         Self {
             input,
-            inline: None,
+            presentation: Presentation::Explorer,
             window: window.window_handle(),
             focus: cx.focus_handle(),
             location: LocationState::new(reader),
@@ -307,7 +377,7 @@ impl PathInput {
     }
 
     fn completion_error(&mut self, error: DirectoryError, window: &mut Window, cx: &mut App) {
-        if self.inline.is_some() {
+        if !self.explorer() {
             crate::notice::warning(
                 window,
                 cx,
@@ -326,30 +396,23 @@ impl PathInput {
             return;
         }
         self.synchronize_draft(cx);
-        if self.completion.continue_cycle() {
+        if (self.field_mode() && self.completion.cycle().is_some())
+            || self.completion.continue_cycle()
+        {
             self.advance(reverse, window, cx);
             return;
         }
         if self.completion.adjust_pending(reverse) {
             return;
         }
-        let Some(base) = self.location.directory() else {
-            return;
-        };
         let value = self.input.read(cx).value();
-        // An unchanged inline root is already a directory, not a sibling prefix.
-        let children;
-        let draft = if self.inline.is_some()
-            && base.text() == Some(value.as_ref())
-            && !value.ends_with('/')
-        {
-            children = format!("{value}/");
-            children.as_str()
-        } else {
-            value.as_ref()
-        };
-        let query = match query(draft, base, self.location.home()) {
-            Ok(query) => query,
+        let descend = !self.explorer() && self.completion.kind() == CompletionKind::Directories;
+        let request = match Request::prepare(value.as_ref(), &self.location, descend) {
+            Ok(Request::Ready(query)) => match self.completion.cached(query) {
+                Ok(()) => return self.advance(reverse, window, cx),
+                Err(query) => Request::Ready(query),
+            },
+            Ok(request) => request,
             Err(error) => {
                 self.completion_error(error.into(), window, cx);
                 cx.notify();
@@ -357,29 +420,25 @@ impl PathInput {
             }
         };
         self.navigation.clear_error();
-        let query = match self.completion.cached(query) {
-            Ok(()) => {
-                self.advance(reverse, window, cx);
-                return;
-            }
-            Err(query) => query,
-        };
-        let directory = query.directory.clone();
         let reader = self.location.reader();
-        let (generation, cancel) = self.completion.begin(query, reverse);
+        let kind = self.completion.kind();
+        let (generation, cancel) = self.completion.begin(reverse);
         let task = cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { read_candidates(directory, reader, cancel).await })
+                .spawn(request.run(reader, cancel, kind))
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.completion.generation() != generation || !this.completion.loading() {
                     return;
                 }
                 match result {
-                    Ok(entries) => {
-                        if let Some(value) = this.completion.loaded(entries) {
-                            this.apply(value, window, cx);
+                    Ok(result) => {
+                        if let Some(home) = result.home {
+                            this.location.remember_home(home);
+                        }
+                        if let Some(value) = this.completion.loaded(result.query, result.entries) {
+                            this.preview(value, window, cx);
                         }
                     }
                     Err(error) => {
@@ -412,13 +471,42 @@ impl PathInput {
 
     fn advance(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(value) = self.completion.advance(reverse) {
-            self.apply(value, window, cx);
+            self.preview(value, window, cx);
         }
         cx.notify();
     }
+
+    fn preview(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.field_mode() {
+            self.apply(value, window, cx);
+        }
+        if let Some(index) = self.completion.selected() {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Top);
+        }
+    }
+
+    /// A parent capturing Enter before the input can accept a suggestion first.
+    pub fn accept_suggestion(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.synchronize_draft(cx);
+        if !self.popup_visible() {
+            return false;
+        }
+        if let Some(index) = self.completion.selected() {
+            self.choose(index, window, cx);
+        } else {
+            self.invalidate(false);
+            cx.notify();
+        }
+        true
+    }
     fn choose(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(value) = self.completion.choose(index) {
-            self.apply(value, window, cx);
+            if self.input.read(cx).value().as_ref() != value {
+                self.apply(value, window, cx);
+            }
+            if !self.explorer() {
+                self.invalidate(false);
+            }
             self.input.update(cx, |input, cx| input.focus(window, cx));
         }
         cx.notify();
@@ -429,16 +517,18 @@ impl PathInput {
         self.navigation.replaced(&value);
         self.input
             .update(cx, |input, cx| input.replace_all(value, window, cx));
-        if let Some(index) = self.completion.selected() {
-            self.scroll.scroll_to_item(index, ScrollStrategy::Top);
-        }
     }
 }
 
 impl PathInput {
     fn render_editor(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = if self.explorer() {
+            gpui_kit::ElementId::from("explorer-path-editor")
+        } else {
+            ("path-editor", cx.entity_id()).into()
+        };
         div()
-            .id("explorer-path-editor")
+            .id(id)
             .test_support()
             .role(gpui_kit::Role::Group)
             .aria_value(self.input.read(cx).value())
@@ -450,37 +540,55 @@ impl PathInput {
             .capture_action(cx.listener(|this, _: &input::OutdentInline, window, cx| {
                 this.complete(true, window, cx)
             }))
-            .when(self.inline.is_none(), |view| {
-                view.capture_action(
-                    cx.listener(|this, _: &input::Enter, window, cx| this.submit(window, cx)),
-                )
-                .capture_action(
-                    cx.listener(|this, _: &input::Escape, window, cx| this.escape(window, cx)),
-                )
-            })
+            .capture_action(cx.listener(|this, _: &input::Enter, window, cx| {
+                if this.explorer() {
+                    this.submit(window, cx);
+                } else if this.accept_suggestion(window, cx) {
+                    cx.stop_propagation();
+                } else {
+                    cx.propagate();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &input::Escape, window, cx| {
+                if this.explorer() {
+                    this.escape(window, cx);
+                } else if this.popup_visible() {
+                    cx.stop_propagation();
+                    this.invalidate(false);
+                    cx.notify();
+                } else {
+                    cx.propagate();
+                }
+            }))
             .capture_action(
                 cx.listener(|this, _: &input::MoveUp, window, cx| this.arrow(true, window, cx)),
             )
             .capture_action(
                 cx.listener(|this, _: &input::MoveDown, window, cx| this.arrow(false, window, cx)),
             )
-            .when(self.inline.is_some(), |view| view.size_full())
-            .child({
-                let input = Input::new(&self.input).readonly(self.navigation.navigating());
-                if let Some((id, label)) = self.inline {
-                    input
-                        .id(id)
-                        .aria_label(label)
-                        .xsmall()
-                        .appearance(false)
-                        .p_0()
-                        .size_full()
-                        .text_xs()
-                        .text_color(cx.theme().primary)
-                } else {
-                    path_metrics(input.small())
-                }
-            })
+            .when(
+                matches!(self.presentation, Presentation::Inline(..)),
+                |view| view.size_full(),
+            )
+            .child(self.editor_control(cx))
+    }
+
+    fn editor_control(&self, cx: &App) -> Input {
+        let input = Input::new(&self.input).readonly(self.navigation.navigating());
+        match &self.presentation {
+            Presentation::Inline(id, label) => input
+                .id(*id)
+                .aria_label(*label)
+                .xsmall()
+                .appearance(false)
+                .p_0()
+                .size_full()
+                .text_xs()
+                .text_color(cx.theme().primary),
+            Presentation::Explorer => path_metrics(input.small()),
+            Presentation::Field(Some(configure)) => configure(input, cx),
+            Presentation::Field(None) => input,
+        }
     }
     fn render_display(
         &self,
@@ -523,9 +631,11 @@ impl Focusable for PathInput {
 }
 impl Render for PathInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.inline.is_some() {
+        if !self.explorer() {
             return div()
-                .size_full()
+                .w_full()
+                .min_w_0()
+                .when(!self.field_mode(), |view| view.h_full())
                 .child(self.render_editor(cx))
                 .children(self.render_popup(window, cx))
                 .into_any_element();
@@ -595,13 +705,4 @@ pub fn install_bindings(cx: &mut App) {
         KeyBinding::new("up", input::MoveUp, Some(KEY_CONTEXT)),
         KeyBinding::new("down", input::MoveDown, Some(KEY_CONTEXT)),
     ]);
-}
-
-async fn read_candidates(
-    directory: Directory,
-    reader: Option<Arc<dyn DirectoryRead>>,
-    cancel: CancelFlag,
-) -> Result<Vec<Candidate>, DirectoryError> {
-    let reader = reader.ok_or(DirectoryError::Disconnected)?;
-    Ok(reader.list(directory, cancel).await?.candidates)
 }

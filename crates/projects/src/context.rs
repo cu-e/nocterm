@@ -261,3 +261,37 @@ pub(crate) fn workspace_filesystem(
             )
         })
 }
+
+/// Prefer the exact workspace's surface and original parent. A saved workspace
+/// without an open view can use a live General session of that same host.
+pub(crate) fn settings_reader(
+    definition: &nocterm_project_model::ProjectDefinition,
+    installed: &crate::Installed,
+    workspace: &gpui_kit::WeakEntity<Workspace>,
+    cx: &App,
+) -> Option<std::sync::Arc<dyn nocterm_ui::directory::DirectoryRead>> {
+    let (host, _) = definition.host_folder()?;
+    let readers = installed.directories()?;
+    if matches!(host, HostLocator::Local) {
+        return Some(readers.local());
+    }
+    let workspace = workspace.upgrade()?;
+    let workspace = workspace.read(cx);
+    for item in workspace.items(cx) {
+        let Ok(project) = item.view().downcast::<crate::ProjectView>() else {
+            continue;
+        };
+        let project = project.read(cx);
+        if project.project() == definition.id() && project.has_target(definition.target()) {
+            return project.path_reader(cx);
+        }
+    }
+    let fs = workspace_filesystem(
+        workspace,
+        workspace.general_surface_source(cx),
+        None,
+        host,
+        cx,
+    )?;
+    Some(readers.remote(fs))
+}

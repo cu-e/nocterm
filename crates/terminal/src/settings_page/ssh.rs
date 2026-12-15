@@ -9,11 +9,15 @@ use nocterm_terminal_model::TerminalSettings;
 use nocterm_ui::{SessionOptionsEditor, form, settings_input::number};
 pub(super) fn new_session_options(
     settings: &nocterm_store::SettingsHandle,
+    reader: Option<std::sync::Arc<dyn nocterm_ui::directory::DirectoryRead>>,
     window: &mut Window,
     cx: &mut Context<SshSettingsPage>,
 ) -> Entity<SessionOptionsEditor> {
     let options = session_options(settings, cx);
-    cx.new(|cx| SessionOptionsEditor::new(options, false, window, cx))
+    cx.new(|cx| {
+        SessionOptionsEditor::new(options, false, window, cx)
+            .with_local_directories(reader, window, cx)
+    })
 }
 fn session_options(settings: &nocterm_store::SettingsHandle, cx: &App) -> SessionOptions {
     let terminal = settings.setting::<TerminalSettings>(cx);

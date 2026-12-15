@@ -412,6 +412,25 @@ impl ProjectView {
             cx.notify();
         }
     }
+    pub(crate) fn path_reader(
+        &self,
+        cx: &App,
+    ) -> Option<std::sync::Arc<dyn nocterm_ui::directory::DirectoryRead>> {
+        let (host, _) = self.presentation.definition.host_folder()?;
+        let readers = self.installed.directories()?;
+        if matches!(host, nocterm_project_model::HostLocator::Local) {
+            return Some(readers.local());
+        }
+        let workspace = self.workspace.upgrade()?;
+        let fs = crate::context::workspace_filesystem(
+            workspace.read(cx),
+            self.surface.source(cx),
+            self.presentation.parent_item,
+            host,
+            cx,
+        )?;
+        Some(readers.remote(fs))
+    }
     fn edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let definition = &self.presentation.definition;
         if self.path_editor.is_some() {
@@ -420,21 +439,7 @@ impl ProjectView {
         let Some(root) = crate::location::root(definition.target()) else {
             return;
         };
-        let reader = definition.host_folder().and_then(|(host, _)| {
-            let readers = self.installed.directories()?;
-            if matches!(host, nocterm_project_model::HostLocator::Local) {
-                return Some(readers.local());
-            }
-            let workspace = self.workspace.upgrade()?;
-            let fs = crate::context::workspace_filesystem(
-                workspace.read(cx),
-                self.surface.source(cx),
-                self.presentation.parent_item,
-                host,
-                cx,
-            )?;
-            Some(readers.remote(fs))
-        });
+        let reader = self.path_reader(cx);
         let editor = cx.new(|cx| {
             PathEditor::new(
                 definition.clone(),

@@ -24,7 +24,11 @@ use gpui_kit::{
     rems,
 };
 use nocterm_ui::SettingsPage;
-use nocterm_ui::{IconName, form};
+use nocterm_ui::{
+    IconName,
+    directory::{DirectoryRead, PathInput},
+    form,
+};
 
 /// How long typing must pause before a field saves.
 const DEBOUNCE: Duration = Duration::from_millis(600);
@@ -51,6 +55,24 @@ enum Key {
 }
 
 impl Key {
+    fn style(self, input: Input) -> Input {
+        let input = input.small();
+        match self {
+            Key::Program(Side::Local) => input
+                .id("explorer-local-program")
+                .aria_label("Local editor program"),
+            Key::Program(Side::Remote) => input
+                .id("explorer-remote-program")
+                .aria_label("Remote editor program"),
+            Key::RuleProgram(ix, Side::Local) => input
+                .id(SharedString::from(format!(
+                    "explorer-rule-local-program-{ix}"
+                )))
+                .aria_label("File type local program"),
+            _ => input,
+        }
+    }
+
     fn is_rule(self) -> bool {
         matches!(
             self,
@@ -183,6 +205,7 @@ impl Key {
 /// One line of text that saves itself when typing pauses.
 struct Field {
     input: Entity<InputState>,
+    path: Option<Entity<PathInput>>,
     error: Option<SharedString>,
     debounce: Option<Task<()>>,
     _subscription: Subscription,
@@ -190,6 +213,7 @@ struct Field {
 
 pub struct ExplorerPage {
     settings: nocterm_store::SettingsHandle,
+    reader: Option<Arc<dyn DirectoryRead>>,
     focus: FocusHandle,
     fields: BTreeMap<Key, Field>,
     /// How many rules the rule fields were made for.
@@ -220,6 +244,7 @@ impl ExplorerPage {
         });
         let mut page = Self {
             focus: cx.focus_handle(),
+            reader: None,
             fields: BTreeMap::new(),
             rules: 0,
             list: listing::RuleList::new(cx),
@@ -239,6 +264,31 @@ impl ExplorerPage {
         }
         page.add_rule_fields(window, cx);
         page
+    }
+
+    pub(super) fn with_local_directories(mut self, reader: Arc<dyn DirectoryRead>) -> Self {
+        self.reader = Some(reader);
+        self
+    }
+
+    /// Create a completion owner only for visible local program fields. A
+    /// remote editor default has no single server to browse.
+    fn prepare_program(&mut self, index: usize, window: &Window, cx: &mut Context<Self>) {
+        let Some(reader) = &self.reader else { return };
+        let key = match index {
+            0 => Key::Program(Side::Local),
+            n if n <= self.rules => Key::RuleProgram(n - 1, Side::Local),
+            _ => return,
+        };
+        if let Some(field) = self.fields.get_mut(&key)
+            && field.path.is_none()
+        {
+            field.path = Some(cx.new(|cx| {
+                PathInput::field(field.input.clone(), None, reader.clone(), window, cx)
+                    .files()
+                    .configure_input(move |input, _| key.style(input))
+            }));
+        }
     }
 
     fn add_field(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
@@ -270,6 +320,7 @@ impl ExplorerPage {
             key,
             Field {
                 input,
+                path: None,
                 error: None,
                 debounce: None,
                 _subscription: subscription,
@@ -345,29 +396,10 @@ impl ExplorerPage {
 
     fn input(&self, key: Key) -> AnyElement {
         match self.fields.get(&key) {
-            Some(field) => {
-                let identity = match key {
-                    Key::Program(Side::Local) => Some((
-                        SharedString::from("explorer-local-program"),
-                        "Local editor program",
-                    )),
-                    Key::Program(Side::Remote) => Some((
-                        SharedString::from("explorer-remote-program"),
-                        "Remote editor program",
-                    )),
-                    Key::RuleProgram(ix, Side::Local) => Some((
-                        format!("explorer-rule-local-program-{ix}").into(),
-                        "File type local program",
-                    )),
-                    _ => None,
-                };
-                Input::new(&field.input)
-                    .small()
-                    .when_some(identity, |input, (id, label)| {
-                        input.id(id).aria_label(label)
-                    })
-                    .into_any_element()
-            }
+            Some(field) => match &field.path {
+                Some(path) => path.clone().into_any_element(),
+                None => key.style(Input::new(&field.input)).into_any_element(),
+            },
             None => div().into_any_element(),
         }
     }
