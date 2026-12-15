@@ -462,7 +462,9 @@ See [ADR 0176](../adr/0176-agent-previews-use-bounded-pixels.md).
 `nocterm-terminal-model` owns the terminal display settings schema, ranges and
 sanitization without GPUI, emulation or native sessions. `nocterm-explorer` owns
 Explorer indexing settings, ordered opener matching, literal argument substitution,
-pure directory completion rules and read-only directory contracts. Local paths
+pure path completion rules and read-only directory contracts. Completion defaults
+to directories. File fields opt into paths, which include files and add a trailing
+separator only to directories. A cycle indexes the shared listing by prefix. Local paths
 retain native identity and remote paths use POSIX semantics. Filesystem traversal
 and native program requests stay in injected adapters; Files owns their browser
 presentation. Shared directory selection is described in

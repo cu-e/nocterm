@@ -89,14 +89,20 @@ impl PathInput {
             return "Loading suggestions…".into();
         }
         if count == 0 {
-            return "No matching folders. Edit the path and press Tab.".into();
+            return if self.completion.kind() == CompletionKind::Paths {
+                "No matching paths. Edit the path and press Tab."
+            } else {
+                "No matching folders. Edit the path and press Tab."
+            }
+            .into();
         }
-        let noun = if count == 1 { "folder" } else { "folders" };
-        let action = if self.inline.is_some() {
-            "apply"
-        } else {
-            "open"
+        let noun = match (self.completion.kind(), count) {
+            (CompletionKind::Paths, 1) => "path",
+            (CompletionKind::Paths, _) => "paths",
+            (_, 1) => "folder",
+            _ => "folders",
         };
+        let action = if self.explorer() { "open" } else { "select" };
         format!("{count} {noun} · ↑ / ↓ · Tab · Enter to {action}")
     }
 
@@ -122,6 +128,10 @@ impl PathInput {
                 row.hover(|row| row.bg(theme.popover.blend(theme.popover_foreground.opacity(0.10))))
             })
             .child(div().min_w_0().truncate().child(candidate.name.clone()))
+            .when(
+                candidate.directory && self.completion.kind() == CompletionKind::Paths,
+                |row| row.child(div().text_color(theme.muted_foreground).child("/")),
+            )
             .id(("path-suggestion", index))
             .aria_label(candidate.name.clone())
             .aria_selected(selected)

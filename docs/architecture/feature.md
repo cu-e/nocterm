@@ -455,8 +455,15 @@ For host folders, Tab completes the path with the shared directory input.
 An unchanged root lists its children. The editor captures the local reader or a
 matching live remote filesystem from its own surface or original parent.
 Container paths stay literal and never use the host filesystem.
-Enter applies the folder to the definition captured on click, removing the
+With suggestions visible, Enter accepts the highlighted folder and keeps
+the editor focused. Tab then lists children. With the list closed, Enter
+applies the folder to the definition captured on click, removing the
 completion separator except at the root. Escape or focus loss discards the draft.
+
+The shared path input also wraps native fields in settings and connection
+forms. Arrow keys move the highlight without publishing intermediate choices.
+Local program and key paths include files. Remote completion requires a
+matching live session and never falls back to the local filesystem.
 Same-host folder edits change the root for future terminals, not existing shells;
 temporary definitions live only in the current application process
 ([ADR 0179](../adr/0179-temporary-workspaces-from-terminal-tabs.md)).
@@ -587,7 +594,8 @@ rejects changed or protected directories and unavailable bubblewrap without an
 unisolated fallback. A changed isolation setting restarts running agents.
 
 The AI agents settings page lives in `nocterm-agent-settings-ui`. Composition gives it
-the `SettingsHandle`, the installation's `AgentsHandle` and the `SandboxProbe`; it
+the `SettingsHandle`, the installation's `AgentsHandle`, the `SandboxProbe` and an
+optional local `DirectoryRead` for executable and working directory completion. It
 edits the `ai` section only through AI's validation rules. It reports availability while keeping the isolation controls visible; launch
 checks availability again rather than trusting the displayed result.
 

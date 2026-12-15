@@ -19,6 +19,7 @@ use nocterm_project_model::{
     RootPath,
 };
 use nocterm_project_providers::ProjectSetupRequest;
+use nocterm_ui::directory::{DirectoryRead, PathInput};
 use nocterm_workspace_ports::ProjectCreationSource;
 use std::rc::Rc;
 
@@ -29,6 +30,7 @@ pub(super) struct ProjectControls {
     name: Entity<InputState>,
     ai_description: Entity<TextareaState>,
     path: Entity<InputState>,
+    path_field: Option<Entity<PathInput>>,
     options: Option<Entity<WorkspaceOptions>>,
     source: Option<ProjectCreationSource>,
     server: SharedString,
@@ -61,12 +63,18 @@ impl ProjectControls {
             name,
             ai_description: cx.new(|cx| TextareaState::new(window, cx)),
             path,
+            path_field: None,
             options: Some(options),
             source: Some(source.clone()),
             server: source.parent().title().clone(),
         }
     }
-    pub(super) fn edit(original: ProjectDefinition, window: &mut Window, cx: &mut App) -> Self {
+    pub(super) fn edit(
+        original: ProjectDefinition,
+        reader: Option<std::sync::Arc<dyn DirectoryRead>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
         let server = crate::location::host(original.target())
             .map(|host| match host {
                 nocterm_project_model::HostLocator::Local => "This computer".into(),
@@ -86,6 +94,13 @@ impl ProjectControls {
             input.set_value(crate::location::label(original.target()), window, cx);
             input
         });
+        let path_field = reader.map(|reader| {
+            let base = reader.absolute(path.read(cx).value().as_ref());
+            cx.new(|cx| {
+                PathInput::field(path.clone(), base, reader, window, cx)
+                    .configure_input(|input, _| input.id("input").aria_label("Project directory"))
+            })
+        });
         let ai_description = cx.new(|cx| {
             TextareaState::new(window, cx).default_value(original.ai_description().to_owned())
         });
@@ -100,6 +115,7 @@ impl ProjectControls {
             name,
             ai_description,
             path,
+            path_field,
             options: None,
             source: None,
             server,
@@ -272,6 +288,20 @@ impl ProjectControls {
     pub(super) fn set_private_history(&mut self, value: Option<bool>) {
         self.private_history = value
     }
+    fn path_control(&self, pending: bool) -> gpui_kit::AnyElement {
+        if !pending && let Some(field) = &self.path_field {
+            return field.clone().into_any_element();
+        }
+        let unavailable = self
+            .metadata
+            .target
+            .as_ref()
+            .is_none_or(|target| crate::location::root(target).is_none());
+        Input::new(&self.path)
+            .disabled(pending || unavailable)
+            .into_any_element()
+    }
+
     pub(super) fn render(
         &self,
         pending: bool,
@@ -305,14 +335,12 @@ impl ProjectControls {
                     v_flex()
                         .gap_1()
                         .child(div().text_sm().font_medium().child("Project directory"))
-                        .child(div().id("project-path").test_support().child(
-                            Input::new(&self.path).disabled(
-                                pending
-                                    || self.metadata.target.as_ref().is_none_or(|target| {
-                                        crate::location::root(target).is_none()
-                                    }),
-                            ),
-                        )),
+                        .child(
+                            div()
+                                .id("project-path")
+                                .test_support()
+                                .child(self.path_control(pending)),
+                        ),
                 )
             })
             .when(

@@ -161,7 +161,7 @@ fn memory(keys: std::sync::Arc<dyn nocterm_ssh_keys::VaultSshKeys>) -> crate::Pr
     )
 }
 
-fn workspace_over(
+pub(crate) fn workspace_over(
     cx: &mut TestAppContext,
     prepared: crate::PreparedConnections,
 ) -> (AnyWindowHandle, Entity<Workspace>, Opened, Installed) {

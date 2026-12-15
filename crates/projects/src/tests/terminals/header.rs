@@ -196,7 +196,9 @@ fn complete_folder(
 
 #[cfg(unix)]
 #[gpui_kit::test]
-fn tab_lists_local_children_and_only_enter_applies_the_highlighted_folder(cx: &mut TestAppContext) {
+fn first_enter_accepts_a_folder_and_second_enter_applies_it_to_the_workspace(
+    cx: &mut TestAppContext,
+) {
     let fs = Arc::new(nocterm_session::testing::InMemoryFs::default());
     let root = std::path::Path::new("/srv/project-1");
     fs.seed_native_directory(root.parent().unwrap()).unwrap();
@@ -222,6 +224,18 @@ fn tab_lists_local_children_and_only_enter_applies_the_highlighted_folder(cx: &m
             window.find("project-path-editor").value(),
             Some("/srv/project-1/beta/")
         );
+        let saved = rig.installed.catalog(cx).get(definition(1).id()).unwrap();
+        assert_eq!(saved.host_folder().unwrap().1.as_str(), "/srv/project-1");
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(("path-suggestion", 0usize)).is_none());
+        let input = window.find("project-path-editor");
+        assert_eq!(input.focused(), Some(true));
+        assert_eq!(input.value(), Some("/srv/project-1/beta/"));
         let saved = rig.installed.catalog(cx).get(definition(1).id()).unwrap();
         assert_eq!(saved.host_folder().unwrap().1.as_str(), "/srv/project-1");
         window.press("enter", cx);
@@ -269,6 +283,121 @@ fn completion_reads_the_original_server_and_escape_discards_the_choice(cx: &mut 
         window.render_frame(cx);
         assert_eq!(window.find("project-path").label(), Some("/srv/project-1"));
         assert!(window.try_find(("path-suggestion", 0usize)).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn tab_after_acceptance_reads_children_and_typing_continues_at_the_end(cx: &mut TestAppContext) {
+    let fs = Arc::new(nocterm_session::testing::InMemoryFs::default());
+    fs.script_listings();
+    let rig = complete_folder(remote(Some("server"), "a.example"), fs.clone(), cx);
+    for (directory, name) in [
+        ("/srv/project-1/", "nested"),
+        ("/srv/project-1/nested/", "dir"),
+    ] {
+        let listing = fs.take_pending_listing().unwrap();
+        assert_eq!(listing.path(), directory);
+        listing
+            .send(Ok(vec![nocterm_session::DirEntry {
+                name: name.into(),
+                kind: nocterm_session::EntryKind::Directory,
+                is_symlink: false,
+                size: None,
+            }]))
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(rig.window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find(("path-suggestion", 0usize)).label(), Some(name));
+            window.press("enter", cx);
+            window.render_frame(cx);
+            assert!(window.try_find(("path-suggestion", 0usize)).is_none());
+            assert_eq!(window.find("project-path-editor").focused(), Some(true));
+            if name == "nested" {
+                window.press("tab", cx);
+            } else {
+                window.input("more", cx);
+                window.press("enter", cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("project-path").label(),
+            Some("/srv/project-1/nested/dir/more")
+        );
+    })
+    .unwrap();
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn workspace_settings_use_the_same_folder_completion_without_saving_on_enter(
+    cx: &mut TestAppContext,
+) {
+    let fs = Arc::new(nocterm_session::testing::InMemoryFs::default());
+    let root = std::path::Path::new("/srv/project-1");
+    for folder in [
+        root.parent().unwrap(),
+        root,
+        &root.join("first"),
+        &root.join("next"),
+    ] {
+        fs.seed_native_directory(folder).unwrap();
+    }
+    let rig = complete_folder(HostLocator::Local, fs, cx);
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click("project-settings", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("dialog").click("project-path", cx);
+        window.render_frame(cx);
+        window.press("tab", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("path-suggestion", 0usize)).label(),
+            Some("first")
+        );
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("path-suggestion", 1usize)).selected(),
+            Some(true)
+        );
+        let input = window.within("dialog").within("project-path").find("input");
+        assert_eq!(input.value(), Some("/srv/project-1"));
+        window.press("enter", cx);
+        window.render_frame(cx);
+        let input = window.within("dialog").within("project-path").find("input");
+        assert_eq!(input.focused(), Some(true));
+        assert_eq!(input.value(), Some("/srv/project-1/next/"));
+        assert!(window.try_find(("path-suggestion", 0usize)).is_none());
+        let saved = rig.installed.catalog(cx).get(definition(1).id()).unwrap();
+        assert_eq!(saved.host_folder().unwrap().1.as_str(), "/srv/project-1");
+        window.within("dialog").click("project-save", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("project-path").label(),
+            Some("/srv/project-1/next")
+        );
     })
     .unwrap();
 }

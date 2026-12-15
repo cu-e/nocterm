@@ -32,7 +32,7 @@ pub trait LocalFs: Send + Sync + 'static {
         cancel: &CancelFlag,
     ) -> LocalResult<LocalListing>;
     /// Read the ordered native names and types needed for presentation or completion.
-    /// Both purposes respect the full enumeration bounds. Observed types can go
+    /// All projections respect the full enumeration bounds. Observed types can go
     /// stale and confer no authority for subsequent filesystem operations.
     fn browse_entries(
         &self,
@@ -127,11 +127,15 @@ impl LocalListing {
             entries: self
                 .entries
                 .into_iter()
-                .filter(|entry| purpose == BrowsePurpose::Files || entry.completion_directory)
+                .filter(|entry| {
+                    purpose != BrowsePurpose::DirectoryCompletion || entry.completion_directory
+                })
                 .map(|entry| LocalEntry {
                     name: entry.name,
                     kind: entry.metadata.kind,
                     is_symlink: entry.metadata.is_symlink,
+                    completion_directory: purpose != BrowsePurpose::Files
+                        && entry.completion_directory,
                 })
                 .collect(),
         }
@@ -143,6 +147,8 @@ pub enum BrowsePurpose {
     Files,
     /// Only directories and links resolving to directories.
     DirectoryCompletion,
+    /// Include file names, preserving directory-link completion hints.
+    PathCompletion,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct LocalEntry {
@@ -150,6 +156,8 @@ pub struct LocalEntry {
     /// The entry's own kind, even in directory completion.
     pub kind: EntryKind,
     pub is_symlink: bool,
+    /// Whether to append a separator in a completion. Always false for file rows.
+    pub completion_directory: bool,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct LocalEntries {

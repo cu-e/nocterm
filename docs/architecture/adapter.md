@@ -230,8 +230,10 @@ the timeout recomputes that deadline from the latest vault activity.
 `nocterm-localfs` implements session's synchronous `LocalFs` and `LocalMutations`
 ports. Application composition supplies them to Explorer; feature code dispatches
 blocking calls on the background executor. Native names remain `OsString`/`PathBuf`
-through operations; lossy strings are presentation only. File rows and directory
-completion request separate projections of the same bounded traversal. On Linux,
+through operations; lossy strings are presentation only. File rows, directory
+completion and file path completion request projections of the same bounded
+traversal. An extra directory hint for completion preserves the link's original
+type while allowing traversal of links to folders. On Linux,
 the projected read uses observed directory record types with descriptor-relative
 lookup for unknown entries and directory-link completion
 ([ADR 0167](../adr/0167-local-listings-project-observed-entry-types.md)).

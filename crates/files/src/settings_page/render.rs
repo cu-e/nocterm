@@ -14,7 +14,10 @@ impl Render for ExplorerPage {
             .child(
                 list(
                     self.list.scroll(),
-                    cx.processor(|page, index, _, cx| render_item(page, index, cx)),
+                    cx.processor(|page, index, window, cx| {
+                        page.prepare_program(index, window, cx);
+                        render_item(page, index, cx)
+                    }),
                 )
                 .size_full(),
             )

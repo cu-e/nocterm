@@ -13,6 +13,7 @@ use nocterm_connections_model::{
 };
 use nocterm_ssh_keys::{NoVaultSshKeys, VaultSshKeys};
 use nocterm_store::SnapshotWriter;
+use nocterm_ui::directory::DirectoryReaders;
 use std::sync::Arc;
 #[derive(Clone)]
 pub struct EditorInputs {
@@ -21,6 +22,7 @@ pub struct EditorInputs {
     keys: Arc<dyn VaultSshKeys>,
     passwords: Arc<dyn SavedPasswords>,
     agent_access: Option<Arc<dyn ServerAgentAccess>>,
+    directories: Option<Arc<dyn DirectoryReaders>>,
 }
 impl EditorInputs {
     /// Inputs of a window without a vault: its key and password choices report that.
@@ -31,6 +33,7 @@ impl EditorInputs {
             keys: Arc::new(NoVaultSshKeys),
             passwords: Arc::new(NoSavedPasswords),
             agent_access: None,
+            directories: None,
         }
     }
     /// A password typed in the editor is kept in `passwords`.
@@ -59,6 +62,9 @@ impl EditorInputs {
     }
     pub fn defaults(&self) -> &EditorDefaults {
         &self.defaults
+    }
+    pub(crate) fn directories(&self) -> Option<&Arc<dyn DirectoryReaders>> {
+        self.directories.as_ref()
     }
     pub(crate) fn next_id(&self) -> ProfileId {
         self.ids.next()
@@ -147,6 +153,11 @@ impl PreparedConnections {
     /// The inputs these connections were prepared with, to prepare another list the same way.
     pub fn inputs(&self) -> ConnectionInputs {
         self.inputs.clone()
+    }
+    /// Path suggestions share the window's read-only filesystem adapters.
+    pub fn with_directory_readers(mut self, directories: Arc<dyn DirectoryReaders>) -> Self {
+        self.inputs.editor.directories = Some(directories);
+        self
     }
     /// The editor offers the keys of `keys` instead of reporting no vault.
     pub fn with_keys(mut self, keys: Arc<dyn VaultSshKeys>) -> Self {

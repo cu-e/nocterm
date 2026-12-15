@@ -7,7 +7,7 @@
 //! (`nocterm-agent-directory`), the rules that validate a setting
 //! (`nocterm-ai`), probing the sandbox natively (the injected `SandboxProbe`),
 //! or chats.
-//! Ports used: `SettingsHandle`, `AgentsHandle`, AI `SandboxProbe`. Ports
+//! Ports used: `SettingsHandle`, `AgentsHandle`, AI `SandboxProbe` and local `DirectoryRead`. Ports
 //! provided: `settings_page`, a `SettingsPageSpec` for the settings window.
 //! Settings section: reads and edits `ai`, owned by `nocterm-ai`.
 //! Globals: none.
@@ -32,6 +32,7 @@ struct AiPage {
     list: listing::AgentList,
     new_id: Option<Entity<InputState>>,
     new_command: Option<Entity<InputState>>,
+    new_command_path: Option<Entity<PathInput>>,
     add_error: Option<SharedString>,
     /// Why the last switch could not be saved.
     error: Option<SharedString>,
@@ -47,6 +48,7 @@ use gpui_kit::{
 use nocterm_settings::SettingsSection;
 use nocterm_ui::{
     SettingsPage, SettingsPageContext, SettingsPageFeedback, SettingsPageSpec, SettingsTextField,
+    directory::{CompletionKind, DirectoryRead, PathInput},
 };
 use std::collections::BTreeMap;
 
@@ -56,10 +58,13 @@ pub fn settings_page(
     settings: SettingsHandle,
     agents: AgentsHandle,
     probe: Arc<dyn SandboxProbe>,
+    reader: Option<Arc<dyn DirectoryRead>>,
 ) -> SettingsPageSpec {
     SettingsPageSpec::contextual("ai", "AI agents", move |context, window, cx| {
         let (settings, agents, probe) = (settings.clone(), agents.clone(), probe.clone());
-        cx.new(|cx| AgentSettingsPage::new(settings, agents, probe, context, window, cx))
+        cx.new(|cx| {
+            AgentSettingsPage::new(settings, agents, probe, reader.clone(), context, window, cx)
+        })
     })
     .with_icon(nocterm_ui::IconName::Bot)
     .with_viewport()
@@ -67,6 +72,7 @@ pub fn settings_page(
 struct AgentSettingsPage {
     settings: SettingsHandle,
     agents: AgentsHandle,
+    reader: Option<Arc<dyn DirectoryRead>>,
     fields: BTreeMap<SharedString, nocterm_ui::FieldPresentation>,
     focus: FocusHandle,
     _subscriptions: Vec<Subscription>,
@@ -84,6 +90,7 @@ impl AgentSettingsPage {
         settings: SettingsHandle,
         agents: AgentsHandle,
         probe: Arc<dyn SandboxProbe>,
+        reader: Option<Arc<dyn DirectoryRead>>,
         context: SettingsPageContext,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -103,6 +110,7 @@ impl AgentSettingsPage {
             ai: AiPage::new(probe, cx),
             settings,
             agents,
+            reader,
             fields: BTreeMap::new(),
             focus: cx.focus_handle(),
             _subscriptions: vec![subscription],
@@ -115,6 +123,7 @@ impl AgentSettingsPage {
     fn add_field<S: SettingsSection>(
         &mut self,
         key: impl Into<SharedString>,
+        completion: Option<CompletionKind>,
         read: impl Fn(&S) -> String + 'static,
         write: impl Fn(&mut S, &str) -> Result<(), FieldError> + 'static,
         window: &mut Window,
@@ -129,6 +138,9 @@ impl AgentSettingsPage {
             window,
             cx,
         );
+        if let (Some(kind), Some(reader)) = (completion, &self.reader) {
+            field.complete_paths(reader.clone(), kind, window, cx);
+        }
         self.fields
             .insert(key, nocterm_ui::FieldPresentation::new(field, window, cx));
     }

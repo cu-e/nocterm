@@ -87,6 +87,7 @@ impl SettingsPages {
                 settings,
                 agent.agents().clone(),
                 sandbox_probe,
+                terminal.local_directories(),
             ),
             guests,
             vault.map(nocterm_vault_ui::settings_page),

@@ -5,11 +5,11 @@
 //! Settings: none. Globals: none.
 //! Invariants: no remote-to-local fallback; names and linked parent paths stay literal.
 use nocterm_explorer::directory::{
-    Directory, DirectoryError, DirectoryFuture, DirectoryListing, DirectoryRead,
+    CompletionKind, Directory, DirectoryError, DirectoryFuture, DirectoryListing, DirectoryRead,
 };
 use nocterm_session::{
     RemoteFs,
-    local_fs::{BrowsePurpose, CancelFlag, ListingLimits, LocalFs},
+    local_fs::{CancelFlag, ListingLimits, LocalFs},
 };
 use std::sync::Arc;
 
@@ -22,6 +22,9 @@ impl LocalDirectoryReader {
     }
 }
 impl DirectoryRead for LocalDirectoryReader {
+    fn absolute(&self, path: &str) -> Option<Directory> {
+        Directory::local_absolute(path)
+    }
     fn home(&self) -> DirectoryFuture<Directory> {
         let source = self.source.clone();
         Box::pin(async move {
@@ -31,7 +34,12 @@ impl DirectoryRead for LocalDirectoryReader {
                 .ok_or(DirectoryError::HomeUnavailable)
         })
     }
-    fn list(&self, directory: Directory, cancel: CancelFlag) -> DirectoryFuture<DirectoryListing> {
+    fn completions(
+        &self,
+        directory: Directory,
+        cancel: CancelFlag,
+        kind: CompletionKind,
+    ) -> DirectoryFuture<DirectoryListing> {
         let source = self.source.clone();
         Box::pin(async move {
             let Directory::Local(path) = directory else {
@@ -41,7 +49,7 @@ impl DirectoryRead for LocalDirectoryReader {
                 &path,
                 ListingLimits::default(),
                 &cancel,
-                BrowsePurpose::DirectoryCompletion,
+                kind.into(),
             )?))
         })
     }
@@ -55,11 +63,19 @@ impl RemoteDirectoryReader {
     }
 }
 impl DirectoryRead for RemoteDirectoryReader {
+    fn absolute(&self, path: &str) -> Option<Directory> {
+        Directory::remote_absolute(path)
+    }
     fn home(&self) -> DirectoryFuture<Directory> {
         let source = self.source.clone();
         Box::pin(async move { Ok(Directory::Remote(source.home().await?)) })
     }
-    fn list(&self, directory: Directory, cancel: CancelFlag) -> DirectoryFuture<DirectoryListing> {
+    fn completions(
+        &self,
+        directory: Directory,
+        cancel: CancelFlag,
+        kind: CompletionKind,
+    ) -> DirectoryFuture<DirectoryListing> {
         let source = self.source.clone();
         Box::pin(async move {
             cancel.check()?;
@@ -68,7 +84,7 @@ impl DirectoryRead for RemoteDirectoryReader {
             };
             let entries = source.read_dir(&path).await?;
             cancel.check()?;
-            DirectoryListing::remote(path, entries)
+            DirectoryListing::remote(path, entries, kind)
         })
     }
 }

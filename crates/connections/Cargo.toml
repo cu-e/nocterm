@@ -27,6 +27,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+nocterm-explorer = { workspace = true, features = ["test-support"] }
 nocterm-workspace = { workspace = true, features = ["test-support"] }
 toml.workspace = true
 nocterm-session = { workspace = true, features = ["test-support"] }

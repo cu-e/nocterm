@@ -518,12 +518,17 @@ fn add_agent(view: &AgentSettingsPage, off: bool, cx: &Context<AgentSettingsPage
                         .child(Input::new(&id).id("ai-new-id").small().disabled(off)),
                 )
                 .child(
-                    div().flex_1().min_w_0().child(
-                        Input::new(&command)
-                            .id("ai-new-command")
-                            .small()
-                            .disabled(off),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(match &view.ai.new_command_path {
+                            Some(path) => path.clone().into_any_element(),
+                            None => Input::new(&command)
+                                .id("ai-new-command")
+                                .small()
+                                .disabled(off)
+                                .into_any_element(),
+                        }),
                 )
                 .child(
                     Button::new("ai-add-agent")

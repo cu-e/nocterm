@@ -3,16 +3,16 @@
 use super::{
     ConnectionEditor, field, password::PasswordField, text, vault_key::VaultKeyField, watch,
 };
-use crate::{SavedPassword, SavedPasswords, VaultPlace};
+use crate::{EditorInputs, SavedPassword, VaultPlace};
 use gpui_kit::{App, Context, Entity, Subscription, Window, component::input::InputState};
 use nocterm_connections_model::draft::{AuthKind, AuthenticationDraft};
 use nocterm_connections_model::profiles::Profile;
 use nocterm_session::{Auth, CredentialId, Secret};
-use nocterm_ssh_keys::VaultSshKeys;
-use std::sync::Arc;
+use nocterm_ui::directory::PathInput;
 pub(super) struct AuthenticationFields {
     kind: AuthKind,
     key_path: Entity<InputState>,
+    key_completion: Option<Entity<PathInput>>,
     password: Entity<PasswordField>,
     place: VaultPlace,
     /// The connection signs in with a key file, which a hub window offers only to keep it.
@@ -23,8 +23,7 @@ pub(super) struct AuthenticationFields {
 impl AuthenticationFields {
     pub(super) fn new(
         profile: Option<&Profile>,
-        keys: Arc<dyn VaultSshKeys>,
-        passwords: Arc<dyn SavedPasswords>,
+        inputs: &EditorInputs,
         window: &mut Window,
         cx: &mut Context<ConnectionEditor>,
     ) -> Self {
@@ -35,6 +34,14 @@ impl AuthenticationFields {
             _ => (AuthKind::Auto, String::new()),
         };
         let key_path = field("~/.ssh/id_ed25519", path, window, cx);
+        let key_completion = inputs.directories().map(|dirs| {
+            cx.new(|cx| {
+                PathInput::field(key_path.clone(), None, dirs.local(), window, cx)
+                    .files()
+                    .configure_input(|input, _| input.id("editor-field-Private key").small())
+            })
+        });
+        let passwords = inputs.passwords().clone();
         let place = passwords.place();
         let chosen = profile.and_then(|p| p.credential);
         let password = cx.new(|cx| {
@@ -43,7 +50,7 @@ impl AuthenticationFields {
             field
         });
         let auth = profile.map(|p| &p.auth);
-        let vault_key = cx.new(|cx| VaultKeyField::new(keys, auth, window, cx));
+        let vault_key = cx.new(|cx| VaultKeyField::new(inputs.keys().clone(), auth, window, cx));
         let typed = password.read(cx).input().clone();
         let (label, passphrase) = {
             let field = vault_key.read(cx);
@@ -60,6 +67,7 @@ impl AuthenticationFields {
         Self {
             kind,
             key_path,
+            key_completion,
             password,
             place,
             key_file: kind == AuthKind::Key,
@@ -180,10 +188,10 @@ impl AuthenticationFields {
         let mut sign_in = vec![form::stacked_row("Method", hint, choice, None, cx)];
         match self.kind {
             AuthKind::Key => {
-                sign_in.push(field_row(
+                sign_in.push(form::row(
                     "Private key",
                     "Path to the key file.",
-                    &self.key_path,
+                    div().w(rems(17.)).child(self.key_input()),
                     cx,
                 ));
                 sign_in.push(form::row(
@@ -458,6 +466,16 @@ impl AuthenticationFields {
         rows
     }
 
+    fn key_input(&self) -> AnyElement {
+        if let Some(path) = &self.key_completion {
+            return path.clone().into_any_element();
+        }
+        Input::new(&self.key_path)
+            .id("editor-field-Private key")
+            .small()
+            .into_any_element()
+    }
+
     /// The key file to import, with its button beside the path so that the
     /// button stays where it was when the passphrase row appears below.
     fn import_row(&self, cx: &Context<ConnectionEditor>) -> AnyElement {
@@ -466,13 +484,7 @@ impl AuthenticationFields {
             "Path to a key file to import into the vault.",
             h_flex()
                 .gap_1()
-                .child(
-                    div().w(rems(13.)).child(
-                        Input::new(&self.key_path)
-                            .id("editor-field-Private key")
-                            .small(),
-                    ),
-                )
+                .child(div().w(rems(13.)).child(self.key_input()))
                 .child(
                     Button::new("vault-key-import")
                         .small()

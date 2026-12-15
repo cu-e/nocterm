@@ -14,7 +14,7 @@
 //! Does not own: profile/recent publication, committed authority, profile formats/rules, files, native defaults/IDs/clock, session transport,
 //! credentials, remote OS acquisition, DNS, HTTP, flag files or
 //! persistence worker lifecycle.
-//! Ports used: SettingsHandle, RemoteFs, SnapshotWriter, ShutdownCoordinator,
+//! Ports used: SettingsHandle, RemoteFs, DirectoryReaders, SnapshotWriter, ShutdownCoordinator,
 //! ProfileIds, ConnectionClock, FactsService and original terminal capability receipts.
 //! Ports provided: the `TabBar` opener and its settings page, ConnectionDirectory, checked original-workspace parent
 //! SessionSpec resolution for app composition and the core `connections.servers`

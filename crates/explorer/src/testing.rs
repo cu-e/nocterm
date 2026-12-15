@@ -1,11 +1,12 @@
 //! Test-only directory capabilities backed by session's shared in-memory ports.
 //! No native traversal or private filesystem tree is implemented here.
 use crate::directory::{
-    Directory, DirectoryError, DirectoryFuture, DirectoryListing, DirectoryRead, DirectoryReaders,
+    CompletionKind, Directory, DirectoryError, DirectoryFuture, DirectoryListing, DirectoryRead,
+    DirectoryReaders,
 };
 use nocterm_session::{
     RemoteFs,
-    local_fs::{BrowsePurpose, CancelFlag, ListingLimits, LocalFs},
+    local_fs::{CancelFlag, ListingLimits, LocalFs},
 };
 use std::sync::Arc;
 
@@ -47,6 +48,12 @@ impl MemoryDirectoryReader {
     }
 }
 impl DirectoryRead for MemoryDirectoryReader {
+    fn absolute(&self, path: &str) -> Option<Directory> {
+        match self.source {
+            MemorySource::Local(_) => Directory::local_absolute(path),
+            MemorySource::Remote(_) => Directory::remote_absolute(path),
+        }
+    }
     fn home(&self) -> DirectoryFuture<Directory> {
         match &self.source {
             MemorySource::Local(source) => {
@@ -64,7 +71,12 @@ impl DirectoryRead for MemoryDirectoryReader {
             }
         }
     }
-    fn list(&self, directory: Directory, cancel: CancelFlag) -> DirectoryFuture<DirectoryListing> {
+    fn completions(
+        &self,
+        directory: Directory,
+        cancel: CancelFlag,
+        kind: CompletionKind,
+    ) -> DirectoryFuture<DirectoryListing> {
         match (&self.source, directory) {
             (MemorySource::Local(source), Directory::Local(path)) => {
                 let source = source.clone();
@@ -73,7 +85,7 @@ impl DirectoryRead for MemoryDirectoryReader {
                         &path,
                         ListingLimits::default(),
                         &cancel,
-                        BrowsePurpose::DirectoryCompletion,
+                        kind.into(),
                     )?))
                 })
             }
@@ -81,7 +93,9 @@ impl DirectoryRead for MemoryDirectoryReader {
                 let future = source.read_dir(&path);
                 Box::pin(async move {
                     cancel.check()?;
-                    DirectoryListing::remote(path, future.await?)
+                    let entries = future.await?;
+                    cancel.check()?;
+                    DirectoryListing::remote(path, entries, kind)
                 })
             }
             _ => Box::pin(async { Err(DirectoryError::SourceMismatch) }),

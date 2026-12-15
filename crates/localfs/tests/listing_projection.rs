@@ -2,7 +2,11 @@ use nocterm_localfs::LocalFilesystem;
 use nocterm_session::local_fs::{BrowsePurpose, CancelFlag, ListingLimits, LocalFs, LocalFsError};
 use std::{fs, path::Path};
 
-const PURPOSES: [BrowsePurpose; 2] = [BrowsePurpose::Files, BrowsePurpose::DirectoryCompletion];
+const PURPOSES: [BrowsePurpose; 3] = [
+    BrowsePurpose::Files,
+    BrowsePurpose::DirectoryCompletion,
+    BrowsePurpose::PathCompletion,
+];
 
 #[test]
 fn projected_listings_keep_native_order_and_charge_skipped_names_to_both_bounds() {
@@ -84,12 +88,17 @@ fn projected_listings_keep_link_identity_and_complete_only_directory_targets() {
         assert!(projected.entries[2].is_symlink);
         assert_eq!(
             projected.entries.len(),
-            if purpose == BrowsePurpose::Files {
-                5
-            } else {
+            if purpose == BrowsePurpose::DirectoryCompletion {
                 3
+            } else {
+                5
             }
         );
+        if purpose == BrowsePurpose::PathCompletion {
+            assert!(projected.entries[2].completion_directory);
+            assert!(!projected.entries[3].completion_directory);
+            assert!(!projected.entries[4].completion_directory);
+        }
         assert_eq!(
             projected.entries,
             fs.browse(relative, Default::default(), &cancel)

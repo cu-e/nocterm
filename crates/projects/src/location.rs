@@ -35,8 +35,12 @@ pub(crate) fn path_caption(target: &ProjectTarget) -> (String, bool) {
 /// references survive metadata edits unchanged and have no inline editor.
 pub(crate) fn edit_root(
     target: &ProjectTarget,
-    value: String,
+    mut value: String,
 ) -> Result<ProjectTarget, crate::ProjectOpenError> {
+    // Completions leave one separator so the next Tab can descend.
+    if value.len() > 1 && value.ends_with('/') {
+        value.pop();
+    }
     Ok(match target {
         ProjectTarget::HostFolder { host, .. } => ProjectTarget::HostFolder {
             host: host.clone(),

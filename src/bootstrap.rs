@@ -127,12 +127,14 @@ fn start_hubs(
     })
 }
 
-/// The connection editor offers the keys of this computer's vault and keeps passwords there.
-fn offer_keys(
+/// Bind path completion and the optional local credentials to the connection editor.
+fn editor_inputs(
     connections: nocterm_connections::PreparedConnections,
+    files: &nocterm_files::Deps,
     vault: Option<&Arc<dyn VaultAccess>>,
     cx: &App,
 ) -> nocterm_connections::PreparedConnections {
+    let connections = connections.with_directory_readers(files.directory_readers());
     let Some(vault) = vault else {
         return connections;
     };
@@ -360,11 +362,11 @@ pub(crate) fn bootstrap(services: Services, cx: &mut App) -> Result<Booted, Boot
     let resources = ProjectResources::new(&hosts, ui.settings().clone(), files.directory_readers());
     let local_host = hosts.local_host.clone();
     let (hubs, hub_agents) = install_hubs(&hosts, &ui, cx);
-    let terminal_deps = terminal_dependencies(hosts, stored, &shutdown);
+    let terminal_deps = terminal_dependencies(hosts, &files, stored, &shutdown);
     // The vault opens first: the connection editor offers its keys, and its
     // credentials need the installed connections afterwards.
     let vault = vault.and_then(|setup| open_vault(setup, &ui, cx));
-    let connections = offer_keys(connections, vault.as_ref(), cx);
+    let connections = editor_inputs(connections, &files, vault.as_ref(), cx);
     let connection_inputs = connections.inputs();
     let connections = install_connections(connections, &ui, &shutdown, cx);
     let (terminal, vault) = install_terminal(terminal_deps, vault, &ui, connections.as_ref(), cx);
@@ -621,10 +623,12 @@ fn install_snippets(
 /// Compose one registry and native session capabilities for all windows.
 fn terminal_dependencies(
     hosts: HostServices,
+    files: &nocterm_files::Deps,
     stored: Option<&nocterm_core::Paths>,
     shutdown: &nocterm_store::ShutdownCoordinator,
 ) -> nocterm_terminal::Deps {
     let deps = nocterm_terminal::Deps::new(hosts.transport, hosts.local)
+        .with_local_directories(files.directory_readers().local())
         .with_graphic_decoder(Arc::new(nocterm_image_codec::NativeImageCodec))
         .with_container_sessions(hosts.container_sessions)
         .with_workspace_sessions(hosts.workspace_sessions);

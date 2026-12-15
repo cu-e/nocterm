@@ -209,14 +209,8 @@ impl ConnectionEditor {
             .map_or_else(|| inputs.next_id(), |profile| profile.id);
         let existing = profile.as_ref();
         let connection = ConnectionFields::new(existing, inputs.defaults(), window, cx);
-        let authentication = AuthenticationFields::new(
-            existing,
-            inputs.keys().clone(),
-            inputs.passwords().clone(),
-            window,
-            cx,
-        );
-        let launch = LaunchFields::new(existing, window, cx);
+        let authentication = AuthenticationFields::new(existing, &inputs, window, cx);
+        let launch = LaunchFields::new(existing, inputs.directories().is_some(), window, cx);
         let appearance = AppearanceFields::new(existing, &installed, window, cx);
         let choices = JumpHostsFields::choices(id, &installed, cx);
         let jump_hosts = JumpHostsFields::new(existing, choices, window, cx);
@@ -224,6 +218,11 @@ impl ConnectionEditor {
             nocterm_ui::SessionOptionsEditor::new(
                 existing.map(|p| p.options.clone()).unwrap_or_default(),
                 true,
+                window,
+                cx,
+            )
+            .with_local_directories(
+                inputs.directories().map(|dirs| dirs.local()),
                 window,
                 cx,
             )

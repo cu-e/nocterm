@@ -106,8 +106,12 @@ impl Deps {
 /// Supplies the lazy Explorer page to the application Settings host.
 pub fn settings_page(installed: &Installed) -> nocterm_ui::SettingsPageSpec {
     let settings = installed.settings().clone();
+    let directories = installed.directories().clone();
     nocterm_ui::SettingsPageSpec::new("explorer", "Explorer", move |window, cx| {
-        cx.new(|cx| ExplorerPage::new(settings.clone(), window, cx))
+        cx.new(|cx| {
+            ExplorerPage::new(settings.clone(), window, cx)
+                .with_local_directories(directories.local())
+        })
     })
     .with_icon(IconName::FolderTree)
     .with_viewport()

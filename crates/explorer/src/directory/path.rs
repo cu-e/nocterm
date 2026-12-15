@@ -1,5 +1,6 @@
 //! Pure path resolution and bounded completion state. No filesystem or UI work.
-use std::path::PathBuf;
+use super::CompletionKind;
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Directory {
@@ -84,34 +85,45 @@ pub fn query(value: &str, base: &Directory, home: Option<&Directory>) -> Result<
 
 #[derive(Default)]
 pub struct Cycle {
-    candidates: Vec<Candidate>,
+    entries: Arc<[Candidate]>,
+    matches: Vec<usize>,
     selected: Option<usize>,
     head: String,
 }
 impl Cycle {
     pub fn candidate_count(&self) -> usize {
-        self.candidates.len()
+        self.matches.len()
     }
     pub fn candidate(&self, index: usize) -> Option<&Candidate> {
-        self.candidates.get(index)
+        self.entries.get(*self.matches.get(index)?)
     }
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
 
     pub fn new(query: Query, entries: &[Candidate]) -> Self {
+        Self::matching(query, entries.into(), CompletionKind::Directories)
+    }
+    /// Editing a prefix reuses the names in the caller's bounded directory snapshot.
+    pub fn matching(query: Query, entries: Arc<[Candidate]>, kind: CompletionKind) -> Self {
+        let matches = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| {
+                (kind == CompletionKind::Paths || entry.directory)
+                    && entry.name.starts_with(&query.prefix)
+            })
+            .map(|(index, _)| index)
+            .collect();
         Self {
-            candidates: entries
-                .iter()
-                .filter(|entry| entry.directory && entry.name.starts_with(&query.prefix))
-                .cloned()
-                .collect(),
+            entries,
+            matches,
             head: query.head,
             selected: None,
         }
     }
     pub fn step(&mut self, reverse: bool) -> Option<String> {
-        let count = self.candidates.len();
+        let count = self.matches.len();
         if count == 0 {
             return None;
         }
@@ -124,7 +136,7 @@ impl Cycle {
         self.choose(index)
     }
     pub fn choose(&mut self, index: usize) -> Option<String> {
-        let entry = self.candidates.get(index)?;
+        let entry = self.entries.get(*self.matches.get(index)?)?;
         self.selected = Some(index);
         Some(format!(
             "{}{}{}",
@@ -209,6 +221,13 @@ mod tests {
         assert_eq!(cycle.step(true).as_deref(), Some("abd/"));
         let mut reverse = Cycle::new(query("ab", &base(), None).unwrap(), &entries);
         assert_eq!(reverse.step(true).as_deref(), Some("abd/"));
+        let mut paths = Cycle::matching(
+            query("~/ab", &base(), Some(&base())).unwrap(),
+            Arc::from(entries.as_slice()),
+            CompletionKind::Paths,
+        );
+        assert_eq!(paths.step(true).as_deref(), Some("~/ab-file"));
+        assert_eq!(paths.step(false).as_deref(), Some("~/abc/"));
         assert!(
             Cycle::new(query("z", &base(), None).unwrap(), &entries)
                 .step(false)
