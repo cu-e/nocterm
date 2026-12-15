@@ -1,4 +1,4 @@
-// Moved by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
+// Modified by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
 
 use super::super::*;
 use super::record_events;
@@ -23,6 +23,7 @@ fn skin_content() -> Bounds<Pixels> {
 /// at known coordinates so a test can tell them apart by hit geometry.
 struct RecordingRenderer {
     calls: Rc<RefCell<Vec<&'static str>>>,
+    foreign_drag: Option<DragPanel>,
 }
 
 impl RecordingRenderer {
@@ -57,12 +58,17 @@ impl TabGroupRenderer for RecordingRenderer {
             .top(px(0.))
             .w(px(80.))
             .h(px(24.))
-            .when_some(group.drag_panel(0, cx), |this, drag| {
-                this.on_drag(drag, |drag, offset, _, cx| {
-                    drag.set_drag_offset(offset);
-                    cx.new(|_| drag.clone())
-                })
-            })
+            .when_some(
+                self.foreign_drag
+                    .clone()
+                    .or_else(|| group.drag_panel(0, cx)),
+                |this, drag| {
+                    this.on_drag(drag, |drag, offset, _, cx| {
+                        drag.set_drag_offset(offset);
+                        cx.new(|_| drag.clone())
+                    })
+                },
+            )
             .into_any_element()
     }
 
@@ -95,6 +101,7 @@ impl TabGroupRenderer for RecordingRenderer {
 
 fn build_skinned_group<'a>(
     names: &[&'static str],
+    foreign_drag: Option<DragPanel>,
     cx: &'a mut TestAppContext,
 ) -> (
     Entity<TabGroup>,
@@ -104,9 +111,10 @@ fn build_skinned_group<'a>(
     let calls: Rc<RefCell<Vec<&'static str>>> = Rc::default();
     let renderer = Rc::new(RecordingRenderer {
         calls: calls.clone(),
+        foreign_drag,
     });
-    let (group, cx) = cx.add_window_view(|window, cx| {
-        TabGroup::new(NodeId::from_u64(1), window, cx).with_renderer(renderer)
+    let (group, cx) = cx.add_window_view(|_, cx| {
+        TabGroup::new(NodeId::from_u64(1), Some(cx.entity_id()), cx).with_renderer(renderer)
     });
 
     let names = names.to_vec();
@@ -155,7 +163,7 @@ fn drag_from_the_tab_into_the_content(cx: &mut VisualTestContext) {
 /// calls, and in what order.
 #[gpui::test]
 fn the_renderer_composes_frame_then_tab_bar_then_content(cx: &mut TestAppContext) {
-    let (_group, calls, cx) = build_skinned_group(&["a"], cx);
+    let (_group, calls, cx) = build_skinned_group(&["a"], None, cx);
 
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -170,7 +178,7 @@ fn the_renderer_composes_frame_then_tab_bar_then_content(cx: &mut TestAppContext
 /// active panel, and never for both.
 #[gpui::test]
 fn an_empty_group_asks_the_renderer_for_its_empty_state(cx: &mut TestAppContext) {
-    let (_group, calls, cx) = build_skinned_group(&[], cx);
+    let (_group, calls, cx) = build_skinned_group(&[], None, cx);
 
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -185,7 +193,7 @@ fn an_empty_group_asks_the_renderer_for_its_empty_state(cx: &mut TestAppContext)
 /// which the skin — not base — decides.
 #[gpui::test]
 fn the_content_frame_is_what_a_drag_is_measured_against(cx: &mut TestAppContext) {
-    let (group, calls, cx) = build_skinned_group(&["a", "b"], cx);
+    let (group, calls, cx) = build_skinned_group(&["a", "b"], None, cx);
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
     drag_from_the_tab_into_the_content(cx);
@@ -208,11 +216,35 @@ fn the_content_frame_is_what_a_drag_is_measured_against(cx: &mut TestAppContext)
     );
 }
 
+#[gpui::test]
+fn dragging_a_nested_tab_neither_previews_nor_requests_an_outer_split(cx: &mut TestAppContext) {
+    let inner = cx.new(|_| ());
+    let drag =
+        DragPanel::new(PanelId::from_u64(99), super::elsewhere()).in_area(Some(inner.entity_id()));
+    let (group, calls, cx) = build_skinned_group(&["a", "b"], Some(drag), cx);
+    let events = record_events(&group, cx);
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+
+    drag_from_the_tab_into_the_content(cx);
+    cx.update(|window, cx| {
+        assert!(cx.has_active_drag());
+        window.draw(cx).clear(cx);
+    });
+    assert!(!calls.borrow().contains(&"drop_indicator"));
+    cx.simulate_mouse_up(
+        point(px(450.), px(200.)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(events.borrow().is_empty());
+}
+
 /// A drop landing on the content frame reports a move the container can
 /// apply, and clears the hover state behind it.
 #[gpui::test]
 fn dropping_on_the_content_frame_reports_the_move(cx: &mut TestAppContext) {
-    let (group, _calls, cx) = build_skinned_group(&["a", "b"], cx);
+    let (group, _calls, cx) = build_skinned_group(&["a", "b"], None, cx);
     let events = record_events(&group, cx);
     cx.update(|window, cx| window.draw(cx).clear(cx));
 
@@ -238,7 +270,7 @@ fn dropping_on_the_content_frame_reports_the_move(cx: &mut TestAppContext) {
 /// tree is never asked to move anything.
 #[gpui::test]
 fn a_drag_over_a_locked_group_resolves_nothing(cx: &mut TestAppContext) {
-    let (group, _calls, cx) = build_skinned_group(&["a", "b"], cx);
+    let (group, _calls, cx) = build_skinned_group(&["a", "b"], None, cx);
     cx.update(|window, cx| {
         group.update(cx, |group, cx| {
             group.set_constraints(

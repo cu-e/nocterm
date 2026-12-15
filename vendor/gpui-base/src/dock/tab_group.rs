@@ -156,6 +156,8 @@ impl TabGroupConstraints {
 /// and testable, on its own.
 pub struct TabGroup {
     node: NodeId,
+    /// Only groups in the same area exchange panels. Standalone groups have no area.
+    area: Option<EntityId>,
     /// Handed to the callbacks in [`TabGroupContext`], which are built from a
     /// plain `&App` and so cannot ask for it.
     this: WeakEntity<Self>,
@@ -177,9 +179,10 @@ impl TabGroup {
     /// Only a container builds groups: a group is the entity mirror of one
     /// `Tabs` node, and it is created when that node first appears in the
     /// tree. `DockArea` is the only caller outside tests.
-    pub(crate) fn new(node: NodeId, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(node: NodeId, area: Option<EntityId>, cx: &mut Context<Self>) -> Self {
         Self {
             node,
+            area,
             this: cx.weak_entity(),
             panels: Rc::default(),
             active_ix: 0,
@@ -470,8 +473,14 @@ impl TabGroup {
             return;
         }
 
-        let placement = split_placement_at(bounds, drag.event.position);
+        // A nested area and its parent share screen coordinates. Reject the
+        // other area's drag before resolving a split or starting an animation.
         let dragged = drag.drag(cx);
+        if !dragged.belongs_to(self.area) {
+            self.clear_drop_indicator(cx);
+            return;
+        }
+        let placement = split_placement_at(bounds, drag.event.position);
         // The placeholder flies in from wherever the preview currently is.
         let source = DropPlaceholderBounds::new(
             drag.event.position - dragged.drag_offset() - bounds.origin,
@@ -575,6 +584,10 @@ impl TabGroup {
         activate: bool,
         cx: &mut Context<Self>,
     ) {
+        if !drag.belongs_to(self.area) {
+            self.clear_drop_indicator(cx);
+            return;
+        }
         let indicator = self.drop_indicator.take();
         let placement = match ix {
             Some(_) => None,

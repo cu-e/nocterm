@@ -1,3 +1,4 @@
+// Modified by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
 //! Drag hit-testing and drop geometry for the dock.
 //!
 //! This module decides *where* a drop would land and what shape a hovering
@@ -15,7 +16,8 @@ use std::{
 };
 
 use gpui::{
-    Bounds, Context, Empty, IntoElement, Pixels, Point, Render, Size, Window, point, px, size,
+    Bounds, Context, Empty, EntityId, IntoElement, Pixels, Point, Render, Size, Window, point, px,
+    size,
 };
 
 use crate::Placement;
@@ -34,6 +36,7 @@ use super::layout::{NodeId, PanelId};
 pub struct DragPanel {
     panel: PanelId,
     source: NodeId,
+    area: Option<EntityId>,
     drag_offset: Rc<Cell<Point<Pixels>>>,
     preview_size: Rc<Cell<Size<Pixels>>>,
     drag_session_id: u64,
@@ -51,10 +54,20 @@ impl DragPanel {
         Self {
             panel,
             source,
+            area: None,
             drag_offset: Rc::new(Cell::new(Point::default())),
             preview_size: Rc::new(Cell::new(Size::default())),
             drag_session_id: NEXT_DRAG_SESSION_ID.fetch_add(1, Ordering::Relaxed),
         }
+    }
+
+    pub(super) fn in_area(mut self, area: Option<EntityId>) -> Self {
+        self.area = area;
+        self
+    }
+
+    pub(super) fn belongs_to(&self, area: Option<EntityId>) -> bool {
+        self.area == area
     }
 
     pub fn panel(&self) -> PanelId {
