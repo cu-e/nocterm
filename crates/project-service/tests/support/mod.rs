@@ -13,6 +13,7 @@ pub(crate) fn definition(value: u8) -> ProjectDefinition {
         id: project(value),
         name: "Project".into(),
         ai_description: String::new(),
+        private_chat_history: None,
         target: ProjectTarget::HostFolder {
             host: HostLocator::Local,
             root: RootPath::parse("/srv/project").unwrap(),

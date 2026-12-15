@@ -178,7 +178,7 @@ impl AgentPanel {
         if let Some(error) = retired.into_error() {
             self.notices.set_error(Some(error.to_string()));
         }
-        let deps = self.host.deps_for_source(self.source);
+        let deps = self.host.deps_for_source(self.source, cx);
         let account_notice = match &deps {
             Ok(_) => None,
             Err(ChatHostError::Account(error)) => AccountNotice::from_capture(error),
@@ -193,6 +193,7 @@ impl AgentPanel {
             self.history.switch_context(window, cx);
             self.sign_ins.clear();
             self.reset_chat_view(cx);
+            self.restore_context_input(window, cx);
         }
         self.chats.release_quiet_hidden(cx);
         if !self.settings.setting::<nocterm_ai::AiSettings>(cx).enabled {
@@ -227,7 +228,7 @@ impl AgentPanel {
         if source == self.source {
             return;
         }
-        let deps = match self.host.deps_for_source(source) {
+        let deps = match self.host.deps_for_source(source, cx) {
             Ok(deps) => deps,
             Err(error) => {
                 match &error {
@@ -252,6 +253,14 @@ impl AgentPanel {
         self.sign_ins.clear();
         self.notices.set_error(None);
         self.reset_chat_view(cx);
+        self.restore_context_input(window, cx);
+        self.load_history(cx);
+        self.adopt_saved_chats(window, cx);
+        self.refresh_other_windows(cx);
+        self.sync_approval_attention(window, cx);
+        cx.notify();
+    }
+    fn restore_context_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(thread) = self.current() {
             let binding = self.composer.bind_loading(thread.entity_id(), cx);
             let archived = thread.read(cx).is_archived();
@@ -262,10 +271,6 @@ impl AgentPanel {
         } else {
             self.composer.set_text("", window, cx);
         }
-        self.load_history(cx);
-        self.adopt_saved_chats(window, cx);
-        self.sync_approval_attention(window, cx);
-        cx.notify();
     }
     fn on_workspace_event(
         &mut self,

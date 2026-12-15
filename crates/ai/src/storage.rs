@@ -4,6 +4,8 @@ use crate::{
     history::{ChatSummary, HistoryCodecError, SavedChat, SharedChat},
 };
 use futures::future::BoxFuture;
+use nocterm_project_model::{ContextId, MAX_PROJECTS, ProjectId};
+use std::collections::BTreeSet;
 use std::{path::PathBuf, sync::Arc};
 mod prepared;
 pub use prepared::{PreparedChatBytes, PreparedChatLoad};
@@ -24,6 +26,8 @@ pub enum AgentStorageError {
     Interrupted,
     #[error("Invalid chat identity: {0}")]
     InvalidId(String),
+    #[error("Choose only workspaces for private chat history deletion")]
+    InvalidWorkspaceTargets,
     #[error("Saved chat was not found: {0}")]
     NotFound(String),
     #[error(
@@ -129,6 +133,29 @@ pub fn require_local_scope(
     require_chat_scope(expected.context(), actual.context())
 }
 pub type StorageFuture<T> = BoxFuture<'static, Result<T, AgentStorageError>>;
+/// Explicitly erase selected workspaces' local history in every device-local
+/// account partition. Never remove General or send a request to a server.
+/// The caller orders this action against saves. A partial failure can be retried.
+pub trait WorkspaceHistoryErase: Send + Sync {
+    fn erase(&self, scopes: Vec<ContextId>) -> StorageFuture<()>;
+}
+
+/// Check the complete request before admitting the first removal.
+pub fn workspace_history_targets(
+    scopes: Vec<ContextId>,
+) -> Result<BTreeSet<ProjectId>, AgentStorageError> {
+    if scopes.len() > MAX_PROJECTS {
+        return Err(AgentStorageError::InvalidWorkspaceTargets);
+    }
+    scopes
+        .into_iter()
+        .map(|scope| match scope {
+            ContextId::Project(id) => Ok(id),
+            ContextId::General => Err(AgentStorageError::InvalidWorkspaceTargets),
+        })
+        .collect()
+}
+
 /// Futures perform I/O only when polled by the background storage executor.
 pub trait AgentStateRepository: Send + Sync {
     fn load(&self) -> StorageFuture<AgentStateFile>;

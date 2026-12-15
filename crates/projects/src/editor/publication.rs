@@ -79,9 +79,13 @@ impl ProjectPublication {
         }
         let saved = editor
             .update_in(cx, |this, _, cx| {
-                this.installed
-                    .model()
-                    .save(candidate, self.expected.clone(), cx)
+                crate::history::save_definition(
+                    &this.installed,
+                    candidate,
+                    self.expected.clone(),
+                    this.history_default,
+                    cx,
+                )
             })
             .map_err(|_| nocterm_project_providers::ProjectSetupError::Canceled)?;
         saved.await?;

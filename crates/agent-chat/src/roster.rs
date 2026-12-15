@@ -61,6 +61,10 @@ impl ChatRoster {
     pub fn host(&self) -> &ChatDeps {
         self.contexts.current().host()
     }
+    /// Returns whether the visible history was cleared.
+    pub fn clear_revoked_history(&mut self, cx: &mut App) -> bool {
+        self.contexts.clear_revoked(cx)
+    }
     pub fn contains_any(&self, id: EntityId) -> bool {
         self.contexts.contains_any(id)
     }

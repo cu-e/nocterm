@@ -212,11 +212,7 @@ fn native_settings(
             cx,
             |window, cx| {
                 cx.new(|cx| {
-                    crate::settings_page::WorkspacesPage::new(
-                        installed.settings().clone(),
-                        window,
-                        cx,
-                    )
+                    crate::settings_page::WorkspacesPage::new(installed.clone(), window, cx)
                 })
             },
         )

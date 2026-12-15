@@ -13,6 +13,7 @@ fn catalog(value: u8) -> Catalog {
             id: ProjectId::from_bytes([value; 16]),
             name: "Project".into(),
             ai_description: String::new(),
+            private_chat_history: None,
             target: ProjectTarget::HostFolder {
                 host: HostLocator::Local,
                 root: RootPath::parse("/srv/project").unwrap(),

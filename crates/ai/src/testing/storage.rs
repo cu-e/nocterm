@@ -5,7 +5,7 @@ use crate::{
     history::{self, ChatSummary, FileStamp, SavedChat, SharedChat},
     storage::{
         AgentStateRepository, AgentStorageError, ChatRepository, PreparedChatBytes,
-        PreparedChatLoad, StorageFuture,
+        PreparedChatLoad, StorageFuture, WorkspaceHistoryErase, workspace_history_targets,
     },
 };
 use futures::channel::oneshot;
@@ -25,6 +25,7 @@ pub enum StorageOperation {
     Decoded(String),
     Save(String),
     Delete(String),
+    EraseWorkspaceHistory,
 }
 type Release = oneshot::Receiver<Result<(), AgentStorageError>>;
 #[derive(Default)]
@@ -194,6 +195,27 @@ impl AgentStateRepository for InMemoryAgentRepository {
         Box::pin(async move {
             this.begin(StorageOperation::SaveState).await?;
             this.seed_state(state);
+            Ok(())
+        })
+    }
+}
+impl WorkspaceHistoryErase for InMemoryAgentRepository {
+    fn erase(&self, scopes: Vec<history::ContextId>) -> StorageFuture<()> {
+        let this = self.clone();
+        Box::pin(async move {
+            let projects = workspace_history_targets(scopes)?;
+            if projects.is_empty() {
+                return Ok(());
+            }
+            this.begin(StorageOperation::EraseWorkspaceHistory).await?;
+            this.state
+                .lock()
+                .unwrap()
+                .chats
+                .retain(|scope, _| match scope.context() {
+                    history::ContextId::General => true,
+                    history::ContextId::Project(id) => !projects.contains(&id),
+                });
             Ok(())
         })
     }

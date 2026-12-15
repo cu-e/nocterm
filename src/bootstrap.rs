@@ -370,6 +370,7 @@ pub(crate) fn bootstrap(services: Services, cx: &mut App) -> Result<Booted, Boot
     let snippets = install_snippets(stored, ui.settings(), &shutdown, cx);
     let shell = (&layout, &ui, &shutdown);
     let agent = install_agent(agent, terminal_auth, images, shell, hub_agents, cx);
+    let (agent, projects) = connect_workspace_history(agent, projects);
     let files = install_files(files, &ui, &shutdown, cx);
     let keymap = install_keymap(stored, &shutdown, cx);
     let clock: Arc<dyn WallClock> = Arc::new(nocterm_local::SystemClock::default());
@@ -624,6 +625,27 @@ fn terminal_dependencies(
     let registry = Arc::new(nocterm_store::RecordingRegistry::new(log_factory));
     report_store_registration("recording", registry.register(shutdown));
     deps.with_recording(registry)
+}
+
+/// The agent reads the live catalog. The catalog's destructive edits use
+/// the runtime writer without capturing an installation that points back.
+fn connect_workspace_history(
+    agent: nocterm_agent::Installed,
+    projects: Option<nocterm_projects::Installed>,
+) -> (
+    nocterm_agent::Installed,
+    Option<nocterm_projects::Installed>,
+) {
+    let Some(projects) = projects else {
+        return (agent, None);
+    };
+    let runtime = agent.runtime().clone();
+    let catalog = projects.clone();
+    let agent = agent.with_private_history(move |id, cx| catalog.private_history(id, cx));
+    let projects = projects.with_history_change(move |erase, publish, cx| {
+        runtime.change_workspace_history(erase, publish, cx)
+    });
+    (agent, Some(projects))
 }
 
 /// Installs the agent feature; a supplied terminal sign-in opener replaces the one in `agent`.

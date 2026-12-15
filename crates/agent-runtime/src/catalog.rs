@@ -416,6 +416,10 @@ impl Catalog {
             tracing::warn!(%error, "could not refresh changed agent history");
         }
     }
+    pub(super) fn discard_contexts(&mut self, contexts: &std::collections::HashSet<ContextId>) {
+        self.scopes
+            .retain(|scope, _| !contexts.contains(&scope.context()));
+    }
     pub(super) fn invalidate(&mut self, scope: ChatScope) {
         self.scopes.remove(&scope);
     }

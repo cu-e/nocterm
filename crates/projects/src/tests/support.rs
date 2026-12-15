@@ -1,6 +1,6 @@
 use super::*;
 
-struct NoTerminals;
+pub(super) struct NoTerminals;
 impl ProjectTerminalOpen for NoTerminals {
     fn capture(
         &self,
@@ -22,6 +22,7 @@ pub(super) fn definition(value: u8) -> ProjectDefinition {
         id: ProjectId::from_bytes([value; 16]),
         name: format!("Workspace {value}"),
         ai_description: String::new(),
+        private_chat_history: None,
         target: ProjectTarget::HostFolder {
             host: HostLocator::Local,
             root: RootPath::parse(format!("/srv/project-{value}")).unwrap(),

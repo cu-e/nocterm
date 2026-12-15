@@ -16,6 +16,7 @@ mod container_selection;
 mod creation;
 mod creation_layout;
 mod environment;
+mod history;
 mod image_selection;
 mod inventory_discovery;
 mod library;

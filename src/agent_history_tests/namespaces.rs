@@ -1,6 +1,7 @@
 //! Scope authority and generated paths are checked through the public repository.
 use super::*;
 use nocterm_ai::model::content::Content;
+use nocterm_ai::storage::WorkspaceHistoryErase;
 use nocterm_ai::thread::Entry;
 use nocterm_session::{
     local_fs::LocalFsError,
@@ -36,6 +37,104 @@ fn fake(directory: &Path) -> (FileChatRepository, Arc<InMemoryFs>) {
         filesystem,
     )
 }
+#[test]
+fn workspace_erasure_includes_unlisted_and_older_chats_beyond_the_catalog_capacity() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let scope = project();
+    let mut record = chat(scope);
+    record.entries.truncate(1);
+    save(root, &record).unwrap();
+    let partition = document(root, scope, &record.header.id, "json")
+        .parent()
+        .unwrap()
+        .to_owned();
+    for index in 2..=MAX_RESTORED + 2 {
+        if index > MAX_RESTORED + 1 {
+            record.entries.clear();
+        }
+        record.header.id = format!("00000000-0000-4000-8000-{index:012x}");
+        let file = document(root, scope, &record.header.id, "json");
+        fs::write(file, history::encode(&record).unwrap()).unwrap();
+    }
+    fs::write(partition.join("unrelated.json"), b"keep").unwrap();
+    assert_eq!(load_catalog(root, scope).len(), MAX_RESTORED);
+    block_on(repository(root).erase(vec![scope])).unwrap();
+    assert_eq!(fs::read_dir(&partition).unwrap().count(), 1);
+    assert_eq!(fs::read(partition.join("unrelated.json")).unwrap(), b"keep");
+}
+
+#[test]
+fn workspace_erasure_rejects_mixed_general_requests_before_touching_any_transcript() {
+    let directory = tempfile::tempdir().unwrap();
+    let (repository, filesystem) = fake(directory.path());
+    let chat = chat(project());
+    block_on(repository.save(Arc::new(SharedChat {
+        metadata: chat.clone(),
+        queue: Vec::new(),
+    })))
+    .unwrap();
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let observed = reads.clone();
+    filesystem.observe_local(Arc::new(move |operation, path: &Path| {
+        if operation == FsOperation::Read {
+            observed.lock().unwrap().push(path.to_owned());
+        }
+    }));
+    assert!(matches!(
+        block_on(repository.erase(vec![project(), ContextId::General])),
+        Err(AgentStorageError::InvalidWorkspaceTargets)
+    ));
+    assert!(reads.lock().unwrap().is_empty());
+    block_on(repository.erase(vec![project()])).unwrap();
+    assert_eq!(
+        *reads.lock().unwrap(),
+        [document(
+            directory.path(),
+            project(),
+            &chat.header.id,
+            "json"
+        )]
+    );
+    assert!(block_on(repository.catalog(project())).unwrap().is_empty());
+}
+#[test]
+fn a_failed_workspace_erase_keeps_the_preferred_v3_record_until_retry() {
+    let directory = tempfile::tempdir().unwrap();
+    let (repository, filesystem) = fake(directory.path());
+    let mut record = chat(project());
+    record.entries.truncate(1);
+    for version in [2, 3] {
+        record.version = version;
+        block_on(repository.save(Arc::new(SharedChat {
+            metadata: record.clone(),
+            queue: Vec::new(),
+        })))
+        .unwrap();
+    }
+    let old = document(directory.path(), project(), &record.header.id, "json");
+    filesystem.fail_next_local(
+        FsOperation::RemoveFile,
+        old.clone(),
+        LocalFsError::PermissionDenied(old),
+    );
+    assert!(matches!(
+        block_on(repository.erase(vec![project()])),
+        Err(AgentStorageError::Filesystem(_))
+    ));
+    assert_eq!(
+        block_on(repository.load(project(), record.header.id.clone()))
+            .unwrap()
+            .version,
+        3
+    );
+    block_on(repository.erase(vec![project()])).unwrap();
+    assert!(matches!(
+        block_on(repository.load(project(), record.header.id)),
+        Err(AgentStorageError::NotFound(_))
+    ));
+}
+
 #[test]
 fn warm_catalog_and_ordinary_autosave_only_read_the_bounded_authoritative_header() {
     let directory = tempfile::tempdir().unwrap();
@@ -124,6 +223,10 @@ fn wrong_scope_inside_a_partition_cannot_be_listed_overwritten_or_deleted() {
     ));
     assert!(matches!(
         block_on(repository.delete(project(), chat.header.id)),
+        Err(AgentStorageError::ScopeMismatch { .. })
+    ));
+    assert!(matches!(
+        block_on(repository.erase(vec![project()])),
         Err(AgentStorageError::ScopeMismatch { .. })
     ));
     assert_eq!(fs::read(path).unwrap(), bytes);
@@ -224,6 +327,7 @@ fn generated_namespace_links_cannot_alias_general_or_another_project() {
         fs::create_dir_all(link.parent().unwrap()).unwrap();
         symlink(foreign.path(), &link).unwrap();
         assert!(save(directory.path(), &chat(project())).is_err());
+        assert!(block_on(repository(directory.path()).erase(vec![project()])).is_err());
         assert!(fs::read_dir(foreign.path()).unwrap().next().is_none());
     }
 }
@@ -398,6 +502,7 @@ fn a_transcript_leaf_link_cannot_read_overwrite_or_delete_another_bucket() {
     assert!(load_scoped(directory.path(), project(), &own.header.id).is_err());
     assert!(save(directory.path(), &own).is_err());
     assert!(block_on(repository(directory.path()).delete(project(), own.header.id)).is_err());
+    assert!(block_on(repository(directory.path()).erase(vec![project()])).is_err());
     assert_eq!(fs::read(target).unwrap(), before);
     assert!(fs::symlink_metadata(path).unwrap().is_symlink());
 }
@@ -429,6 +534,10 @@ fn portable_identity_refuses_projects_while_general_history_remains_available() 
     ));
     assert!(matches!(
         block_on(repository.catalog(project())),
+        Err(AgentStorageError::ScopeUnsupported(_))
+    ));
+    assert!(matches!(
+        block_on(repository.erase(vec![project()])),
         Err(AgentStorageError::ScopeUnsupported(_))
     ));
 }

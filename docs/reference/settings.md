@@ -92,3 +92,4 @@
 | `vault.auto_lock_minutes` | "integer"; 1–1440 | `15` | Lock after this many minutes without vault use (1–1440). |
 | `vault.prompt_on_startup` | "boolean" | `false` | Prompt for the master password when Nocterm starts. |
 | `workspaces.container_directory` | "string" | `"/home"` | Absolute POSIX project directory used when a container directory is left empty. |
+| `workspaces.private_chat_history` | "boolean" | `true` | Keep a separate AI history unless the workspace overrides this setting. |

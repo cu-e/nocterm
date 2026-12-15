@@ -10,7 +10,7 @@ use nocterm_ai::{
     local_environment::ChatScope,
     storage::{
         AgentStorageError, ChatRepository, PreparedChatBytes, PreparedChatLoad, StorageFuture,
-        require_local_scope,
+        WorkspaceHistoryErase, require_local_scope,
     },
 };
 use nocterm_session::local_fs::{LocalDirectory, LocalFs};
@@ -27,6 +27,12 @@ impl FileChatRepository {
         Self {
             root: Root::new(dir, filesystem),
         }
+    }
+}
+impl WorkspaceHistoryErase for FileChatRepository {
+    fn erase(&self, scopes: Vec<ContextId>) -> StorageFuture<()> {
+        let root = self.root.clone();
+        Box::pin(async move { crate::erase::workspaces(&root, scopes) })
     }
 }
 impl ChatRepository for FileChatRepository {

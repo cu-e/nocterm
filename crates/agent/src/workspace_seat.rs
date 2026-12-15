@@ -43,7 +43,13 @@ impl WorkspaceSeat {
 }
 impl ChatWorkspace for WorkspaceSeat {
     fn for_chat(&self, key: &ChatKey) -> Result<Seat, AgentStorageError> {
-        require_chat_scope(self.source.context(), key.scope())?;
+        // Storage membership can be shared. Terminal authority still comes
+        // exclusively from the original surface receipt below.
+        let expected = self
+            .runtime
+            .as_ref()
+            .map_or(self.source.context(), |runtime| runtime.scope());
+        require_chat_scope(expected, key.scope())?;
         let environment = match &self.runtime {
             Some(runtime) => runtime.environment()?.clone(),
             None => Default::default(),
