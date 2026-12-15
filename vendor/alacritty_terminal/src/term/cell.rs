@@ -132,6 +132,9 @@ pub struct CellExtra {
     hyperlink: Option<Hyperlink>,
     #[cfg_attr(feature = "serde", serde(default, skip_serializing_if = "Option::is_none"))]
     logical_line: Option<LogicalLine>,
+    /// Opaque host-owned graphic anchor, never serialized or copied as text.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    graphic: Option<std::num::NonZeroU64>,
 }
 
 /// Presentation metadata carried by cells through scroll and reflow. Nocterm patch.
@@ -176,9 +179,18 @@ impl Cell {
         if self.logical_line() == logical_line { return; }
         let extra = self.extra.get_or_insert_with(Default::default);
         Arc::make_mut(extra).logical_line = logical_line;
-        if logical_line.is_none() && extra.zerowidth.is_empty() && extra.underline_color.is_none() && extra.logical_line.is_none() && extra.hyperlink.is_none() {
+        if logical_line.is_none() && extra.zerowidth.is_empty() && extra.underline_color.is_none() && extra.logical_line.is_none() && extra.graphic.is_none() && extra.hyperlink.is_none() {
             self.extra = None;
         }
+    }
+
+    /// An opaque row marker that moves and is erased with the grid cell.
+    pub fn graphic(&self) -> Option<std::num::NonZeroU64> {
+        self.extra.as_ref()?.graphic
+    }
+
+    pub fn set_graphic(&mut self, marker: std::num::NonZeroU64) {
+        Arc::make_mut(self.extra.get_or_insert_with(Default::default)).graphic = Some(marker);
     }
 
     /// Zerowidth characters stored in this cell.
@@ -215,7 +227,7 @@ impl Cell {
             && self
                 .extra
                 .as_ref()
-                .is_none_or(|extra| extra.zerowidth.is_empty() && extra.hyperlink.is_none() && extra.logical_line.is_none())
+                .is_none_or(|extra| extra.zerowidth.is_empty() && extra.hyperlink.is_none() && extra.logical_line.is_none() && extra.graphic.is_none())
         {
             self.extra = None;
         } else {
@@ -236,7 +248,7 @@ impl Cell {
             && self
                 .extra
                 .as_ref()
-                .is_none_or(|extra| extra.zerowidth.is_empty() && extra.underline_color.is_none() && extra.logical_line.is_none());
+                .is_none_or(|extra| extra.zerowidth.is_empty() && extra.underline_color.is_none() && extra.logical_line.is_none() && extra.graphic.is_none());
 
         if should_drop {
             self.extra = None;
@@ -257,6 +269,7 @@ impl GridCell for Cell {
     #[inline]
     fn is_empty(&self) -> bool {
         self.logical_line().is_none()
+            && self.graphic().is_none()
             && (self.c == ' ' || self.c == '\t')
             && self.bg == Color::Named(NamedColor::Background)
             && self.fg == Color::Named(NamedColor::Foreground)
@@ -329,6 +342,19 @@ mod tests {
 
     use crate::grid::Row;
     use crate::index::Column;
+
+    #[test]
+    fn graphic_marker_moves_with_a_blank_cell_and_reset_releases_it() {
+        let marker = std::num::NonZeroU64::new(1).unwrap();
+        let mut cell = Cell::default();
+        cell.set_graphic(marker);
+        assert!(!cell.is_empty());
+        let copy = cell.clone();
+        cell.reset(&Cell::default());
+        assert_eq!(copy.graphic(), Some(marker));
+        assert_eq!(cell.graphic(), None);
+        assert!(cell.is_empty());
+    }
 
     #[test]
     fn cell_size_is_below_cap() {
