@@ -229,13 +229,16 @@ fn project_window(
         &[nocterm_connections::plugin::CORE],
         &[&nocterm_projects::plugin::PLUGIN],
         cx,
-    );
+    )
+    .with_settings(connections.settings().clone());
     gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
         window.activate_window();
         cx.new(|cx| {
             let mut workspace = Workspace::new(deps, window, cx);
             nocterm_terminal::register(terminal, &mut workspace);
             nocterm_connections::register(connections, &mut workspace, window, cx).unwrap();
+            nocterm_connections::TabBar::local(Some(connections.clone()))
+                .register(&mut workspace, connections.settings().clone());
             workspace.set_chat_connection_opener(crate::project_setup::chat_connection_opener(
                 terminal,
                 connections,
@@ -300,6 +303,93 @@ fn a_workspace_copies_the_focused_matching_servers_shell_configuration(cx: &mut 
     let mut expected = selected.launch.unwrap();
     expected.cwd = Some("/home/test/project".into());
     assert_eq!(f.transport.requests().last().unwrap().launch, expected);
+}
+
+#[gpui_kit::test]
+fn double_clicking_the_inner_tab_strip_opens_only_a_folder_terminal(cx: &mut TestAppContext) {
+    let f = ProjectFixture::new(HostLocator::Local, cx);
+    let (parent, _parent_driver) = f.local_parent(cx);
+    let _first = f.open_project(cx);
+    f.assert_first_terminal(parent, cx);
+    let next = f.transport.queue(None, None);
+    cx.update_window(f.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.double_click("project-terminal-free-header", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    connected(&next, cx);
+    cx.update_window(f.window, |_, window, cx| {
+        window.render_frame(cx);
+        let workspace = f.workspace.read(cx);
+        assert_eq!(workspace.terminals(cx).len(), 2);
+        assert!(!workspace.new_tab_menu_is_open());
+        assert!(window.try_find("menu-open-vault").is_none());
+        let requests = f.transport.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(
+            requests[2].launch.cwd.as_deref(),
+            Some("/home/test/project")
+        );
+        window.click("new-tab", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(f.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(f.workspace.read(cx).new_tab_menu_is_open());
+        assert!(window.find("menu-open-vault").visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn a_focused_workspace_new_tab_command_ignores_the_main_bars_local_preference(
+    cx: &mut TestAppContext,
+) {
+    use nocterm_workspace::tab_settings::{TabAction, TabSettings};
+
+    let server = spec("workspace.example");
+    let f = ProjectFixture::new(
+        HostLocator::SshDirect {
+            target: server.target.clone(),
+            via: Vec::new(),
+        },
+        cx,
+    );
+    cx.update(|cx| {
+        f.connections
+            .settings()
+            .update::<TabSettings>(cx, |settings| {
+                settings.double_click = TabAction::Local;
+            })
+    })
+    .now_or_never()
+    .unwrap()
+    .unwrap();
+    let (_parent, _parent_driver) = f.remote_parent(server, cx);
+    let _first = f.open_project(cx);
+    let next = f.transport.queue(None, None);
+    cx.update_window(f.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(nocterm_workspace::NewTab), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    connected(&next, cx);
+    cx.update(|cx| {
+        let workspace = f.workspace.read(cx);
+        assert_eq!(workspace.items(cx).count(), 2);
+        assert_eq!(workspace.terminals(cx).len(), 2);
+        assert!(!workspace.new_tab_menu_is_open());
+        let requests = f.transport.requests();
+        assert_eq!(requests.len(), 3);
+        assert_eq!(requests[2].target, requests[1].target);
+        assert_eq!(
+            requests[2].launch.cwd.as_deref(),
+            Some("/home/test/project")
+        );
+    });
 }
 
 #[gpui_kit::test]
