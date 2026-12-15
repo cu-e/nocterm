@@ -387,6 +387,13 @@ absent; unobservable limits never become a host memory percentage
 
 ## Workspaces
 
+The Workspaces page edits the default for private AI chat history. Saved and
+temporary workspace settings can override it or return to the default. Turning
+it off asks for confirmation before deleting private conversations on this device.
+The agent panel receives the effective preference from bootstrap and uses the
+shared General history when disabled. Its terminal seat retains the original
+surface ([ADR 0182](../adr/0182-workspace-chat-history.md)).
+
 Workspace removal uses a compact native confirmation. Folder and unknown-provider
 locations remove metadata only. Docker/Podman locations offer mutually exclusive
 Keep (default), Stop and Delete choices with their consequences. Stop/Delete retain
@@ -430,7 +437,10 @@ server. Image sources use a single full-width bounded result viewport.
 
 A connected General terminal's context menu creates a temporary folder workspace
 from that exact terminal's observed working directory and captured launch, even
-if another tab is selected. The workspace tab's context menu opens its settings.
+if another tab is selected. The tab context menu and header gear open the same
+workspace settings. Clicking a known folder in the header edits it in place.
+Enter submits the literal folder against the definition captured on click.
+Escape or focus loss discards an unsubmitted edit.
 Same-host folder edits change the root for future terminals, not existing shells;
 temporary definitions live only in the current application process
 ([ADR 0179](../adr/0179-temporary-workspaces-from-terminal-tabs.md)).
@@ -578,6 +588,10 @@ from the conversation and the session ([ADR 0009](../adr/0009-thread-composer.md
 Its state is private. Prompt admission prepares a candidate queue, validates structural
 and storage budgets without mutation, then commits the queue, draft and image changes
 as one transition. Editing retains the original context until the edit ends.
+The native input owns atomic image tokens. Its per-document identities keep
+pictures in reading order through typing, selection and undo. Deleted pictures
+can occupy one additional prompt budget until the input is replaced
+([ADR 0184](../adr/0184-inline-images-follow-prompt-order.md)).
 
 A private `SessionDriver` owns the lease, session phase, visibility, pending restore,
 reported agent information and outstanding-operation counter. Open, authentication,

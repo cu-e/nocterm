@@ -161,8 +161,15 @@ earlier message copies the chat up to and including that message, and the copy
 starts a new agent session: the agent cannot be made to forget what came after,
 with bounded saved conversation context accompanying its next prompt.
 
-Attached images are shown as a row of thumbnails above the message field, each
-with its own remove button, and in a row inside the sent message. Tool output
+Pasting or choosing an image inserts an **Image** chip at the caret.
+Hover over it to see the picture. Use its × or Backspace to remove it.
+The queue, sent message and agent request keep the pictures between the words
+where you put them. An unsent draft keeps its images while you switch chats
+in the app. If you quit before sending, the draft saves just its text.
+A reopened hub chat shows an image's name in place when its preview is
+unavailable.
+
+Tool output
 is shown as the text the tool returned, wrapping long lines, and as JSON only
 for other content.
 
@@ -197,7 +204,7 @@ to finish before sending. Other messages keep their order. The pencil edits a
 queued message in place and restores your unsent composer draft after saving or
 cancelling. The bin removes a queued message without sending it; the one being
 edited cannot be removed. Send-now controls are disabled while editing. Queued images are saved
-in full; a message exceeding the saved chat's 32 MiB limit is rejected with its
+in full; a message exceeding the saved chat's 128 MiB encoded limit is rejected with its
 draft intact. Restored queues wait for an explicit send-now action. Stopping,
 authentication failures and session failures retain and pause the remaining queue.
 A disk-write failure also pauses the queue and reports the problem. Finishing or
@@ -263,18 +270,24 @@ window tokens/cost.
 Modes, models, effort and image input depend on the agent's real ACP
 capabilities/configuration. A missing capability does not mean that a default
 model or token count can be invented. Model favorites are keyed by agent,
-configuration option and value. `agents.toml` also keeps the options each agent
-last reported and the model and reasoning effort last chosen for it: a new chat
-shows them before its session opens and starts with that model and effort. Each
-chat then keeps its own configuration, mode included, in its saved file: every
-session the chat opens (after idle release, a failure or a restart) is given the
-chat's values, one option at a time, before the first prompt; a value the agent
-no longer offers is skipped. Changes the agent reports itself become the chat's.
-Modes are kept per chat and never carried over to other chats. Image input accepts validated PNG, JPEG, GIF and
+configuration option and value. `agents.toml` stores the last menus each agent
+reported and the choices you make in the composer. New chats with that agent
+reuse your model, effort, mode, approval policy and other settings across restarts.
+**Choosing automatic approval also sets it for future chats with that agent.**
+Servers and terminals must be attached separately in each chat.
+
+An existing chat keeps its own configuration. Before sending the first prompt
+in a session, Nocterm checks each choice against the available options. If the
+agent drops an option or a value, Nocterm uses the agent's default. A change
+reported by the agent updates only that chat.
+
+Image input accepts validated PNG, JPEG, GIF and
 WebP, at most 5 MiB per image, eight images and 20 MiB per prompt. Decoding is
 bounded to 4096 pixels per axis, 16 million pixels and 64 MiB allocation.
 Transcript previews preserve aspect ratio and alpha, fit 640 pixels per axis and
-encode at most 4 MiB of PNG; prompt/history encoding retains the original image.
+encode at most 4 MiB of PNG. Agents receive the originals. In saved local
+transcripts, an image whose Base64 data exceeds 512 KiB leaves a notice in its
+place.
 
 ## Usage and plan limits
 
