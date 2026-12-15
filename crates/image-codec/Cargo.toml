@@ -1,6 +1,6 @@
 [package]
 name = "nocterm-image-codec"
-description = "Bounded native image inspection and preview encoding."
+description = "Bounded native image inspection, previews and terminal graphics."
 version = "0.0.0"
 edition.workspace = true
 license-file.workspace = true
@@ -8,7 +8,11 @@ publish = false
 [package.metadata.nocterm]
 layer = "adapter"
 [dependencies]
+base64.workspace = true
+flate2.workspace = true
+gif = "0.14"
 nocterm-ai.workspace = true
+nocterm-vt.workspace = true
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 png = "0.18"
 [lints]

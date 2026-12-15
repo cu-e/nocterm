@@ -174,6 +174,11 @@ impl TerminalView {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.cursor.set_active(window.is_window_active());
                 this.sync_cursor_clock(cx);
+                if !this.painted_frame().graphics.is_empty()
+                    && gpui_kit::is_view_rendered(window, cx.entity_id())
+                {
+                    cx.notify_paint();
+                }
             }),
         ];
 
@@ -215,6 +220,13 @@ impl TerminalView {
 
     pub(crate) fn painted_frame(&self) -> std::cell::Ref<'_, Frame> {
         self.cache.frame()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn painted_graphics(
+        &self,
+    ) -> std::cell::Ref<'_, Vec<crate::element::PaintedGraphic>> {
+        self.cache.painted_graphics()
     }
 
     #[cfg(test)]

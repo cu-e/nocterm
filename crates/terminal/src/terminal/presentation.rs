@@ -11,9 +11,9 @@ pub(super) struct TerminalScreen {
     completed_scan: Option<nocterm_vt::CompletedSearch>,
 }
 impl TerminalScreen {
-    pub(super) fn new(options: EmulatorOptions) -> Self {
+    pub(super) fn new(options: EmulatorOptions, graphics: bool) -> Self {
         Self {
-            emulator: Emulator::new(TermSize::default(), options),
+            emulator: Emulator::new(TermSize::default(), options).with_graphics(graphics),
             display_revision: 0,
             find: FindState::default(),
             find_task: None,

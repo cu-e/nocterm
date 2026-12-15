@@ -18,6 +18,7 @@ use alacritty_terminal::{
     },
 };
 
+use crate::{graphics::Graphics, osc_guard::Input};
 mod input;
 
 /// Narrowest grid the emulator will lay out.
@@ -292,6 +293,7 @@ pub struct LineMetadata {
 /// place and keeps its allocations.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Frame {
+    pub graphics: Vec<crate::graphics::Placement>,
     pub size: TermSize,
     /// Row-major: the cell at `(row, col)` is `cells[row * cols + col]`.
     pub cells: Vec<Cell>,
@@ -354,6 +356,7 @@ impl EventListener for Listener {
 pub struct Emulator {
     term: Term<Listener>,
     parser: Processor,
+    graphics: Option<Box<Graphics>>,
     osc_guard: crate::osc_guard::OscGuard,
     events: Arc<Mutex<Vec<Event>>>,
     size: TermSize,
@@ -383,6 +386,7 @@ impl Emulator {
         Self {
             term: Term::new(options.to_config(), &size, Listener(events.clone())),
             parser: Processor::new(),
+            graphics: None,
             osc_guard: crate::osc_guard::OscGuard::default(),
             events,
             size,
@@ -395,6 +399,12 @@ impl Emulator {
             mouse_tracking_epoch: 0,
             search_match: None,
         }
+    }
+
+    /// Enable direct inline graphics when a renderer and decoder are installed.
+    pub fn with_graphics(mut self, enabled: bool) -> Self {
+        self.graphics = enabled.then(Box::default);
+        self
     }
 
     /// Forgets everything the program drew: screen, history, modes, selection,
@@ -412,6 +422,7 @@ impl Emulator {
         );
         self.parser = Processor::new();
         self.osc_guard = crate::osc_guard::OscGuard::default();
+        self.graphics = self.graphics.is_some().then(Box::default);
         self.events = events;
         self.generation = self.generation.wrapping_add(1);
         self.paint_generation = self.paint_generation.wrapping_add(1);
@@ -440,7 +451,33 @@ impl Emulator {
         let paint = self.paint_state();
         self.term.set_output_timestamp_ms(timestamp_ms);
         self.osc_guard
-            .advance(bytes, |bytes| self.parser.advance(&mut self.term, bytes));
+            .dispatch(bytes, self.graphics.is_some(), |input| match input {
+                Input::Bytes(bytes) => self.parser.advance(&mut self.term, bytes),
+                Input::Reset => self.graphics = Some(Box::default()),
+                Input::Abort => {
+                    if let Some(g) = &mut self.graphics {
+                        g.abort();
+                    }
+                }
+                Input::Graphic(kind, header, data) => {
+                    let Some(graphics) = &mut self.graphics else {
+                        return;
+                    };
+                    // Resolve pending cursor moves before placing an image.
+                    let sync = self.parser.sync_timeout().sync_timeout().is_some();
+                    if sync {
+                        self.parser.stop_sync(&mut self.term);
+                    }
+                    if let Some(reply) =
+                        graphics.apply(kind, header, data, &mut self.term, self.size)
+                    {
+                        Listener(self.events.clone()).send_event(Event::PtyWrite(reply));
+                    }
+                    if sync {
+                        self.parser.advance(&mut self.term, b"\x1b[?2026h");
+                    }
+                }
+            });
         self.observe_paint_change(paint);
         self.take_effects(queued_events)
     }
@@ -654,6 +691,9 @@ impl Emulator {
             .into_iter()
             .enumerate()
             .filter_map(|(index, event)| match event {
+                Event::PtyWrite(text) if self.graphics.is_some() && text == "\x1b[?6c" => {
+                    Some(Effect::Reply(b"\x1b[?62;4c".to_vec()))
+                }
                 Event::PtyWrite(text) => Some(Effect::Reply(text.into_bytes())),
                 Event::Title(title) => Some(Effect::Title(Some(title))),
                 Event::ResetTitle => Some(Effect::Title(None)),
