@@ -3,8 +3,8 @@
 //! An agent reports configuration options (model, reasoning effort, …) only
 //! for an open session. The options an agent last reported are kept in a
 //! protocol-independent form, so a chat shows its pickers before it connects.
-//! Choices made before the session opens, and the model and reasoning effort
-//! last chosen for the agent, are applied as soon as it does.
+//! A new chat starts with the user's choices for that agent. The session
+//! decides which choices are still available when it opens.
 use crate::model::{
     controls::{
         ConfigCategory, ConfigChoice, ConfigChoices, ConfigGroup, ConfigKind, ConfigOption,
@@ -194,8 +194,10 @@ pub fn current(options: &[ConfigOption]) -> Choices {
 
 /// `options` showing the `choices` they offer as their current values.
 pub fn with_choices(mut options: Vec<ConfigOption>, choices: &Choices) -> Vec<ConfigOption> {
-    for (id, value) in choices {
-        choose(&mut options, id, value);
+    for option in &mut options {
+        if let Some(value) = choices.get(option.id.as_str()) {
+            choose_value(option, value);
+        }
     }
     options
 }
@@ -220,12 +222,16 @@ fn offers(option: &ConfigOption, value: &ConfigValue) -> bool {
 /// Shows `value` as the current value of option `id` until the agent
 /// reports otherwise. Returns whether the option offers it.
 pub fn choose(options: &mut [ConfigOption], id: &str, value: &ConfigValue) -> bool {
-    let Some(option) = options
+    options
         .iter_mut()
-        .find(|option| option.id.as_str() == id && offers(option, value))
-    else {
+        .any(|option| option.id.as_str() == id && choose_value(option, value))
+}
+
+/// Applies a value only if the current options still include it.
+pub fn choose_value(option: &mut ConfigOption, value: &ConfigValue) -> bool {
+    if !offers(option, value) {
         return false;
-    };
+    }
     match (&mut option.kind, value) {
         (ConfigKind::Boolean(current), ConfigValue::Flag(value)) => *current = *value,
         (ConfigKind::Select(select), ConfigValue::Value(value)) => {
@@ -236,27 +242,29 @@ pub fn choose(options: &mut [ConfigOption], id: &str, value: &ConfigValue) -> bo
     true
 }
 
-/// The requests that give an open session the `choices`, in the agent's
-/// option order: a model is set before the reasoning effort it offers.
-/// Choices the session already has, or no longer offers, are skipped.
-pub fn requests(options: &[ConfigOption], choices: &Choices) -> Vec<(ConfigId, ConfigValue)> {
-    options
-        .iter()
-        .filter_map(|option| {
-            let value = choices.get(option.id.as_str())?;
-            (offers(option, value) && ConfigValue::current(option) != *value)
-                .then(|| (option.id.clone(), value.clone()))
-        })
-        .collect()
+/// Yield pending requests in provider order. Each reply may change the next
+/// menu, so a caller can stop at the first request without building the rest.
+pub fn requests<'a>(
+    options: &'a [ConfigOption],
+    choices: &'a Choices,
+) -> impl Iterator<Item = (&'a ConfigId, &'a ConfigValue)> {
+    options.iter().filter_map(move |option| {
+        let value = choices.get(option.id.as_str())?;
+        let differs = match (&option.kind, value) {
+            (ConfigKind::Boolean(current), ConfigValue::Flag(wanted)) => current != wanted,
+            (ConfigKind::Select(select), ConfigValue::Value(wanted)) => {
+                select.current.as_str() != wanted
+            }
+            _ => false,
+        };
+        (differs && offers(option, value)).then_some((&option.id, value))
+    })
 }
 
-/// Whether a choice of `option` carries over to the agent's next chats. The
-/// mode is not: a permissive mode must be chosen for each chat.
+/// The composer's settings carry over. A server flag grants access to a
+/// particular server and belongs exclusively to the chat that attached it.
 pub fn remembered(option: &ConfigOption) -> bool {
-    matches!(
-        option.category,
-        Some(ConfigCategory::Model | ConfigCategory::ThoughtLevel)
-    )
+    option.category != Some(ConfigCategory::Server)
 }
 
 #[cfg(test)]
