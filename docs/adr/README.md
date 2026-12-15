@@ -15,7 +15,7 @@ acceptance; a later record supersedes an earlier one.
 | [0007](0007-bootstrap.md) | One bootstrap for the application and its GUI tests |
 | [0008](0008-code-limits.md) | Function size and complexity limits shrink a grandfathered list |
 | [0009](0009-thread-composer.md) | A chat's composer state is kept apart from its conversation |
-| [0010](0010-session-lifecycle.md) | A chat's session is a pure state machine, connected when shown |
+| [0010](0010-session-lifecycle.md) | A chat's session is a pure state machine, connected when shown (configuration ownership amended by 0011 and new-chat defaults by 0183) |
 | [0011](0011-chat-configuration.md) | A chat owns its configuration, and every shown chat connects |
 | [0012](0012-architecture-debt-ratchets.md) | Architectural debt is an exact inventory that may only shrink |
 | [0013](0013-persistence-shutdown-service.md) | Ordered persistence and quit capture belong to a service |
@@ -177,3 +177,6 @@ acceptance; a later record supersedes an earlier one.
 | [0179](0179-temporary-workspaces-from-terminal-tabs.md) | Terminal tabs can create session-only folder workspaces; same-host folder edits retain the captured launch (extends 0067) |
 | [0180](0180-descriptive-ai-context-is-bound-to-the-original-workspace.md) | Descriptive AI context is bound to the original workspace |
 | [0181](0181-sign-in-waits-do-not-spend-connection-deadlines.md) | Human sign-in waits pause connection deadlines; an expired SSH link can be verified and asked anew once |
+| [0182](0182-workspace-chat-history.md) | Workspace history can follow General without redirecting terminals (amends 0067 and 0069) |
+| [0183](0183-agent-composer-preferences.md) | New chats inherit explicit composer choices for their agent (amends 0010) |
+| [0184](0184-inline-images-follow-prompt-order.md) | Images keep their place among the words of a prompt in the editor, transcript and agent request |
