@@ -256,8 +256,9 @@ impl AgentPanel {
             let binding = self.composer.bind_loading(thread.entity_id(), cx);
             let archived = thread.read(cx).is_archived();
             let draft = thread.read(cx).draft_text().unwrap_or_default().to_owned();
+            let images = thread.read(cx).composer().images().len();
             self.composer
-                .finish_loading(&binding, draft, archived, window, cx);
+                .finish_loading(&binding, draft, images, archived, window, cx);
         } else {
             self.composer.set_text("", window, cx);
         }
@@ -398,6 +399,7 @@ impl AgentPanel {
     pub(crate) fn chat_documents(&self) -> impl ExactSizeIterator<Item = &Entity<AgentThread>> {
         self.chats.iter()
     }
+    #[cfg(test)]
     pub(crate) fn composer_text(&self, cx: &App) -> SharedString {
         self.composer.text(cx)
     }

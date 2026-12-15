@@ -119,8 +119,6 @@ impl EntryRenderer {
             .py_2()
             .rounded(px(12.))
             .bg(cx.theme().muted);
-        let mut images = h_flex().flex_wrap().gap_2();
-        let mut has_images = false;
         let mut files = h_flex().flex_wrap().gap_1();
         let mut has_files = false;
         for (part_index, part) in parts.iter().enumerate() {
@@ -135,18 +133,17 @@ impl EntryRenderer {
                     ));
                 }
                 Content::Image(image) => {
-                    has_images = true;
-                    images = images.child(Self::pending_image(image, messages, pending));
+                    bubble = bubble.child(Self::pending_image(image, messages, pending));
+                }
+                Content::ResourceReference(link) if nocterm_ai::images::is_picture(part) => {
+                    bubble = bubble.child(Self::file(&link.name, IconName::Image, cx));
                 }
                 Content::ResourceReference(link) => {
                     has_files = true;
-                    files = files.child(Self::file(&link.name, cx));
+                    files = files.child(Self::file(&link.name, IconName::Paperclip, cx));
                 }
                 _ => {}
             }
-        }
-        if has_images {
-            bubble = bubble.child(images);
         }
         if has_files {
             bubble = bubble.child(files);
@@ -155,7 +152,7 @@ impl EntryRenderer {
             .child(frame.actions(CopyExtent::UserParts(parts.len()), true, cx))
     }
     /// A file the message carried: its name beside a paperclip.
-    fn file(name: &str, cx: &Context<AgentPanel>) -> gpui_kit::Div {
+    fn file(name: &str, icon: IconName, cx: &Context<AgentPanel>) -> gpui_kit::Div {
         h_flex()
             .gap_1()
             .px_1p5()
@@ -165,7 +162,7 @@ impl EntryRenderer {
             .border_color(cx.theme().border)
             .text_xs()
             .child(
-                gpui_kit::component::Icon::new(nocterm_ui::IconName::Paperclip)
+                gpui_kit::component::Icon::new(icon)
                     .size_3()
                     .text_color(cx.theme().muted_foreground),
             )

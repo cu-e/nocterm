@@ -22,6 +22,26 @@ pub(super) fn decode_saved_image(data: &str) -> Result<Vec<u8>, ImageAttachError
     Ok(base64::engine::general_purpose::STANDARD.decode(data)?)
 }
 
+/// Keep the queue's lazy preview elements in the same order as the edited prompt.
+/// Previous clients left all images after the message body.
+fn queue_label(text: &str, previews: &mut Vec<AnyElement>) -> AnyElement {
+    use nocterm_ai::images::{INLINE_IMAGE, inline_images};
+    if !inline_images(text, previews.len()) {
+        return div().child(text.to_owned()).into_any_element();
+    }
+    let mut parts = h_flex().flex_wrap().gap_1().min_w_0();
+    let mut previews = previews.drain(..);
+    for segment in text.split(INLINE_IMAGE) {
+        if !segment.is_empty() {
+            parts = parts.child(div().min_w_0().child(segment.to_owned()));
+        }
+        if let Some(preview) = previews.next() {
+            parts = parts.child(div().size(rems(3.5)).overflow_hidden().child(preview));
+        }
+    }
+    parts.into_any_element()
+}
+
 pub(super) struct QueueRenderer;
 impl QueueRenderer {
     pub(super) fn hood(
@@ -174,6 +194,8 @@ impl QueueRenderer {
         cx: &mut Context<AgentPanel>,
     ) -> AnyElement {
         let id = prompt.saved().id;
+        let mut previews = previews;
+        let label = queue_label(&prompt.saved().text, &mut previews);
         let mut row = v_flex()
             .id(("queued-message", id))
             .test_support()
@@ -189,7 +211,7 @@ impl QueueRenderer {
                             .min_w_0()
                             .text_sm()
                             .whitespace_normal()
-                            .child(prompt.saved().text.clone()),
+                            .child(label),
                     )
                     .child(
                         Button::new(("queued-send-now", id))

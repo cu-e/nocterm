@@ -11,12 +11,16 @@
 //! has it attached (`SetChatServers`; the agent signs in only to attached servers).
 //! One `Watch` per open chat follows its items and the text the agent is writing; a turn
 //! someone started on another device arrives as `SessionUpdate::Turn`.
+//! Image positions travel in the text, with originals in attachment order.
+//! Restore and live updates fetch a bounded batch of verified originals and
+//! keep unresolved images as display-only references in the same positions.
 //! [`HubChatRepository`] puts the hub's chats beside the local history of a hub window and
 //! sends renames, pins and deletions of hub chats to the hub.
 
 mod connector;
 mod hints;
 mod history;
+mod images;
 mod items;
 mod options;
 mod repository;

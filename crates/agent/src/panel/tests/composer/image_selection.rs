@@ -247,3 +247,237 @@ fn switching_chat_cancels_a_selection_waiting_for_a_decoder(cx: &mut TestAppCont
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn an_inline_picture_stays_between_the_same_words_in_the_prompt_and_history(
+    cx: &mut TestAppContext,
+) {
+    use nocterm_ai::thread::Entry;
+    let f = fixture(cx);
+    f.connector.support_images();
+    new_chat(&f, cx);
+    set_input(&f, "猫🙂!", cx);
+    cx.simulate_keystrokes(f.handle, "left");
+    f.panel
+        .update(cx, |panel, cx| panel.add_image_bytes(image_bytes(), cx));
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        assert!(window.find(("composer-image", 0usize)).visible());
+        assert_eq!(f.panel.read(cx).composer_text(cx).as_ref(), "猫🙂\u{fffc}!");
+        window.input("после", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let expected = vec![
+        Content::text("猫🙂"),
+        prompt_image().content(),
+        Content::text("после!"),
+    ];
+    assert!(
+        f.commands.prompts.lock().unwrap()[0]
+            .content
+            .ends_with(&expected)
+    );
+    complete_active(&f, cx);
+    assert!(
+        matches!(&f.repository.chats()[0].entries[0], Entry::User(parts) if parts == &expected)
+    );
+}
+
+#[gpui_kit::test]
+fn removing_and_undoing_an_inline_chip_recovers_its_original(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.connector.support_images();
+    new_chat(&f, cx);
+    set_input(&f, "🐈", cx);
+    f.panel
+        .update(cx, |panel, cx| panel.add_image_bytes(image_bytes(), cx));
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.click(("remove-image", 0usize), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let panel = f.panel.read(cx);
+        assert!(
+            panel
+                .current()
+                .unwrap()
+                .read(cx)
+                .composer()
+                .images()
+                .is_empty()
+        );
+        assert_eq!(panel.composer_text(cx).as_ref(), "🐈");
+    });
+    cx.simulate_keystrokes(f.handle, "ctrl-z");
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        assert!(window.find(("composer-image", 0usize)).visible());
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(
+        f.commands.prompts.lock().unwrap()[0]
+            .content
+            .ends_with(&[Content::text("🐈"), prompt_image().content()])
+    );
+    complete_active(&f, cx);
+}
+
+#[gpui_kit::test]
+fn editing_a_queued_picture_keeps_its_position_and_restores_the_original_draft(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture(cx);
+    f.connector.support_images();
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    thread.update(cx, |thread, cx| thread.send("active".into(), cx));
+    cx.run_until_parked();
+    set_input(&f, "AB", cx);
+    cx.simulate_keystrokes(f.handle, "left");
+    f.panel
+        .update(cx, |panel, cx| panel.add_image_bytes(image_bytes(), cx));
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| window.press("enter", cx))
+        .unwrap();
+    cx.run_until_parked();
+    set_input(&f, "draft", cx);
+    f.panel
+        .update(cx, |panel, cx| panel.add_image_bytes(image_bytes(), cx));
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.click("queue-edit-first", cx)
+    })
+    .unwrap();
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        assert_eq!(f.panel.read(cx).composer_text(cx).as_ref(), "A\u{fffc}B");
+        assert!(window.find(("composer-image", 0usize)).visible());
+        window.press("end", cx);
+        window.input("C", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        assert_eq!(f.panel.read(cx).composer_text(cx).as_ref(), "draft\u{fffc}");
+        assert!(window.find(("composer-image", 0usize)).visible());
+    })
+    .unwrap();
+    complete_active(&f, cx);
+    assert!(f.commands.prompts.lock().unwrap()[1].content.ends_with(&[
+        Content::text("A"),
+        prompt_image().content(),
+        Content::text("BC")
+    ]));
+    complete_active(&f, cx);
+}
+
+#[gpui_kit::test]
+fn typing_before_decode_completes_keeps_the_image_at_the_paste_position(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.connector.support_images();
+    new_chat(&f, cx);
+    set_input(&f, "first", cx);
+    let (release, wait) = oneshot::channel();
+    f.panel.update(cx, |panel, cx| {
+        panel.prepare_images(
+            async move {
+                wait.await.unwrap();
+                Ok(vec![prompt_image()].into())
+            },
+            cx,
+        );
+    });
+    cx.update_window(f.handle, |_, window, cx| window.input("second", cx))
+        .unwrap();
+    release.send(()).unwrap();
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.input("!", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(f.commands.prompts.lock().unwrap()[0].content.ends_with(&[
+        Content::text("first"),
+        prompt_image().content(),
+        Content::text("second!")
+    ]));
+    complete_active(&f, cx);
+}
+
+#[gpui_kit::test]
+fn inserting_before_an_existing_picture_reorders_the_originals_by_caret_position(
+    cx: &mut TestAppContext,
+) {
+    for width in [18., 40.] {
+        verify_picture_positions(width, cx);
+    }
+}
+
+fn verify_picture_positions(width: f32, cx: &mut TestAppContext) {
+    use nocterm_ai::images::PromptImage;
+
+    let codec = image_codec();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("second.png");
+    image::RgbaImage::from_pixel(2, 2, image::Rgba([1, 2, 3, 255]))
+        .save(&path)
+        .unwrap();
+    let second = std::fs::read(path).unwrap();
+    image_fixtures::supply_small_png(&codec, &second);
+    let expected = PromptImage::validate(second.clone(), codec.as_ref())
+        .unwrap()
+        .content();
+    let f = fixture_with_width(
+        cx,
+        width,
+        workspace_resolver(),
+        crate::ImageDeps::new(codec.clone(), codec),
+    );
+    f.connector.support_images();
+    new_chat(&f, cx);
+    set_input(&f, "middle", cx);
+    f.panel
+        .update(cx, |panel, cx| panel.add_image_bytes(image_bytes(), cx));
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| window.press("ctrl-home", cx))
+        .unwrap();
+    f.panel
+        .update(cx, |panel, cx| panel.add_image_bytes(second, cx));
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        assert_eq!(
+            f.panel.read(cx).composer_text(cx).as_ref(),
+            "\u{fffc}middle\u{fffc}"
+        );
+        let first = window.find(("composer-image", 0usize)).bounds();
+        let last = window.find(("composer-image", 1usize)).bounds();
+        let composer = window.find("agent-composer").bounds();
+        assert!(composer.contains(&first.center()) && composer.contains(&last.center()));
+        let same_row = first.top() == last.top();
+        if width == 40. || same_row {
+            assert!(
+                same_row && first.right() < last.left(),
+                "{composer:?} {first:?} {last:?}"
+            );
+        } else {
+            assert!(first.bottom() <= last.top());
+        }
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(f.commands.prompts.lock().unwrap()[0].content.ends_with(&[
+        expected,
+        Content::text("middle"),
+        prompt_image().content()
+    ]));
+    complete_active(&f, cx);
+}

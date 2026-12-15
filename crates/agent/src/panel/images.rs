@@ -43,6 +43,8 @@ impl From<Vec<PromptImage>> for PreparedImages {
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ImageAttachError {
     #[error(transparent)]
+    Edit(#[from] super::composer_view::ImageEditError),
+    #[error(transparent)]
     Read(#[from] std::io::Error),
     #[error(transparent)]
     Decode(#[from] base64::DecodeError),

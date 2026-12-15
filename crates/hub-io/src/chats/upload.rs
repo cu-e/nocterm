@@ -2,6 +2,7 @@
 //! file is a link to where it is on this device; its bytes are read when the message goes.
 
 use base64::Engine as _;
+use nocterm_ai::images::{INLINE_IMAGE, inline_mime};
 use nocterm_ai::model::content::Content;
 use nocterm_hub_client::HubClient;
 use nocterm_hub_proto::v2;
@@ -12,22 +13,42 @@ use super::connector::CallFailure;
 /// The largest part sent when the hub names none.
 const PART_BYTES: usize = 1024 * 1024;
 
+/// The hub's attachment list is separate from its text. Mark the place of
+/// each image without inserting newlines around it. Adjacent text blocks
+/// (for example provider context and the prompt) keep their old separator.
+fn message_text(content: &[Content]) -> String {
+    let mut text = String::new();
+    for part in content {
+        match part {
+            Content::Text(value) => {
+                if !text.is_empty() && !text.ends_with(INLINE_IMAGE) {
+                    text.push('\n');
+                }
+                text.push_str(&value.text);
+            }
+            Content::Image(image) if inline_mime(&image.mime_type) => text.push(INLINE_IMAGE),
+            Content::ResourceReference(link)
+                if link.mime_type.as_deref().is_some_and(inline_mime)
+                    && nocterm_ai::prompt_files::path_of(&link.uri).is_some() =>
+            {
+                text.push(INLINE_IMAGE);
+            }
+            _ => {}
+        }
+    }
+    text
+}
+
 /// The text of a prompt and the attachments its other parts became.
 pub(super) async fn prepare(
     client: &HubClient,
     chat: &str,
     content: Vec<Content>,
 ) -> Result<(String, Vec<String>), CallFailure> {
-    let mut text = String::new();
+    let text = message_text(&content);
     let mut attachments = Vec::new();
     for (index, part) in content.into_iter().enumerate() {
         match part {
-            Content::Text(value) => {
-                if !text.is_empty() {
-                    text.push('\n');
-                }
-                text.push_str(&value.text);
-            }
             Content::Image(image) => {
                 let bytes = base64::engine::general_purpose::STANDARD
                     .decode(image.data.as_bytes())
@@ -48,7 +69,7 @@ pub(super) async fn prepare(
                     .unwrap_or_else(|| "application/octet-stream".to_owned());
                 attachments.push(upload(client, chat, &link.name, &mime, &bytes).await?);
             }
-            // Audio and embedded resources are not something a hub agent reads.
+            // Text is already included. The hub ignores audio and embedded resources.
             _ => {}
         }
     }
@@ -126,4 +147,31 @@ async fn upload(
         .await?
         .into_inner();
     Ok(finished.id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use nocterm_ai::model::content::Image;
+
+    #[test]
+    fn pictures_keep_text_on_each_side_and_only_adjacent_text_blocks_get_separators() {
+        let picture = || Content::Image(Image::new("bytes", "image/png"));
+        let content = [
+            Content::text("context"),
+            Content::text("слева 🐈"),
+            picture(),
+            picture(),
+            Content::text("справа"),
+            picture(),
+        ];
+        assert_eq!(
+            message_text(&content),
+            "context\nслева 🐈\u{fffc}\u{fffc}справа\u{fffc}"
+        );
+        assert_eq!(
+            message_text(&[picture(), Content::text("after")]),
+            "\u{fffc}after"
+        );
+    }
 }
