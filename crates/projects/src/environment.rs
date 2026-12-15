@@ -62,7 +62,7 @@ impl EnvironmentControls {
             cx.on_release(|this, _| this.cancel()),
             cx.subscribe(&languages, |_, _, _: &LanguagesChanged, cx| cx.notify()),
         ];
-        let mut controls = Self {
+        Self {
             installed,
             definition,
             workspace,
@@ -75,9 +75,14 @@ impl EnvironmentControls {
             epoch: 0,
             progress: None,
             _subscriptions: subscriptions,
-        };
-        controls.run(false, cx);
-        controls
+        }
+    }
+    /// The host is captured with the dialog. Opening a different section
+    /// should never start a local probe or wake a remote session.
+    pub(crate) fn inspect_on_entry(&mut self, cx: &mut Context<Self>) {
+        if self.epoch == 0 && self.error.is_none() {
+            self.run(false, cx);
+        }
     }
     fn admit(&self, cx: &mut App) -> Result<EnvironmentOperation, EnvironmentError> {
         let authority = self.authority.as_ref().map_err(Clone::clone)?;

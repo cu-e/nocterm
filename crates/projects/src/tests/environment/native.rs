@@ -47,6 +47,7 @@ fn shaped_environment_settings_keep_facts_and_explicit_actions_reachable() {
         cx.update(|cx| Theme::change(mode, None, cx));
         open_row_settings(&mut cx, window, screenshot.as_deref(), theme);
         cx.run_until_parked();
+        visit_settings_sections(&mut cx, window, screenshot.as_deref(), theme);
         cx.update_window(window, |_, window, cx| {
             window.render_frame(cx);
             assert!(
@@ -78,6 +79,43 @@ fn shaped_environment_settings_keep_facts_and_explicit_actions_reachable() {
     }
     creation_progress(&mut cx, window, &preparation, screenshot.as_deref());
 }
+fn visit_settings_sections(
+    cx: &mut gpui_kit::HeadlessAppContext,
+    window: AnyWindowHandle,
+    screenshot: Option<&std::ffi::OsStr>,
+    theme: &str,
+) {
+    capture(cx, window, screenshot, theme, "general");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        let name = window.find("project-name").bounds();
+        for id in [
+            "project-section-general",
+            "project-section-ai",
+            "project-section-environment",
+        ] {
+            assert!(window.find(id).bounds().right() <= name.left());
+        }
+        window.click("project-section-ai", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("workspace-history").visible());
+        assert!(window.find("project-ai-description").visible());
+        assert!(window.try_find("project-name").is_none());
+    })
+    .unwrap();
+    capture(cx, window, screenshot, theme, "ai");
+    cx.update_window(window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("project-section-environment", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
 fn open_row_settings(
     cx: &mut gpui_kit::HeadlessAppContext,
     window: AnyWindowHandle,

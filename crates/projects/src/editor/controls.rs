@@ -308,7 +308,6 @@ impl ProjectControls {
         step: WizardStep,
         cx: &App,
     ) -> impl IntoElement + use<> {
-        let muted = cx.theme().muted_foreground;
         v_flex()
             .gap_3()
             .when(
@@ -344,27 +343,33 @@ impl ProjectControls {
                 )
             })
             .when(
-                self.original.is_some() || step == WizardStep::Project,
-                |form| {
-                    form.child(
-                        v_flex()
-                            .gap_1()
-                            .child(div().text_sm().font_medium().child("AI description"))
-                            .child(
-                                div().text_xs().text_color(muted).child(
-                                    "Shared with AI agents in this workspace. Avoid secrets.",
-                                ),
-                            )
-                            .child(
-                                div().id("project-ai-description").test_support().child(
-                                    Textarea::new(&self.ai_description)
-                                        .h(px(96.))
-                                        .aria_label("Workspace AI description")
-                                        .disabled(pending),
-                                ),
-                            ),
-                    )
-                },
+                self.original.is_none() && step == WizardStep::Project,
+                |form| form.child(self.description(pending, cx)),
+            )
+    }
+
+    pub(super) fn description_focus(&self, cx: &App) -> FocusHandle {
+        self.ai_description.focus_handle(cx)
+    }
+
+    pub(super) fn description(&self, pending: bool, cx: &App) -> impl IntoElement + use<> {
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .gap_1()
+            .child(div().text_sm().font_medium().child("AI description"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(muted)
+                    .child("Shared with AI agents in this workspace. Avoid secrets."),
+            )
+            .child(
+                div().id("project-ai-description").test_support().child(
+                    Textarea::new(&self.ai_description)
+                        .h(px(96.))
+                        .aria_label("Workspace AI description")
+                        .disabled(pending),
+                ),
             )
     }
 }
