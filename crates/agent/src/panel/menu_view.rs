@@ -1,18 +1,22 @@
 //! Configuration/search controls, usage-card lifetimes and one cancellable clipboard export.
 use super::{AgentPanel, MenuKind};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, Focusable, SharedString, Subscription,
-    Window,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable, ScrollHandle, SharedString,
+    Subscription, Window,
     component::{
         Sizable as _,
         input::{Input, InputEvent, InputState},
     },
 };
+use nocterm_ai::model::controls::ConfigSetting;
 
 pub(super) struct MenuView {
     menu: Option<MenuKind>,
     usage_focus: FocusHandle,
     search: Entity<InputState>,
+    model: Option<ConfigSetting>,
+    model_scroll: ScrollHandle,
+    reveal_model: bool,
     attachment_search: Entity<InputState>,
     _bindings: Vec<Subscription>,
     copy: Option<gpui_kit::Task<()>>,
@@ -30,6 +34,7 @@ impl MenuView {
         let bindings = vec![
             cx.subscribe(&search, |panel, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
+                    panel.menus.reset_model();
                     panel.on_config_query_changed(cx);
                 }
             }),
@@ -49,6 +54,9 @@ impl MenuView {
             menu: None,
             usage_focus,
             search,
+            model: None,
+            model_scroll: ScrollHandle::new(),
+            reveal_model: true,
             attachment_search,
             _bindings: bindings,
             copy: None,
@@ -70,9 +78,16 @@ impl MenuView {
         self.menu.as_ref() == Some(kind)
     }
     pub(super) fn open(&mut self, kind: MenuKind) {
+        if !self.is_open(&kind) {
+            self.reset();
+        }
         self.menu = Some(kind);
     }
     pub(super) fn reset(&mut self) {
+        if matches!(self.menu, Some(MenuKind::Config(_))) {
+            self.model_scroll = ScrollHandle::new();
+        }
+        self.reset_model();
         self.menu = None;
     }
     pub(super) fn close_if_same(&mut self, kind: &MenuKind) -> bool {
@@ -111,6 +126,26 @@ impl MenuView {
     pub(super) fn attachment_focus(&self, cx: &App) -> FocusHandle {
         self.attachment_search.read(cx).focus_handle(cx)
     }
+    pub(super) fn model_focus(&self, cx: &App) -> FocusHandle {
+        self.search.read(cx).focus_handle(cx)
+    }
+    fn reset_model(&mut self) {
+        self.model = None;
+        self.reveal_model = true;
+    }
+    pub(super) fn highlighted_model(&self) -> Option<&ConfigSetting> {
+        self.model.as_ref()
+    }
+    pub(super) fn highlight_model(&mut self, value: ConfigSetting) {
+        self.model = Some(value);
+        self.reveal_model = true;
+    }
+    pub(super) fn model_list(&mut self) -> (ScrollHandle, bool) {
+        (
+            self.model_scroll.clone(),
+            std::mem::take(&mut self.reveal_model),
+        )
+    }
     pub(super) fn query(&self, cx: &App) -> SharedString {
         if self.is_open(&MenuKind::Context) {
             return self.attachment_search.read(cx).value();
@@ -123,7 +158,7 @@ impl MenuView {
                 .id("attachment-query")
                 .small()
         } else {
-            Input::new(&self.search).small()
+            Input::new(&self.search).id("model-query").small()
         }
     }
 }
