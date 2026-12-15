@@ -1,19 +1,22 @@
 //! The composer: attachments, images, the message field and the controls
 //! under it.
 use gpui_kit::{
-    Anchor, AnyElement, App, ClipboardEntry, ClipboardItem, Context, Entity, SharedString,
-    TestSupportExt as _, WeakEntity,
+    Anchor, AnyElement, App, ClipboardEntry, ClipboardItem, Context, Entity, RenderImage,
+    SharedString, TestSupportExt as _, WeakEntity,
     component::{
-        ActiveTheme as _, Disableable as _, Sizable as _,
+        ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
-        h_flex, v_flex,
+        h_flex,
+        tooltip::Tooltip,
+        v_flex,
     },
-    div,
+    div, img,
     prelude::*,
     px, rems,
 };
 use nocterm_ai::model::auth::AuthFlow;
 use nocterm_ui::IconName;
+use std::sync::Weak;
 
 use super::{
     AgentPanel, MenuKind,
@@ -29,15 +32,59 @@ fn codex_goal_mode_notice(thread: &AgentThread) -> bool {
         })
 }
 
-fn remove_image(origin: gpui_kit::EntityId, index: usize, cx: &mut Context<AgentPanel>) -> Button {
-    Button::new(("remove-image", index))
-        .ghost()
-        .xsmall()
-        .icon(IconName::X)
-        .tooltip("Remove image")
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.on_image_removed(origin, index, cx);
-        }))
+const REMOVE_WIDTH: gpui_kit::Pixels = px(16.);
+
+fn image_chip(
+    index: usize,
+    preview: Option<Weak<RenderImage>>,
+    height: gpui_kit::Pixels,
+    selected: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let icon = match preview.as_ref().and_then(Weak::upgrade) {
+        Some(image) => img(image).size_3().rounded(px(2.)).into_any_element(),
+        None => Icon::new(IconName::Image).size_3().into_any_element(),
+    };
+    h_flex()
+        .id(("composer-image", index))
+        .test_support()
+        .h(height)
+        .gap_1()
+        .pl_1()
+        .rounded(px(4.))
+        .bg(if selected {
+            cx.theme().accent
+        } else {
+            cx.theme().background
+        })
+        .text_xs()
+        .child(icon)
+        .child("Image")
+        .child(
+            h_flex()
+                .id(("remove-image", index))
+                .test_support()
+                .cursor_pointer()
+                .w(REMOVE_WIDTH)
+                .h_full()
+                .justify_center()
+                .text_color(cx.theme().muted_foreground)
+                .hover(|style| style.text_color(cx.theme().foreground))
+                .child(Icon::new(IconName::X).size_3()),
+        )
+        .when_some(preview, |chip, image| {
+            chip.hoverable_tooltip(move |_, cx| {
+                let image = image.clone();
+                cx.new(|_| {
+                    Tooltip::element(move |_, _| {
+                        div().when_some(image.upgrade(), |body, image| {
+                            body.child(img(image).max_w(rems(18.)).max_h(rems(14.)))
+                        })
+                    })
+                })
+                .into()
+            })
+        })
 }
 
 /// Pasted files and images become attachments where the composer takes them; anything else
@@ -145,50 +192,37 @@ impl ComposerRenderer {
         }
         Some(chips.into_any_element())
     }
-    /// Thumbnails of the images the next message will carry.
-    pub(super) fn render_image_strip(
-        origin: gpui_kit::EntityId,
-        previews: Vec<AnyElement>,
-        cx: &mut Context<AgentPanel>,
-    ) -> Option<AnyElement> {
-        if previews.is_empty() {
-            return None;
-        }
-        let mut strip = h_flex().id("agent-image-strip").flex_wrap().gap_2();
-        for (index, thumbnail) in previews.into_iter().enumerate() {
-            strip = strip.child(
-                div()
-                    .relative()
-                    .size(rems(3.5))
-                    .rounded(cx.theme().radius)
-                    .overflow_hidden()
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(thumbnail)
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right_0()
-                            .child(remove_image(origin, index, cx)),
-                    ),
-            );
-        }
-        Some(strip.into_any_element())
-    }
-    /// The message field, with slash-command tokens and image paste.
+    /// Slash-command tokens and image chips share the native input's caret, selection
+    /// and undo handling. Each preview is a handle to an already admitted thumbnail.
     pub(super) fn render_input(
         composer: &super::composer_view::ComposerView,
+        previews: Vec<Option<Weak<RenderImage>>>,
         cx: &mut Context<AgentPanel>,
     ) -> AnyElement {
         let weak = cx.weak_entity();
         let command_panel = cx.weak_entity();
         let command_input = cx.weak_entity();
+        let ids = composer.image_ids().to_vec();
         composer
             .textarea()
             .appearance(false)
             .bordered(false)
             .token(move |token, _, cx| {
+                if super::composer_view::is_image(token.token()) {
+                    let index = ids
+                        .iter()
+                        .position(|id| id == token.token().id())
+                        .unwrap_or(ids.len());
+                    let preview = previews.get(index).cloned().flatten();
+                    return image_chip(
+                        index,
+                        preview,
+                        token.line_height(),
+                        token.is_selected(),
+                        cx,
+                    )
+                    .into_any_element();
+                }
                 let name = token.token().id().to_string();
                 let owner = command_panel.clone();
                 div()
@@ -203,10 +237,17 @@ impl ComposerRenderer {
                     .hoverable_tooltip(move |_, cx| {
                         super::commands::tooltip(name.clone(), owner.clone(), cx)
                     })
+                    .into_any_element()
             })
             .on_token_click(move |event, window, cx| {
                 let _ = command_input.update(cx, |panel, cx| {
-                    panel.on_command_token_clicked(event.range(), window, cx)
+                    if super::composer_view::is_image(event.token())
+                        && event.click().position().x >= event.bounds().right() - REMOVE_WIDTH
+                    {
+                        panel.composer.remove_image(event.token().id(), window, cx);
+                    } else {
+                        panel.on_command_token_clicked(event.range(), window, cx)
+                    }
                 });
             })
             .on_paste(move |clipboard, _, cx| paste(&weak, clipboard, cx))
@@ -452,7 +493,6 @@ impl ComposerRenderer {
 impl ComposerRenderer {
     pub(super) fn compose(
         chips: Option<AnyElement>,
-        images: Option<AnyElement>,
         input: AnyElement,
         footer: AnyElement,
         notices: Vec<AnyElement>,
@@ -474,7 +514,6 @@ impl ComposerRenderer {
             .border_1()
             .border_color(cx.theme().border)
             .children(chips)
-            .children(images)
             .child(input)
             .child(footer)
             .children(notices)

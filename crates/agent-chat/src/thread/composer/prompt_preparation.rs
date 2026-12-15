@@ -16,8 +16,7 @@ impl PromptPreparation {
         context: Option<String>,
         history: Option<String>,
     ) -> Self {
-        let mut visible = vec![Content::text(text)];
-        visible.extend(images);
+        let visible = nocterm_ai::images::prompt_content(text, images);
         Self {
             visible,
             context: context

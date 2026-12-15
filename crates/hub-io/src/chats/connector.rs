@@ -476,13 +476,11 @@ impl AgentCommands for HubChatCommands {
                 .get_chat(v2::IdRequest { id: id.clone() })
                 .await?
                 .into_inner();
-            let items = history::restore(&client, &id).await?;
-            Ok((chat, items))
+            let (state, updates) = history::restore(&client, &id).await?;
+            Ok((chat, state, updates))
         });
         Box::pin(async move {
-            let (chat, items) = read.await?;
-            let mut state = ChatState::default();
-            let updates = items.flat_map(|item| state.replay(item)).collect();
+            let (chat, state, updates) = read.await?;
             let (session, options) = inner.track(
                 &chat,
                 state,

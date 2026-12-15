@@ -1,9 +1,13 @@
 //! History pagination shared by ordinary restore and Watch recovery.
 
+use std::time::Duration;
+
+use nocterm_ai::images::ImageCollectionBudget;
+use nocterm_ai::model::session::SessionUpdate;
 use nocterm_hub_client::HubClient;
 use nocterm_hub_proto::v2;
 
-use super::connector::CallFailure;
+use super::{connector::CallFailure, images::Pictures, state::ChatState};
 
 pub(super) const HISTORY_PAGE: u32 = 200;
 /// The most items a reopened chat shows; older ones stay on the hub.
@@ -14,11 +18,11 @@ pub(super) fn smaller_page(limit: u32, status: &tonic::Status) -> Option<u32> {
     (status.code() == tonic::Code::OutOfRange && limit > 1).then_some(limit / 2)
 }
 
-/// Read the newest history window and yield its items in chronological order.
+/// Project the newest history window in chronological order on the hub runtime.
 pub(super) async fn restore(
     client: &HubClient,
     chat: &str,
-) -> Result<impl Iterator<Item = v2::ChatItem> + use<>, CallFailure> {
+) -> Result<(ChatState, Vec<SessionUpdate>), CallFailure> {
     let mut chats = client.chats();
     let mut pages = Vec::new();
     let mut before = 0;
@@ -56,5 +60,21 @@ pub(super) async fn restore(
             _ => break,
         }
     }
-    Ok(pages.into_iter().rev().flatten())
+    let pictures = Pictures::load(
+        client,
+        pages.iter().flat_map(|page| page.iter().rev()),
+        &mut ImageCollectionBudget::default(),
+        Duration::from_secs(2),
+    )
+    .await;
+    let mut state = ChatState::default();
+    let mut updates = Vec::new();
+    for page in pages.into_iter().rev() {
+        updates.extend(
+            page.into_iter()
+                .flat_map(|item| state.replay(&pictures, item)),
+        );
+        tokio::task::yield_now().await;
+    }
+    Ok((state, updates))
 }

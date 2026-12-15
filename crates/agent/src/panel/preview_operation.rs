@@ -26,6 +26,15 @@ impl PreviewOperation {
         cx: &mut Context<AgentPanel>,
     ) -> gpui_kit::AnyElement {
         let key = source.key();
+        Self::request(messages, source, row, cx);
+        super::entries::EntryRenderer::image(messages.preview_state(&key))
+    }
+    fn request(
+        messages: &mut MessageList,
+        source: PreviewSource,
+        row: Option<usize>,
+        cx: &mut Context<AgentPanel>,
+    ) {
         if let Some(binding) = messages.binding()
             && let Some(ticket) = messages.request_preview(&source, row, cx)
         {
@@ -37,7 +46,6 @@ impl PreviewOperation {
             .launch(messages, cx);
             messages.install_preview_task(ticket, task);
         }
-        super::entries::EntryRenderer::image(messages.preview_state(&key))
     }
     pub(super) fn from_decoded(
         messages: &mut MessageList,
@@ -98,7 +106,7 @@ impl PreviewOperation {
         messages: &mut MessageList,
         thread: &gpui_kit::Entity<crate::thread::AgentThread>,
         cx: &mut Context<AgentPanel>,
-    ) -> Vec<gpui_kit::AnyElement> {
+    ) -> Vec<Option<std::sync::Weak<gpui_kit::RenderImage>>> {
         let previews = thread
             .read(cx)
             .composer()
@@ -106,12 +114,18 @@ impl PreviewOperation {
             .iter()
             .map(PreviewSource::prompt)
             .collect::<Vec<_>>();
-        if previews.is_empty() {
-            return Vec::new();
-        }
         previews
             .into_iter()
-            .map(|source| Self::cached(messages, source, None, cx))
+            .map(|source| {
+                let key = source.key();
+                Self::request(messages, source, None, cx);
+                match messages.preview_state(&key) {
+                    Some(super::image_pipeline::PreviewState::Ready(image)) => {
+                        Some(std::sync::Arc::downgrade(image.rendered()))
+                    }
+                    _ => None,
+                }
+            })
             .collect()
     }
 }

@@ -54,9 +54,10 @@ impl ComposerView {
             .tokens()
             .iter()
             .filter(|span| {
-                !commands
-                    .iter()
-                    .any(|command| command.name == span.token().id().as_ref())
+                !super::is_image(span.token())
+                    && !commands
+                        .iter()
+                        .any(|command| command.name == span.token().id().as_ref())
             })
             .map(|span| span.range())
             .collect::<Vec<_>>();
@@ -137,13 +138,31 @@ impl ComposerView {
     pub(in crate::panel) fn command_action(
         &mut self,
         key: &str,
-        names: &[String],
+        thread: &gpui_kit::Entity<super::AgentThread>,
         window: &mut Window,
         cx: &mut Context<AgentPanel>,
     ) {
+        if !matches!(
+            key,
+            "up" | "down" | "escape" | "tab" | "shift-tab" | "enter"
+        ) || !self.focus(cx).is_focused(window)
+        {
+            return;
+        }
+        let commands = thread.read(cx).configuration().commands();
+        let names = self
+            .command_matches(commands, cx)
+            .into_iter()
+            .map(|index| commands[index].name.clone())
+            .collect::<Vec<_>>();
+        if names.is_empty() {
+            return;
+        }
         let value = self.text(cx);
-        if let Some(name) = self.commands.action(key, value.as_ref(), names) {
+        if let Some(name) = self.commands.action(key, value.as_ref(), &names) {
             self.complete_command(name, window, cx);
         }
+        cx.stop_propagation();
+        cx.notify();
     }
 }

@@ -1,7 +1,7 @@
 //! Chat items of the hub protocol as the neutral session updates a chat shows.
 
 use nocterm_ai::model::{
-    content::Content,
+    content::{Content, ResourceReference},
     ids::ToolId,
     session::SessionUpdate,
     tools::{ToolChanges, ToolKind, ToolPatch, ToolRecord, ToolStatus},
@@ -9,19 +9,35 @@ use nocterm_ai::model::{
 };
 use nocterm_hub_proto::v2;
 
-/// The prompt of a person's message: its text, and the names of its attachments.
-pub(super) fn prompt(message: &v2::UserMessage) -> Vec<Content> {
-    let mut content = Vec::with_capacity(1 + message.attachments.len());
-    if !message.text.is_empty() {
-        content.push(Content::text(message.text.clone()));
+use super::images::Pictures;
+
+/// File names stay at the end. A picture without bytes is a display-only
+/// reference and retains its exact place in the message.
+pub(super) fn prompt(seq: u64, message: v2::UserMessage, pictures: &Pictures) -> Vec<Content> {
+    let attachments = message
+        .attachments
+        .into_iter()
+        .enumerate()
+        .map(|(index, file)| {
+            if let Some(image) = pictures.get(seq, index, &file) {
+                return Content::Image(image.clone());
+            }
+            Content::ResourceReference(ResourceReference {
+                annotations: None,
+                description: None,
+                mime_type: Some(file.mime),
+                name: file.name,
+                size: i64::try_from(file.size).ok(),
+                title: None,
+                uri: format!("urn:nocterm:attachment:{}", file.id),
+                meta: None,
+            })
+        })
+        .collect();
+    if message.text.is_empty() {
+        return attachments;
     }
-    content.extend(
-        message
-            .attachments
-            .iter()
-            .map(|attachment| Content::text(format!("[{}]", attachment.name))),
-    );
-    content
+    nocterm_ai::images::prompt_content(message.text, attachments)
 }
 
 fn kind_of(call: &v2::ToolCall) -> ToolKind {

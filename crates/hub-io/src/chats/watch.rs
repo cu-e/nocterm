@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use nocterm_ai::images::ImageCollectionBudget;
 use nocterm_ai::model::{
     auth::{PermissionChoice, PermissionEffect, PermissionOutcome, ProviderPermission},
     controls::Change,
@@ -17,6 +18,7 @@ use nocterm_hub_proto::v2;
 
 use super::connector::{CallFailure, Inner, fresh};
 use super::history::{HISTORY_PAGE, smaller_page};
+use super::images::Pictures;
 use super::options::ChatOptions;
 use super::state::{ChatState, Output};
 
@@ -41,6 +43,9 @@ impl Follow {
     /// says a run was under way when it was read.
     pub(super) async fn run(self, opening: Vec<Output>, running: bool) {
         let mut first = Some((opening, running));
+        // Reconnecting or rapidly replaying a backlog cannot multiply the
+        // image bytes waiting in the connection's bounded event queue.
+        let mut budget = ImageCollectionBudget::default();
         loop {
             let Some(inner) = self.inner.upgrade() else {
                 return;
@@ -80,7 +85,7 @@ impl Follow {
                 }
                 let mut reload = false;
                 while let Ok(Some(event)) = stream.message().await {
-                    match self.event(event).await {
+                    match self.event(event, &mut budget).await {
                         Next::Continue => {}
                         Next::Reopen => break,
                         Next::Reload => {
@@ -92,7 +97,7 @@ impl Follow {
                 }
                 drop(stream);
                 if reload {
-                    match self.recover_history().await {
+                    match self.recover_history(&mut budget).await {
                         Ok(true) => continue,
                         Err(CallFailure::Client(ClientError::Status {
                             code: StatusCode::NotFound,
@@ -109,11 +114,17 @@ impl Follow {
         }
     }
 
-    async fn event(&self, event: v2::WatchEvent) -> Next {
+    async fn event(&self, event: v2::WatchEvent, budget: &mut ImageCollectionBudget) -> Next {
         use v2::watch_event::Event;
         let outputs = match event.event {
             Some(Event::Item(event)) if event.chat_id == self.chat => match event.item {
-                Some(item) => self.state().item(item),
+                Some(item) => {
+                    let pictures = match self.pictures(std::slice::from_ref(&item), budget).await {
+                        Ok(pictures) => pictures,
+                        Err(_) => return Next::End,
+                    };
+                    self.state().item(&pictures, item)
+                }
                 None => Vec::new(),
             },
             Some(Event::Draft(draft)) if draft.chat_id == self.chat => {
@@ -142,6 +153,52 @@ impl Follow {
         Next::Continue
     }
 
+    async fn pictures(
+        &self,
+        items: &[v2::ChatItem],
+        budget: &mut ImageCollectionBudget,
+    ) -> Result<Pictures, CallFailure> {
+        if !items
+            .iter()
+            .any(|item| matches!(item.body, Some(v2::chat_item::Body::User(_))))
+        {
+            return Ok(Pictures::default());
+        }
+        let wanted = {
+            let state = self.state();
+            items
+                .iter()
+                .rev()
+                .filter(|item| state.needs_pictures(item))
+                .collect::<Vec<_>>()
+        };
+        if wanted.is_empty() {
+            return Ok(Pictures::default());
+        }
+        let captured = {
+            let inner = self
+                .inner
+                .upgrade()
+                .ok_or(nocterm_hubs_model::HubError::Stale)?;
+            // Once the consumer takes the preceding batch, the transcript
+            // has its own admission policy. Only queued bytes count here.
+            if inner.events.is_empty() {
+                *budget = ImageCollectionBudget::default();
+            }
+            inner.captured.clone()
+        };
+        let pictures = captured
+            .observed
+            .during(Pictures::load(
+                &captured.client,
+                wanted.into_iter(),
+                budget,
+                Duration::from_millis(750),
+            ))
+            .await?;
+        Ok(pictures)
+    }
+
     fn state(&self) -> std::sync::MutexGuard<'_, ChatState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -156,7 +213,10 @@ impl Follow {
 
     /// A chat-specific resync means Watch cannot replay this much history. Read bounded
     /// ascending windows using History's exclusive upper cursor and a fixed high-water mark.
-    async fn recover_history(&self) -> Result<bool, CallFailure> {
+    async fn recover_history(
+        &self,
+        budget: &mut ImageCollectionBudget,
+    ) -> Result<bool, CallFailure> {
         let Some(captured) = self.inner.upgrade().map(|inner| inner.captured.clone()) else {
             return Ok(false);
         };
@@ -201,8 +261,13 @@ impl Follow {
             if !items.iter().map(|item| item.seq).eq(after + 1..=end) {
                 return Err(CallFailure::Refused("Incomplete Hub chat history.".into()));
             }
+            let pictures = if end == last {
+                self.pictures(&items, budget).await?
+            } else {
+                Pictures::default()
+            };
             for item in items {
-                let outputs = self.state().item(item);
+                let outputs = self.state().item(&pictures, item);
                 self.perform(outputs).await;
             }
             after = end;
