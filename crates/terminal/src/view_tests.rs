@@ -10,6 +10,8 @@ use std::{
 
 #[path = "view/find_history_tests.rs"]
 mod find_history_tests;
+#[path = "view/graphics_tests.rs"]
+mod graphics_tests;
 #[path = "view/history_selection_tests.rs"]
 mod history_selection_tests;
 #[path = "view/output_visibility_tests.rs"]
@@ -63,6 +65,13 @@ pub(crate) fn fixture_with_credentials(
     cx: &mut TestAppContext,
     credentials: Option<crate::CredentialProvider>,
 ) -> (AnyWindowHandle, Entity<TerminalView>, Arc<Scripted>) {
+    fixture_with_options(cx, credentials, None)
+}
+fn fixture_with_options(
+    cx: &mut TestAppContext,
+    credentials: Option<crate::CredentialProvider>,
+    decoder: Option<Arc<dyn nocterm_vt::graphics::GraphicDecoder>>,
+) -> (AnyWindowHandle, Entity<TerminalView>, Arc<Scripted>) {
     let transport = Arc::new(Scripted::default());
     let (handle, view) = cx.update(|cx| {
         gpui_kit::init(cx);
@@ -77,6 +86,9 @@ pub(crate) fn fixture_with_credentials(
         );
         if let Some(credentials) = credentials {
             deps = deps.with_credentials(credentials);
+        }
+        if let Some(decoder) = decoder {
+            deps = deps.with_graphic_decoder(decoder);
         }
         let installed = crate::install(deps, &ui, cx);
         gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {

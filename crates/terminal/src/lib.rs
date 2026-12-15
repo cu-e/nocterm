@@ -31,6 +31,8 @@
 //! transitions, credential candidates, output recording and per-view paint/input owners.
 //! Does not own: native transport, filesystem, vault or persistence execution.
 //! Ports: session transport and credential contracts; narrow workspace terminal capabilities.
+//! VT provides the graphics decoder port. Visible views bound decode work, atlas
+//! lifetimes and animation timers for the injected native implementation.
 //! Original parent capture and ProjectTerminalOpen are narrow folder-creation
 //! ports. Workspace sessions bind their checked target before opening surfaces.
 //! ContainerSessionFactory arrives explicitly with installed dependencies and

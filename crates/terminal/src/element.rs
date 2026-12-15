@@ -1,7 +1,7 @@
 //! Painting the grid.
 //!
 //! The grid is drawn in passes over the frame the emulator produced: cell
-//! backgrounds, the selection, the cursor, then the text. Text is shaped in
+//! backgrounds, images, the selection, the cursor, then the text. Text is shaped in
 //! runs with every glyph forced to the cell width, so the font's own spacing
 //! can never drift a column out of the grid.
 
@@ -24,8 +24,12 @@ const BAR_WIDTH: f32 = 0.12;
 /// Share of a cell's height an underline cursor takes.
 const UNDERLINE_HEIGHT: f32 = 0.1;
 mod cache;
+mod graphics;
 mod text;
 pub(crate) use cache::FrameCache;
+pub(crate) use graphics::GraphicWork;
+#[cfg(test)]
+pub(crate) use graphics::PaintedGraphic;
 use text::{Colors, paint_text};
 
 /// Where the grid was last laid out, so the pointer can be mapped to cells.
@@ -238,6 +242,10 @@ impl TerminalElement {
                     let (_, background) = colors.cell(cell);
                     (background != colors.background).then_some(background)
                 });
+            }
+            graphics::paint(&self, &frame.graphics, &layout.geometry, bounds, window, cx);
+            for row in 0..frame.size.rows {
+                let cells = frame.row(row);
                 paint_runs(window, &layout.geometry, row, cells, |cell| {
                     cell.search_hit.then_some(find_highlight)
                 });

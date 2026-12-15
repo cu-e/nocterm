@@ -3,7 +3,7 @@
 //! Owns: screen emulation, selection, bounded text/search, negotiated input encoding,
 //! incremental charset conversion and bounded shell-protocol observations.
 //! Does not own: PTYs, transport I/O, window rendering or application scheduling.
-//! Ports used/provided: none. Settings section: none. Globals: none.
+//! Ports provided: graphics::GraphicDecoder for the native decoder. Settings section: none. Globals: none.
 //! Invariants: input follows the negotiated terminal modes; snapshots expose this
 //! crate's types; searches report typed limits instead of truncating silently,
 //! and cancellation never publishes matches from an older generation. `Emulator::reset`
@@ -22,6 +22,7 @@
 //!   program has set.
 
 mod emulator;
+pub mod graphics;
 mod keys;
 mod mouse;
 mod osc_guard;

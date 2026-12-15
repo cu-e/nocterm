@@ -614,6 +614,7 @@ fn terminal_dependencies(
     shutdown: &nocterm_store::ShutdownCoordinator,
 ) -> nocterm_terminal::Deps {
     let deps = nocterm_terminal::Deps::new(hosts.transport, hosts.local)
+        .with_graphic_decoder(Arc::new(nocterm_image_codec::NativeImageCodec))
         .with_container_sessions(hosts.container_sessions)
         .with_workspace_sessions(hosts.workspace_sessions);
     let Some(paths) = stored else {

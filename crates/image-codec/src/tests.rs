@@ -1,7 +1,7 @@
 //! Physical decoder/encoder behavior belongs to the native adapter.
 use super::*;
 use nocterm_ai::images::{ImageFormat, MAX_IMAGE_BYTES, PromptImage, PromptImageError};
-fn encoded(format: image::ImageFormat, width: u32, height: u32) -> Vec<u8> {
+pub(super) fn encoded(format: image::ImageFormat, width: u32, height: u32) -> Vec<u8> {
     let pixel = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(
         width,
         height,

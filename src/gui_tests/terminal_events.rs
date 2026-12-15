@@ -112,3 +112,36 @@ fn explicit_workspace_ctrl_c_action_remains_reachable_from_the_terminal(cx: &mut
         "user workspace action must not interrupt"
     );
 }
+
+#[gpui_kit::test]
+fn the_installed_terminal_accepts_direct_graphics_and_returns_probe_replies(
+    cx: &mut TestAppContext,
+) {
+    let (handle, _, terminal, transport) = fixture(cx);
+    let driver = transport.drivers.lock().unwrap()[0].clone();
+    drain(&driver);
+    emit(
+        cx,
+        &transport,
+        0,
+        Event::Output(
+            b"plot\r\n\x1b_Ga=q,i=19,f=24,s=1,v=1;AQID\x1b\\\x1bPq#2;2;100;0;0!8~\x1b\\".to_vec(),
+        ),
+    );
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        let mut frame = Default::default();
+        terminal
+            .read(cx)
+            .terminal()
+            .read(cx)
+            .emulator()
+            .snapshot(&mut frame);
+        assert_eq!(frame.row_text(0), "plot");
+        assert_eq!(frame.graphics.len(), 1);
+        assert_eq!(frame.graphics[0].row, 1);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(drain(&driver), [b"\x1b_Gi=19;OK\x1b\\".to_vec()]);
+}

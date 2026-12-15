@@ -1,11 +1,13 @@
-//! Bounded native image decoding and thumbnails over AI's pure contracts.
+//! Bounded native image decoding for AI previews and terminal graphics.
 //!
-//! Owns: PNG/JPEG/GIF/WebP decoder limits, physical validation and thumbnail generation.
+//! Owns: PNG/JPEG/GIF/WebP decoder limits, physical validation, thumbnail generation,
+//! terminal pixel conversion, GIF composition and Sixel rasterization.
 //! Does not own: workers, filesystem access, prompt admission or UI/cache lifecycle.
-//! Ports provided: ImageInspector and ImageThumbnailer; ports used: none.
+//! Ports provided: ImageInspector, ImageThumbnailer and GraphicDecoder. Ports used: none.
 //! Settings section: none. Globals: none.
-//! Invariants: source preflight precedes allocation; decode is capped at 4096 and
-//! 64 MiB; previews stay within requested dimensions and 640 pixels per axis.
+//! Invariants: preflight precedes pixel allocation. AI decode limits are 4096
+//! and 64 MiB. Previews fit the requested bounds and 640 pixels per axis.
+//! Terminal graphics use the VT source, canvas and aggregate frame limits.
 use image::{GenericImageView as _, ImageEncoder as _};
 use nocterm_ai::images::{
     self, DecodedPreviewSource, EncodedPreview, ImageCodecError, ImageFacts, ImageInspector,
@@ -18,6 +20,8 @@ use std::{
 
 mod png_preview;
 mod png_rows;
+mod sixel;
+mod terminal;
 
 #[derive(Clone, Copy, Default)]
 pub struct NativeImageCodec;
