@@ -109,7 +109,7 @@ impl SurfaceItemAdmission {
         cx: &App,
     ) -> Result<(DockPlacement, Option<NodeId>), ContextSelectionError> {
         match self.location {
-            Location::Central => Ok((
+            Location::Central | Location::Local(LocalTerminalTarget::Main) => Ok((
                 DockPlacement::Center,
                 tabs.active_location(cx)
                     .filter(|(placement, _)| *placement == DockPlacement::Center)

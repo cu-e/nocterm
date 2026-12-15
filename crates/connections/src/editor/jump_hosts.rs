@@ -24,8 +24,7 @@ use nocterm_connections_model::{
 use nocterm_session::Target;
 use nocterm_ui::form;
 
-mod choice;
-use choice::{ConnectionChoice, ServerBadge};
+use crate::choice::{ConnectionChoice, ServerBadge, label};
 
 type Picker = Entity<SelectState<SearchableVec<ConnectionChoice>>>;
 
@@ -34,10 +33,6 @@ pub(super) struct JumpHostsFields {
     address: Entity<gpui_kit::component::input::InputState>,
     picker: Picker,
     _subscriptions: Vec<Subscription>,
-}
-
-fn label(profile: &Profile) -> SharedString {
-    format!("{} — {}", profile.name, profile.target).into()
 }
 
 impl JumpHostsFields {
@@ -49,26 +44,7 @@ impl JumpHostsFields {
         installed: &Installed,
         cx: &App,
     ) -> Vec<ConnectionChoice> {
-        let mut titles: Vec<SharedString> = Vec::new();
-        let mut choices = Vec::new();
-        for saved in installed
-            .connections()
-            .read(cx)
-            .profiles(cx)
-            .iter()
-            .filter(|saved| saved.id != own)
-        {
-            let base = label(saved);
-            let mut unique = base.clone();
-            let mut number = 1;
-            while titles.contains(&unique) {
-                number += 1;
-                unique = format!("{base} ({number})").into();
-            }
-            titles.push(unique.clone());
-            choices.push(ConnectionChoice::new(unique, saved, installed, cx));
-        }
-        choices
+        crate::choice::choices(Some(own), installed, cx)
     }
 
     pub(super) fn new(

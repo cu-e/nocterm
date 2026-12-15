@@ -262,6 +262,7 @@ impl Workspace {
         let settings = deps.settings.unwrap_or_else(|| {
             nocterm_store::SettingsConfig::in_memory(Default::default()).install(cx)
         });
+        settings.register::<crate::tab_settings::TabSettings>(cx);
         let mut shell =
             shell_layout::ShellLayout::new(&deps.layout, settings.clone(), deps.source.clone(), cx);
         let workspace = cx.weak_entity();

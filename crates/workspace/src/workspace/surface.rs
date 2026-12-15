@@ -144,13 +144,13 @@ impl TabSurface {
         !self.selection.closed()
     }
 
-    pub(crate) fn new_project_terminal(
+    pub(crate) fn new_pane_terminal(
         &mut self,
         anchor: Option<EntityId>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.selection.general() || !self.terminal_creation_allowed() {
+        if (self.selection.general() && anchor.is_none()) || !self.terminal_creation_allowed() {
             return;
         }
         // A split's blank header can be clicked while another pane has focus.

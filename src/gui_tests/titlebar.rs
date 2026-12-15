@@ -524,3 +524,57 @@ fn window_workspace(window: &gpui_kit::Window, cx: &gpui_kit::App) -> gpui_kit::
         .downcast::<Workspace>()
         .unwrap()
 }
+
+#[gpui_kit::test]
+fn tab_bar_settings_open_fresh_remote_and_local_sessions_in_the_main_pane(cx: &mut TestAppContext) {
+    use nocterm_workspace::tab_settings::{TabAction, TabSettings};
+    let (handle, workspace, initial, transport, _, settings) =
+        fixture_with_settings(cx, false, None, true, None);
+    let open = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.double_click("connection-free-header", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        workspace.read_with(cx, |workspace, cx| {
+            assert!(workspace.selected_local_terminal(cx).is_none());
+            assert!(!workspace.local_terminal_is_visible(cx));
+            workspace
+                .active_item(cx)
+                .unwrap()
+                .view()
+                .downcast::<TerminalView>()
+                .unwrap()
+        })
+    };
+    let choose = |action, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            settings.update::<TabSettings>(cx, move |settings| {
+                settings.double_click = action;
+            })
+        })
+        .now_or_never()
+        .unwrap()
+        .unwrap();
+    };
+
+    let remote = open(cx);
+    assert_ne!(remote.entity_id(), initial.entity_id());
+    emit(cx, &transport, 1, Event::Connected);
+    workspace.read_with(cx, |workspace, cx| {
+        assert_eq!(
+            workspace.active_item(cx).unwrap().session_spec(cx),
+            Some(spec("first.test"))
+        );
+    });
+    choose(TabAction::Local, cx);
+    let local = open(cx);
+    emit(cx, &transport, 2, Event::Connected);
+    assert!(local.read_with(cx, |view, cx| view.terminal().read(cx).is_local()));
+    choose(TabAction::Active, cx);
+    let another = open(cx);
+    assert_ne!(local.entity_id(), another.entity_id());
+    assert!(another.read_with(cx, |view, cx| view.terminal().read(cx).is_local()));
+    assert_eq!(transport.drivers.lock().unwrap().len(), 4);
+}

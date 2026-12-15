@@ -246,7 +246,9 @@ fn another_vault_page_replaces_the_vault_page_and_keeps_every_other_page(cx: &mu
         assert!(without_vault.startup().is_none());
 
         for pages in [&with_vault, &without_vault] {
-            let replaced = pages.with_vault(spec("vault", called.clone())).unwrap();
+            let replaced = pages
+                .with_source(spec("vault", called.clone()), TabBar::local(None))
+                .unwrap();
             assert_eq!(
                 ids(replaced.ordinary()),
                 [

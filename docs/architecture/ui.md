@@ -278,6 +278,13 @@ opener connect requests from the connections feature to the terminal feature.
 Cached session contexts avoid reading an Item reentrantly during its own render;
 matching connected contexts also support transfer retry while a utility tab is active.
 
+Double-clicking blank space on a main tab bar selects the original pane
+and invokes the opener installed through `Workspace::set_tab_bar_opener`.
+The shell owns `[tabs]` and checks the surface selection. A local shell opened
+with `LocalTerminalTarget::Main` joins the central tabs independently of
+bottom-dock membership and controls
+([ADR 0186](../adr/0186-main-tab-bar-session-opening.md)).
+
 The narrow terminal ports, `SessionContext` and `ConnectionSummary` are declared by
 the `nocterm-workspace-ports` service crate and re-exported by the workspace, so
 services can consume them without depending on the window shell

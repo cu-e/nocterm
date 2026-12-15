@@ -257,6 +257,12 @@ when that installation succeeds, alongside Keymap, Monitor and Explorer. The
 startup Vault-only guest catalog remains independent. No additional settings
 document or compatibility lookup is created.
 
+`SettingsPages` keeps the main tab bar opener and its lazy page bound to
+the same window source. A hub window replaces Tabs and Vault together. The
+account's device-local partition key distinguishes the saved preference
+across accounts. The startup catalog still contains only Vault as a guest
+([ADR 0186](../adr/0186-main-tab-bar-session-opening.md)).
+
 Bootstrap also retains a Monitor installation over that settings owner and the
 supplied optional local HostExec and one viewless collection registry. Per-workspace monitor
 models and lazy settings pages receive it; constructing the installation or a page factory
