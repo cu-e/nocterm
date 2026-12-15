@@ -4,10 +4,31 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Entity, ImageSource, RenderImage, TestAppContext,
     Window, WindowOptions,
 };
+use nocterm_connections_model::profiles::Profile;
+use nocterm_session::{Auth, Target};
 use nocterm_ui::DesignTokens;
 use nocterm_workspace::{SessionSpec, Workspace};
 
 use crate::{Connections, FactsPrepared, Installed, ObservationDeps};
+
+pub(crate) fn profile(name: &str) -> Profile {
+    Profile {
+        description: String::new(),
+        notes: String::new(),
+        options: Default::default(),
+        id: nocterm_connections_model::test_support::profile_id_for(name),
+        name: name.into(),
+        target: Target::new("root", "192.0.2.1", 22),
+        auth: Auth::Auto,
+        group: None,
+        credential: None,
+        launch: None,
+        icon: None,
+        icon_color: None,
+        country: None,
+        jump_hosts: Vec::new(),
+    }
+}
 
 /// The session for a profile that jumps through nothing.
 pub(crate) fn direct_spec(profile: &nocterm_connections_model::profiles::Profile) -> SessionSpec {

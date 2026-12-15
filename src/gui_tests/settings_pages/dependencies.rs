@@ -362,3 +362,27 @@ fn close_warnings_are_enabled_by_default_and_saved_independently(cx: &mut TestAp
     })
     .unwrap();
 }
+
+#[gpui_kit::test]
+fn tab_bar_settings_default_to_the_active_connection_and_switch_live(cx: &mut TestAppContext) {
+    use nocterm_workspace::tab_settings::{TabAction, TabSettings};
+    let (handle, _, settings) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("settings-pages").click(10usize, cx);
+        window.render_frame(cx);
+        let action = |cx: &App| settings.setting::<TabSettings>(cx).double_click;
+        assert_eq!(action(cx), TabAction::Active);
+        for (id, expected) in [
+            ("tabs.last", TabAction::Last),
+            ("tabs.local", TabAction::Local),
+            ("tabs.saved", TabAction::Saved),
+            ("tabs.active", TabAction::Active),
+        ] {
+            window.click(id, cx);
+            window.render_frame(cx);
+            assert_eq!(action(cx), expected);
+        }
+    })
+    .unwrap();
+}

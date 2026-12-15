@@ -37,7 +37,8 @@
 //! plus separate state, text,
 //! input, live-command, execution, prompt, reconnect, user-paste and connection-filesystem ports, plus
 //! the optional consumer-named ConnectionFactSession original-session receipt.
-//! Settings section: owns `[clock]` (`ClockSettings`) and `[confirmations]` (close warnings),
+//! Settings sections: owns `[clock]` (`ClockSettings`), `[confirmations]` (close warnings)
+//! and `[tabs]` (main tab bar double-click),
 //! reads `[layouts]` (owned by
 //! `nocterm-window-layout`) and `[plugins]` (owned by `nocterm-plugin-enablement`) through the
 //! injected settings handle; a table that does not read is never overwritten. Globals: none.
@@ -67,6 +68,8 @@
 //! the surface entity applies events and focus. Background promotion transfers the
 //! original TabEntry together with its subscriptions into the native dock.
 //!
+//! The main tab strip admits blank-header double clicks in their original pane.
+//! Its source-specific opener is installed with the window.
 //! Features contribute tabs through [`Item`], sidebar views through [`Panel`],
 //! commands through [`Workspace::register_action`], and session opening through
 //! [`SessionFactory`]. [`WorkspaceEvent`] reports observable shell changes.
@@ -79,6 +82,7 @@ pub mod command_palette;
 pub mod confirmations;
 mod connection_directory;
 mod context_ports;
+pub mod tab_settings;
 pub use context_ports::{ChatConnectionOpen, ChatConnectionOpenError};
 mod dock_item;
 mod file_drag;
