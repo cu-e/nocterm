@@ -353,6 +353,8 @@ fn closing_the_selected_container_restores_general_monitoring_and_cancels_its_wa
 
     let resumed = local.queue_stream("sh");
     cx.update_window(window, |_, window, cx| {
+        // Keep the confirmation button stationary between hit testing and mouse-up.
+        cx.set_reduce_motion(true);
         workspace.update(cx, |workspace, cx| {
             workspace.close_tabs(
                 tab.entity_id(),
