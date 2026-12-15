@@ -700,3 +700,70 @@ fn records(
     .expect("a server");
     (agent, provider, server)
 }
+
+#[test]
+fn live_and_reopened_messages_show_the_original_images_on_each_side_of_the_text() {
+    use nocterm_ai::model::session::TurnActivity;
+
+    let Some(hub) = hub() else { return };
+    let dir = tempfile::tempdir().unwrap();
+    let links = links(&dir);
+    sign_in(&links, &hub).unwrap();
+    let directory = HubAgentsLink::new(&links);
+    let (agent, provider) = agent_record(&directory, &hub, "https://models.example/v1");
+    let session = create_chat_without_sending(&links, &hub, &agent);
+    let launch = AgentLaunch::hub_agent(hub.id(), agent.id.to_string(), agent.name);
+    let here = connect(&links, &launch);
+    let elsewhere = connect(&links, &launch);
+    reopened(&here.commands, &session);
+    reopened(&elsewhere.commands, &session);
+    let content = vec![
+        Content::Image(Image::new(
+            "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEUlEQVR4nGPgUbL4D8IMMAYALGgFldJRhbgAAAAASUVORK5CYII=",
+            "image/png",
+        )),
+        Content::text("между 🐈"),
+        Content::Image(Image::new(
+            "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==",
+            "image/gif",
+        )),
+    ];
+    let prompt = here.commands.prompt(PromptRequest {
+        session: session.clone(),
+        content: content.clone(),
+    });
+    let send = std::thread::spawn(move || block_on(prompt));
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let live = loop {
+        assert!(Instant::now() < deadline, "the live message never arrived");
+        if let Ok(AgentEvent::Session(notice)) = elsewhere.events.try_recv()
+            && let SessionUpdate::Turn(TurnActivity::Started { prompt }) = notice.update
+            && !prompt.is_empty()
+        {
+            break prompt;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let restored = block_on(elsewhere.commands.restore_session(RestoreSession {
+        session: session.clone(),
+        working_directory: std::env::temp_dir(),
+        endpoints: Vec::new(),
+        fork: false,
+    }))
+    .unwrap();
+    block_on(here.commands.close_session(session)).unwrap();
+    let _ = send.join().unwrap();
+    block_on(directory.delete_agent(&hub.id(), &agent.id)).unwrap();
+    block_on(directory.delete_provider(&hub.id(), &provider)).unwrap();
+    assert_eq!(live, content);
+    let chunks = restored
+        .history
+        .unwrap()
+        .into_iter()
+        .filter_map(|update| match update {
+            SessionUpdate::UserMessageChunk(part) => Some(part),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(chunks, content);
+}

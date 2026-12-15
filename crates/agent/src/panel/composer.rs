@@ -16,6 +16,12 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(thread) = self.current()
+            && let Err(error) = self.composer.sync_images(&thread, cx)
+        {
+            self.notices.set_error(Some(error.to_string()));
+            cx.notify();
+        }
         if !self.composer.observe_input(cx) {
             return;
         }
@@ -37,8 +43,13 @@ impl AgentPanel {
         let Some(thread) = self.current() else {
             return;
         };
+        if let Err(error) = self.composer.sync_images(&thread, cx) {
+            self.notices.set_error(Some(error.to_string()));
+            cx.notify();
+            return;
+        }
         let text = if self.composer.editing() {
-            self.composer.text(cx).to_string()
+            self.composer.draft_text(cx)
         } else {
             self.original_composer_text(cx)
         };
@@ -109,32 +120,9 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.composer.focus(cx).is_focused(window) {
-            return;
+        if let Some(thread) = self.current() {
+            self.composer.command_action(key, &thread, window, cx);
         }
-        let indices = self.command_matches(cx);
-        if indices.is_empty()
-            || !matches!(
-                key,
-                "up" | "down" | "escape" | "tab" | "shift-tab" | "enter"
-            )
-        {
-            return;
-        }
-        let Some(thread) = self.current() else {
-            return;
-        };
-        let names = indices
-            .iter()
-            .map(|index| {
-                thread.read(cx).configuration().commands()[*index]
-                    .name
-                    .clone()
-            })
-            .collect::<Vec<_>>();
-        self.composer.command_action(key, &names, window, cx);
-        cx.stop_propagation();
-        cx.notify();
     }
     pub(super) fn render_commands(
         &mut self,
@@ -179,12 +167,7 @@ impl AgentPanel {
             composer_renderer::ComposerRenderer::render_attachment_chips(thread, labels, cx);
         let previews =
             preview_operation::PreviewOperation::composer_previews(&mut self.messages, thread, cx);
-        let images = composer_renderer::ComposerRenderer::render_image_strip(
-            thread.entity_id(),
-            previews,
-            cx,
-        );
-        let input = composer_renderer::ComposerRenderer::render_input(&self.composer, cx);
+        let input = composer_renderer::ComposerRenderer::render_input(&self.composer, previews, cx);
         let stop = composer_frame::RenderedStop::capture(thread, cx);
         let footer = composer_renderer::ComposerRenderer::render_footer(
             frame,
@@ -203,7 +186,6 @@ impl AgentPanel {
         );
         composer_renderer::ComposerRenderer::compose(
             chips,
-            images,
             input,
             footer,
             notices,
@@ -264,7 +246,7 @@ impl AgentPanel {
             reservation,
         )
         .launch(cx);
-        self.composer.install_image_preparation(task);
+        self.composer.install_image_preparation(task, cx);
         self.layout.parts().notify(parts::PartKind::Footer, cx);
     }
     pub(super) fn on_composer_images_prepared(
@@ -273,6 +255,7 @@ impl AgentPanel {
         owner: gpui_kit::WeakEntity<crate::thread::AgentThread>,
         ticket: nocterm_ai::session::Ticket,
         work: image_preparation::PreparedImageWork,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(thread) = owner.upgrade() else {
@@ -282,23 +265,16 @@ impl AgentPanel {
             || self
                 .current()
                 .is_none_or(|current| current.entity_id() != thread.entity_id())
-            || !self.composer.images_completed(&binding)
+            || !self.composer.current(&binding)
         {
             return;
         }
-        let preview = thread.update(cx, |thread, cx| {
-            if !thread.session_request_current(ticket) {
-                return Ok(None);
-            }
-            let (result, permit) = work;
-            let (images, preview) = result.map_err(|error| error.to_string())?.into_parts();
-            let mut collection = thread.composer().images().to_vec();
-            collection.extend(images);
-            thread
-                .accept_composer_images(collection, cx)
-                .map_err(|error| error.to_string())?;
-            Ok(preview.map(|(source, preview)| (source, preview, permit)))
-        });
+        if !thread.read(cx).session_request_current(ticket) {
+            self.composer.cancel_image_preparation();
+            self.layout.parts().notify(parts::PartKind::Footer, cx);
+            return;
+        }
+        let preview = self.composer.insert_images(&thread, work, window, cx);
         if let Ok(Some((source, preview, permit))) = preview {
             preview_operation::PreviewOperation::from_decoded(
                 &mut self.messages,
@@ -308,7 +284,7 @@ impl AgentPanel {
                 cx,
             );
         } else if let Err(error) = preview {
-            self.notices.set_error(Some(error));
+            self.notices.set_error(Some(error.to_string()));
             cx.notify();
             return;
         }
@@ -461,7 +437,7 @@ impl AgentPanel {
         if let Some(draft) = self.composer.original_draft() {
             return draft.to_owned();
         }
-        let value = self.composer_text(cx).to_string();
+        let value = self.composer.draft_text(cx);
         if self.composer.waiting_for_draft(&value) {
             self.current()
                 .and_then(|thread| thread.read(cx).draft_text().map(str::to_owned))
@@ -551,8 +527,9 @@ impl AgentPanel {
                 .cloned()
                 .unwrap_or_default()
         };
+        let count = thread.read(cx).composer().images().len();
         self.composer
-            .finish_loading(&binding, draft, archived, window, cx);
+            .finish_loading(&binding, draft, count, archived, window, cx);
     }
     pub(super) fn edit_queued(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         if self.composer.editing() || self.preparing_images() {
@@ -572,11 +549,13 @@ impl AgentPanel {
             return;
         };
         let draft = self.original_composer_text(cx);
-        let ready = !prompt
+        let count = prompt
             .saved()
             .images
             .iter()
-            .any(|content| matches!(content, nocterm_ai::model::content::Content::Image(_)));
+            .filter(|part| nocterm_ai::images::is_picture(part))
+            .count();
+        let ready = count == 0;
         let files = prompt
             .saved()
             .images
@@ -596,7 +575,7 @@ impl AgentPanel {
         }
         self.reset_commands();
         self.composer
-            .set_text(prompt.saved().text.clone(), window, cx);
+            .restore_text(prompt.saved().text.clone(), count, window, cx);
         self.composer.open_queue();
         self.focus_composer(window, cx);
         cx.notify();
@@ -647,6 +626,12 @@ impl AgentPanel {
             }
             cx.notify();
         });
+        // The user can delete a chip while its queued original is still decoding.
+        if let Some(thread) = owner.upgrade()
+            && let Err(error) = self.composer.sync_images(&thread, cx)
+        {
+            self.notices.set_error(Some(error.to_string()));
+        }
         cx.notify();
     }
     pub(super) fn remove_queued(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -660,14 +645,17 @@ impl AgentPanel {
             return;
         };
         self.reset_commands();
-        self.composer.set_text(draft, window, cx);
+        let count = self
+            .current()
+            .map_or(0, |thread| thread.read(cx).composer().images().len());
+        self.composer.restore_text(draft, count, window, cx);
     }
 
     pub(super) fn sync_composer_draft(&mut self, cx: &mut Context<Self>) {
         let Some(thread) = self.current() else {
             return;
         };
-        let text = self.composer.text(cx).to_string();
+        let text = self.composer.draft_text(cx);
         if self.composer.draft_changed(thread.entity_id(), &text) {
             thread.update(cx, |thread, cx| thread.set_draft(text, cx));
         }
@@ -694,19 +682,6 @@ impl AgentPanel {
     ) {
         if let Some(thread) = self.chats.find(chat).cloned() {
             thread.update(cx, |thread, cx| thread.attach(value, cx));
-        }
-    }
-    pub(super) fn on_image_removed(
-        &mut self,
-        chat: gpui_kit::EntityId,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(thread) = self.chats.find(chat).cloned() {
-            thread.update(cx, |thread, cx| {
-                thread.remove_composer_image(index, cx);
-                cx.notify();
-            });
         }
     }
     pub(super) fn on_file_removed(

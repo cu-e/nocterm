@@ -12,7 +12,7 @@ use nocterm_ai::model::content::Content;
 use nocterm_ai::model::session::{PromptOutcome, SessionUpdate, StopReason, TurnActivity};
 use nocterm_hub_proto::v2;
 
-use super::items;
+use super::{images::Pictures, items};
 
 /// What the watch task does after an item or draft.
 pub(super) enum Output {
@@ -118,8 +118,8 @@ impl ChatState {
     }
 
     /// Replays a page of history: what the chat shows, without questions or turns.
-    pub(super) fn replay(&mut self, item: v2::ChatItem) -> Vec<SessionUpdate> {
-        self.apply(item, true)
+    pub(super) fn replay(&mut self, pictures: &Pictures, item: v2::ChatItem) -> Vec<SessionUpdate> {
+        self.apply(item, pictures, true)
             .into_iter()
             .filter_map(|output| match output {
                 Output::Notice(update) => Some(*update),
@@ -128,15 +128,23 @@ impl ChatState {
             .collect()
     }
 
+    /// Only external turns need new originals. Echoes are already visible.
+    pub(super) fn needs_pictures(&self, item: &v2::ChatItem) -> bool {
+        item.seq > self.last_seq
+            && matches!(&item.body, Some(v2::chat_item::Body::User(message))
+            if !self.sent.contains(&message.client_message_id)
+               && message.attachments.iter().any(|file| nocterm_ai::images::inline_mime(&file.mime)))
+    }
+
     /// One live item of the chat.
-    pub(super) fn item(&mut self, item: v2::ChatItem) -> Vec<Output> {
+    pub(super) fn item(&mut self, pictures: &Pictures, item: v2::ChatItem) -> Vec<Output> {
         if item.seq <= self.last_seq {
             return Vec::new();
         }
-        self.apply(item, false)
+        self.apply(item, pictures, false)
     }
 
-    fn apply(&mut self, item: v2::ChatItem, replay: bool) -> Vec<Output> {
+    fn apply(&mut self, item: v2::ChatItem, pictures: &Pictures, replay: bool) -> Vec<Output> {
         use v2::chat_item::Body;
         self.last_seq = self.last_seq.max(item.seq);
         if !item.run_id.is_empty() && !matches!(item.body, Some(Body::RunEnded(_))) {
@@ -146,7 +154,7 @@ impl ChatState {
             return Vec::new();
         };
         match body {
-            Body::User(message) => self.user(item.seq, &message, replay),
+            Body::User(message) => self.user(item.seq, message, pictures, replay),
             Body::Agent(text) => self.agent_text(&item.run_id, text.text),
             Body::ToolCall(call) => {
                 self.calls.insert(call.call_id.clone(), call.title.clone());
@@ -178,10 +186,15 @@ impl ChatState {
         }
     }
 
-    fn user(&mut self, seq: u64, message: &v2::UserMessage, replay: bool) -> Vec<Output> {
-        let prompt = items::prompt(message);
+    fn user(
+        &mut self,
+        seq: u64,
+        message: v2::UserMessage,
+        pictures: &Pictures,
+        replay: bool,
+    ) -> Vec<Output> {
         if replay {
-            return prompt
+            return items::prompt(seq, message, pictures)
                 .into_iter()
                 .map(|part| Output::notice(SessionUpdate::UserMessageChunk(part)))
                 .collect();
@@ -199,7 +212,7 @@ impl ChatState {
             return Vec::new();
         }
         vec![Output::notice(SessionUpdate::Turn(TurnActivity::Started {
-            prompt,
+            prompt: items::prompt(seq, message, pictures),
         }))]
     }
 
