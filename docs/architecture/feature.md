@@ -451,8 +451,12 @@ A connected General terminal's context menu creates a temporary folder workspace
 from that exact terminal's observed working directory and captured launch, even
 if another tab is selected. The tab context menu and header gear open the same
 workspace settings. Clicking a known folder in the header edits it in place.
-Enter submits the literal folder against the definition captured on click.
-Escape or focus loss discards an unsubmitted edit.
+For host folders, Tab completes the path with the shared directory input.
+An unchanged root lists its children. The editor captures the local reader or a
+matching live remote filesystem from its own surface or original parent.
+Container paths stay literal and never use the host filesystem.
+Enter applies the folder to the definition captured on click, removing the
+completion separator except at the root. Escape or focus loss discards the draft.
 Same-host folder edits change the root for future terminals, not existing shells;
 temporary definitions live only in the current application process
 ([ADR 0179](../adr/0179-temporary-workspaces-from-terminal-tabs.md)).

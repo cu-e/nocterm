@@ -65,13 +65,7 @@ impl PathInput {
                     .whitespace_nowrap()
                     .truncate()
                     .text_color(cx.theme().muted_foreground)
-                    .child(if self.completion.loading() {
-                        "Loading suggestions…".to_owned()
-                    } else if suggestions == 0 {
-                        "No matching folders. Edit the path and press Tab.".to_owned()
-                    } else {
-                        format!("{suggestions} folders · ↑ / ↓ · Tab · Enter to open")
-                    }),
+                    .child(self.suggestion_hint(suggestions)),
             )
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.invalidate(false);
@@ -90,6 +84,22 @@ impl PathInput {
             .into_any_element(),
         )
     }
+    fn suggestion_hint(&self, count: usize) -> String {
+        if self.completion.loading() {
+            return "Loading suggestions…".into();
+        }
+        if count == 0 {
+            return "No matching folders. Edit the path and press Tab.".into();
+        }
+        let noun = if count == 1 { "folder" } else { "folders" };
+        let action = if self.inline.is_some() {
+            "apply"
+        } else {
+            "open"
+        };
+        format!("{count} {noun} · ↑ / ↓ · Tab · Enter to {action}")
+    }
+
     fn render_suggestion(&self, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let Some(cycle) = self.completion.cycle() else {
             return div().into_any_element();
@@ -97,24 +107,24 @@ impl PathInput {
         let Some(candidate) = cycle.candidate(index) else {
             return div().into_any_element();
         };
+        let theme = cx.theme();
+        let selected = cycle.selected() == Some(index);
         div()
             .h(px(32.))
             .px_2()
             .flex()
             .items_center()
             .text_size(px(cx.design().typography.explorer_size.unwrap_or(12.)))
-            .when(cycle.selected() == Some(index), |row| {
-                row.bg(cx.theme().accent)
-                    .text_color(cx.theme().accent_foreground)
+            .when(selected, |row| {
+                row.bg(theme.popover.blend(theme.primary.opacity(0.22)))
             })
-            .hover(|row| {
-                row.bg(cx.theme().accent)
-                    .text_color(cx.theme().accent_foreground)
+            .when(!selected, |row| {
+                row.hover(|row| row.bg(theme.popover.blend(theme.popover_foreground.opacity(0.10))))
             })
             .child(div().min_w_0().truncate().child(candidate.name.clone()))
             .id(("path-suggestion", index))
             .aria_label(candidate.name.clone())
-            .aria_selected(cycle.selected() == Some(index))
+            .aria_selected(selected)
             .test_support()
             .cursor_pointer()
             .on_mouse_down(

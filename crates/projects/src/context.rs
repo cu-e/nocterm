@@ -216,3 +216,48 @@ pub(crate) fn capture(
         .and_then(|snapshot| snapshot.session.fs);
     Ok(source.with_resources(exec, fs))
 }
+
+/// Workspace terminals can expose files without being creation parents. Only
+/// try this surface and its original parent, never whichever tab has focus.
+pub(crate) fn workspace_filesystem(
+    workspace: &Workspace,
+    surface: nocterm_workspace::ProjectSurfaceReceipt,
+    parent: Option<gpui_kit::EntityId>,
+    host: &HostLocator,
+    cx: &App,
+) -> Option<std::sync::Arc<dyn nocterm_session::RemoteFs>> {
+    let address = host.address()?;
+    let profile = match host {
+        HostLocator::Ssh { profile, .. } => Some(profile.as_str()),
+        HostLocator::SshDirect { .. } => None,
+        HostLocator::Local => return None,
+    };
+    let files = |caps: &TerminalCapabilities| {
+        let info = caps.state().info(cx)?;
+        let facts = caps.fact_session()?.current(cx)?;
+        if info.source_current
+            && info.expected == facts.expected
+            && info.status == nocterm_workspace_ports::TerminalStatus::Connected
+            && facts.profile.as_deref() == profile
+            && facts.session.connected
+            && facts.session.reaches(&address)
+        {
+            facts.session.fs
+        } else {
+            None
+        }
+    };
+    let entries = workspace.context_terminals(surface, cx).ok()?;
+    entries
+        .iter()
+        .filter(|entry| entry.active)
+        .chain(entries.iter().filter(|entry| !entry.active))
+        .find_map(|entry| files(&entry.capabilities))
+        .or_else(|| {
+            files(
+                &workspace
+                    .general_item(parent?, cx)?
+                    .terminal_capabilities(cx)?,
+            )
+        })
+}

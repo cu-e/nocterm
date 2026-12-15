@@ -148,3 +148,127 @@ fn the_gear_opens_settings_for_the_edited_temporary_workspace(cx: &mut TestAppCo
     })
     .unwrap();
 }
+
+fn complete_folder(
+    host: HostLocator,
+    fs: Arc<nocterm_session::testing::InMemoryFs>,
+    cx: &mut TestAppContext,
+) -> Fixture {
+    let local = if host == HostLocator::Local {
+        fs.clone()
+    } else {
+        Arc::default()
+    };
+    let rig = Fixture::with_installation(
+        vec![on_host(1, host.clone())],
+        Arc::new(|_| Box::pin(async { Ok(()) })),
+        |installed| {
+            installed.with_directory_readers(Arc::new(
+                nocterm_explorer::testing::MemoryDirectoryReaders::new(local),
+            ))
+        },
+        Rc::new(ProjectTerminalProbe::default()),
+        cx,
+    );
+    if host != HostLocator::Local {
+        rig.parent_with_fs(host, "Server", Some(fs), cx);
+    }
+    cx.update_window(rig.window, |_, window, cx| {
+        nocterm_ui::directory::install_bindings(cx);
+        rig.workspace.update(cx, |workspace, cx| {
+            rig.installed
+                .open(definition(1).id(), workspace, window, cx)
+                .unwrap();
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("project-path", cx);
+        window.render_frame(cx);
+        window.press("tab", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    rig
+}
+
+#[cfg(unix)]
+#[gpui_kit::test]
+fn tab_lists_local_children_and_only_enter_applies_the_highlighted_folder(cx: &mut TestAppContext) {
+    let fs = Arc::new(nocterm_session::testing::InMemoryFs::default());
+    let root = std::path::Path::new("/srv/project-1");
+    fs.seed_native_directory(root.parent().unwrap()).unwrap();
+    fs.seed_native_directory(root).unwrap();
+    fs.seed_native_directory(&root.join("alpha")).unwrap();
+    fs.seed_native_directory(&root.join("beta")).unwrap();
+    let rig = complete_folder(HostLocator::Local, fs, cx);
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        let suggestion = window.find(("path-suggestion", 0usize));
+        assert_eq!(suggestion.label(), Some("alpha"));
+        assert_eq!(suggestion.selected(), Some(true));
+        let input = window.find("project-path-editor");
+        assert_eq!(input.value(), Some("/srv/project-1/alpha/"));
+        assert!(suggestion.bounds().top() >= input.bounds().bottom());
+        window.press("down", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("path-suggestion", 1usize)).selected(),
+            Some(true)
+        );
+        assert_eq!(
+            window.find("project-path-editor").value(),
+            Some("/srv/project-1/beta/")
+        );
+        let saved = rig.installed.catalog(cx).get(definition(1).id()).unwrap();
+        assert_eq!(saved.host_folder().unwrap().1.as_str(), "/srv/project-1");
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("project-path").label(),
+            Some("/srv/project-1/beta")
+        );
+        assert!(window.try_find(("path-suggestion", 0usize)).is_none());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn completion_reads_the_original_server_and_escape_discards_the_choice(cx: &mut TestAppContext) {
+    let fs = Arc::new(nocterm_session::testing::InMemoryFs::default());
+    fs.script_listings();
+    let rig = complete_folder(remote(Some("server"), "a.example"), fs.clone(), cx);
+    let request = fs.take_pending_listing().expect("remote completion");
+    assert_eq!(request.path(), "/srv/project-1/");
+    request
+        .send(Ok(vec![nocterm_session::DirEntry {
+            name: "remote folder".into(),
+            kind: nocterm_session::EntryKind::Directory,
+            is_symlink: false,
+            size: None,
+        }]))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("path-suggestion", 0usize)).label(),
+            Some("remote folder")
+        );
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("project-path").label(), Some("/srv/project-1"));
+        assert!(window.try_find(("path-suggestion", 0usize)).is_none());
+    })
+    .unwrap();
+}

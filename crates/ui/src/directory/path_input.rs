@@ -12,7 +12,7 @@ use gpui_kit::{
     base::TestSupportExt as _,
     component::{
         ActiveTheme as _, Sizable as _,
-        input::{self, Input, InputEvent, InputState},
+        input::{self, Input, InputEvent, InputState, RopeExt as _},
         v_flex,
     },
     div,
@@ -51,6 +51,7 @@ fn path_metrics<T: Styled>(element: T) -> T {
 
 pub struct PathInput {
     input: Entity<InputState>,
+    inline: Option<(&'static str, &'static str)>,
     window: AnyWindowHandle,
     focus: FocusHandle,
     location: LocationState,
@@ -72,6 +73,39 @@ impl PathInput {
         cx: &mut Context<Self>,
     ) -> Self {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Directory path"));
+        Self::with_input(input, Some(reader), window, cx)
+    }
+
+    /// Compact literal editor. The enclosing form handles Enter, Escape and blur.
+    /// A missing source keeps editing available without guessing a filesystem.
+    pub fn inline(
+        id: &'static str,
+        label: &'static str,
+        directory: Directory,
+        reader: Option<Arc<dyn DirectoryRead>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let value = directory.text().unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).default_value(value.to_owned());
+            let end = input.text().offset_to_position(input.text().len());
+            input.set_cursor_position(end, window, cx);
+            input
+        });
+        let mut editor = Self::with_input(input, reader, window, cx);
+        editor.inline = Some((id, label));
+        editor.navigation.edit(value);
+        editor.location.accept(directory, None);
+        editor
+    }
+
+    fn with_input(
+        input: Entity<InputState>,
+        reader: Option<Arc<dyn DirectoryRead>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let subscription = cx.subscribe(&input, |this, input, event, cx| match event {
             InputEvent::Change => {
                 let value = input.read(cx).value();
@@ -91,6 +125,7 @@ impl PathInput {
         });
         Self {
             input,
+            inline: None,
             window: window.window_handle(),
             focus: cx.focus_handle(),
             location: LocationState::new(reader),
@@ -110,6 +145,10 @@ impl PathInput {
         self.location.replace_reader(reader);
         self.navigation.reset();
         cx.notify();
+    }
+
+    pub fn navigating(&self) -> bool {
+        self.navigation.navigating()
     }
 
     /// Called for every listing, including refresh and other navigation controls.
@@ -267,6 +306,20 @@ impl PathInput {
         }
     }
 
+    fn completion_error(&mut self, error: DirectoryError, window: &mut Window, cx: &mut App) {
+        if self.inline.is_some() {
+            crate::notice::warning(
+                window,
+                cx,
+                "directory-completion",
+                "Could not suggest folders",
+                error.to_string(),
+            );
+        } else {
+            self.navigation.report_error(error.to_string());
+        }
+    }
+
     fn complete(&mut self, reverse: bool, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if self.navigation.navigating() {
@@ -283,14 +336,22 @@ impl PathInput {
         let Some(base) = self.location.directory() else {
             return;
         };
-        let query = match query(
-            self.input.read(cx).value().as_ref(),
-            base,
-            self.location.home(),
-        ) {
+        let value = self.input.read(cx).value();
+        // An unchanged inline root is already a directory, not a sibling prefix.
+        let children;
+        let draft = if self.inline.is_some()
+            && base.text() == Some(value.as_ref())
+            && !value.ends_with('/')
+        {
+            children = format!("{value}/");
+            children.as_str()
+        } else {
+            value.as_ref()
+        };
+        let query = match query(draft, base, self.location.home()) {
             Ok(query) => query,
             Err(error) => {
-                self.navigation.report_error(error.to_string());
+                self.completion_error(error.into(), window, cx);
                 cx.notify();
                 return;
             }
@@ -323,7 +384,7 @@ impl PathInput {
                     }
                     Err(error) => {
                         this.completion.failed();
-                        this.navigation.report_error(error.to_string());
+                        this.completion_error(error, window, cx);
                     }
                 }
                 cx.notify();
@@ -389,23 +450,37 @@ impl PathInput {
             .capture_action(cx.listener(|this, _: &input::OutdentInline, window, cx| {
                 this.complete(true, window, cx)
             }))
-            .capture_action(
-                cx.listener(|this, _: &input::Enter, window, cx| this.submit(window, cx)),
-            )
-            .capture_action(
-                cx.listener(|this, _: &input::Escape, window, cx| this.escape(window, cx)),
-            )
+            .when(self.inline.is_none(), |view| {
+                view.capture_action(
+                    cx.listener(|this, _: &input::Enter, window, cx| this.submit(window, cx)),
+                )
+                .capture_action(
+                    cx.listener(|this, _: &input::Escape, window, cx| this.escape(window, cx)),
+                )
+            })
             .capture_action(
                 cx.listener(|this, _: &input::MoveUp, window, cx| this.arrow(true, window, cx)),
             )
             .capture_action(
                 cx.listener(|this, _: &input::MoveDown, window, cx| this.arrow(false, window, cx)),
             )
-            .child(path_metrics(
-                Input::new(&self.input)
-                    .small()
-                    .readonly(self.navigation.navigating()),
-            ))
+            .when(self.inline.is_some(), |view| view.size_full())
+            .child({
+                let input = Input::new(&self.input).readonly(self.navigation.navigating());
+                if let Some((id, label)) = self.inline {
+                    input
+                        .id(id)
+                        .aria_label(label)
+                        .xsmall()
+                        .appearance(false)
+                        .p_0()
+                        .size_full()
+                        .text_xs()
+                        .text_color(cx.theme().primary)
+                } else {
+                    path_metrics(input.small())
+                }
+            })
     }
     fn render_display(
         &self,
@@ -448,6 +523,13 @@ impl Focusable for PathInput {
 }
 impl Render for PathInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.inline.is_some() {
+            return div()
+                .size_full()
+                .child(self.render_editor(cx))
+                .children(self.render_popup(window, cx))
+                .into_any_element();
+        }
         let shown: SharedString = self
             .location
             .directory()
@@ -493,6 +575,7 @@ impl Render for PathInput {
                         .child(error),
                 )
             })
+            .into_any_element()
     }
 }
 
