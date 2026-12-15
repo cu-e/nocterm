@@ -1,19 +1,28 @@
 //! Workspace defaults edit the original installed settings through shared checked text receipts.
+use crate::history;
+use gpui_kit::component::{Disableable as _, switch::Switch};
 use gpui_kit::{App, AppContext as _, Context, FocusHandle, Focusable, Window, prelude::*};
 use nocterm_project_model::RootPath;
 use nocterm_project_providers::WorkspacesSettings;
-use nocterm_store::SettingsHandle;
 use nocterm_ui::{FieldPresentation, SettingsPage, SettingsPageSpec, SettingsTextField, form};
 
 pub(super) struct WorkspacesPage {
+    installed: crate::Installed,
+    pending: bool,
+    _observation: gpui_kit::Subscription,
     directory: FieldPresentation,
 }
 impl WorkspacesPage {
     pub(super) fn new(
-        settings: SettingsHandle,
+        installed: crate::Installed,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let settings = installed.settings().clone();
+        let weak = cx.weak_entity();
+        let observation = settings.observe_section::<WorkspacesSettings>(cx, move |cx| {
+            let _ = weak.update(cx, |_, cx| cx.notify());
+        });
         let field = SettingsTextField::new(
             settings,
             "workspace-default-directory",
@@ -27,6 +36,7 @@ impl WorkspacesPage {
                 let root = RootPath::parse(text).map_err(nocterm_store::StoreError::edit)?;
                 document.set(WorkspacesSettings {
                     container_directory: root.as_str().to_owned(),
+                    ..document.get::<WorkspacesSettings>().clone()
                 });
                 Ok(())
             },
@@ -34,8 +44,64 @@ impl WorkspacesPage {
             cx,
         );
         Self {
+            installed,
+            pending: false,
+            _observation: observation,
             directory: FieldPresentation::new(field, window, cx),
         }
+    }
+    fn toggle(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if enabled {
+            self.apply(true, Vec::new(), window, cx);
+            return;
+        }
+        let targets = history::inherited(&self.installed, cx);
+        let page = cx.weak_entity();
+        history::confirm(
+            format!(
+                "This will stop and permanently delete private AI chats on this device for {} workspaces using the default, including temporary ones. They will use shared history. Overrides and chats on the hub are unchanged.",
+                targets.len()
+            ),
+            "Delete chats and turn off",
+            window,
+            cx,
+            move |window, cx| {
+                let _ = page.update(cx, |page, cx| {
+                    page.apply(false, targets.clone(), window, cx)
+                });
+            },
+        );
+    }
+    fn apply(
+        &mut self,
+        enabled: bool,
+        targets: Vec<nocterm_project_model::ContextId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pending {
+            return;
+        }
+        self.pending = true;
+        cx.notify();
+        let saved = history::change_default(&self.installed, enabled, targets, cx);
+        cx.spawn_in(window, async move |page, cx| {
+            let result = saved.await;
+            let _ = page.update_in(cx, |page, window, cx| {
+                page.pending = false;
+                if let Err(error) = result {
+                    nocterm_ui::notice::error(
+                        window,
+                        cx,
+                        "workspace-history",
+                        "Could not change AI history",
+                        error.to_string(),
+                    );
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 impl Focusable for WorkspacesPage {
@@ -58,6 +124,15 @@ impl Render for WorkspacesPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         gpui_kit::component::v_flex().w_full()
             .child(form::page_header("Workspaces", None, cx))
+            .child(form::section("AI chats", [form::row(
+                "Private chat history",
+                "Keep AI chats separate for each workspace, including temporary ones. Individual workspaces can override this default.",
+                Switch::new("workspaces.private_chat_history").accessibility_label("Private AI chat history")
+                    .checked(history::default_enabled(&self.installed, cx))
+                    .disabled(self.pending)
+                    .on_change(cx.listener(|page, value: &bool, window, cx| page.toggle(*value, window, cx))),
+                cx,
+            )], cx))
             .child(form::section("Container defaults", [form::stacked_row(
                 "Project directory",
                 "Used when the directory is left empty for a new or existing container. Applies to future workspace drafts.",
@@ -66,9 +141,9 @@ impl Render for WorkspacesPage {
     }
 }
 pub fn settings_page(installed: &crate::Installed) -> SettingsPageSpec {
-    let settings = installed.settings().clone();
+    let installed = installed.clone();
     SettingsPageSpec::new("workspaces", "Workspaces", move |window, cx| {
-        cx.new(|cx| WorkspacesPage::new(settings.clone(), window, cx))
+        cx.new(|cx| WorkspacesPage::new(installed.clone(), window, cx))
     })
     .with_icon(nocterm_ui::IconName::Folder)
 }

@@ -28,6 +28,62 @@ impl RuntimeHandle {
             access: Some(LocalEnvironmentAccess::this_computer()),
         }
     }
+    pub fn history_is_clearing(&self, cx: &App) -> bool {
+        self.runtime.read(cx).chats.erasing(self.scope)
+    }
+    /// Serialize a confirmed workspace preference edit with local history writes.
+    /// Dropping the observing view does not abandon the operation or its fence.
+    pub fn change_workspace_history(
+        &self,
+        erase: Vec<ContextId>,
+        publish: impl FnOnce(&mut App) -> Task<Result<(), nocterm_store::StoreError>> + 'static,
+        cx: &mut App,
+    ) -> Task<Result<(), nocterm_store::StoreError>> {
+        let pending = self.runtime.update(cx, |runtime, cx| {
+            let (retired, pending) = runtime.chats.begin_change(
+                erase.clone(),
+                runtime.services.storage.workspace_eraser(),
+                cx,
+            )?;
+            for id in retired {
+                runtime.admission.withdraw(id);
+            }
+            if !erase.is_empty() {
+                cx.emit(crate::HolderEvent::Clearing);
+            }
+            Ok(pending)
+        });
+        let pending = match pending {
+            Ok(pending) => pending,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let runtime = self.runtime.clone();
+        let (send, receive) = futures::channel::oneshot::channel();
+        cx.spawn(async move |cx| {
+            let erased = match pending {
+                None => Ok(()),
+                Some(done) => done
+                    .recv()
+                    .await
+                    .unwrap_or(Err(nocterm_store::StoreError::CompletionDropped)),
+            };
+            let result = match erased {
+                Ok(()) => cx.update(publish).await,
+                Err(error) => Err(error),
+            };
+            runtime.update(cx, |runtime, cx| {
+                runtime.chats.finish_change();
+                cx.notify();
+            });
+            let _ = send.send(result);
+        })
+        .detach();
+        cx.spawn(async move |_| {
+            receive
+                .await
+                .unwrap_or(Err(nocterm_store::StoreError::CompletionDropped))
+        })
+    }
     /// An immutable view of the same installation service, captured before work starts.
     pub fn for_scope(&self, scope: ContextId) -> Self {
         Self {

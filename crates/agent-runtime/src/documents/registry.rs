@@ -1,5 +1,5 @@
 //! Installation-wide document ownership and revision delivery, keyed by context.
-use super::{CandidateStamp, Client};
+use super::{CandidateStamp, Client, Publication};
 use crate::ChatOpenError;
 use gpui::EntityId;
 use nocterm_ai::{execution_origin::ChatKey, local_environment::LocalEnvironmentAccess};
@@ -318,6 +318,28 @@ impl DocumentRegistry {
                     *accepted_owner != owner || revision >= *accepted_revision
                 })
     }
+    /// Revoke even uncommitted claims. No rollback may restore a previous owner.
+    pub(super) fn revoke_contexts(
+        &mut self,
+        contexts: &HashSet<nocterm_ai::history::ContextId>,
+    ) -> Vec<EntityId> {
+        let mut retired = Vec::new();
+        self.owners.retain(|key, owner| {
+            if !contexts.contains(&key.scope()) {
+                return true;
+            }
+            retired.extend(owner.entity);
+            false
+        });
+        self.access
+            .retain(|key, _| !contexts.contains(&key.scope()));
+        self.stamps
+            .retain(|key, _| !contexts.contains(&key.scope()));
+        for id in &retired {
+            self.clients.remove(id);
+        }
+        retired
+    }
     pub(super) fn seal(&mut self, id: ChatKey) {
         self.deleted.insert(id.clone());
         self.stamps.remove(&id);
@@ -326,16 +348,21 @@ impl DocumentRegistry {
     }
     pub(super) fn target(
         &self,
-        stamp: &KeyedStamp<ChatKey, CandidateStamp>,
+        stamp: &KeyedStamp<Publication, CandidateStamp>,
         succeeded: bool,
     ) -> Option<Client> {
-        let owner = stamp.tag().owner?;
-        if stamp.tag().deleted || !self.current(stamp.key(), owner) {
+        let Publication::Document(key) = stamp.key() else {
+            return None;
+        };
+        let CandidateStamp::Save { owner, revision } = *stamp.tag() else {
+            return None;
+        };
+        if !self.current(key, owner) {
             return None;
         }
         // A stale failure must not pause a newer accepted document revision.
         // Successful old publications still acknowledge their actual own revision.
-        if !succeeded && self.stamps.get(stamp.key()) != Some(&(owner, stamp.tag().revision)) {
+        if !succeeded && self.stamps.get(key) != Some(&(owner, revision)) {
             return None;
         }
         self.clients

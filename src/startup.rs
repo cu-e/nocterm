@@ -118,12 +118,12 @@ impl PreparedApp {
         let state = Arc::new(nocterm_agent_storage::FileAgentStateRepository::new(
             self.paths.state_dir().join("agents.toml"),
         ));
-        let local_chats: Arc<dyn nocterm_ai::storage::ChatRepository> =
-            Arc::new(nocterm_agent_storage::FileChatRepository::new(
-                self.paths.state_dir().join("agent-chats"),
-                self.local_fs.clone(),
-            ));
-        let chats = match &self.hub_links {
+        let local_chats = Arc::new(nocterm_agent_storage::FileChatRepository::new(
+            self.paths.state_dir().join("agent-chats"),
+            self.local_fs.clone(),
+        ));
+        let eraser = local_chats.clone();
+        let chats: Arc<dyn nocterm_ai::storage::ChatRepository> = match &self.hub_links {
             Some(links) => Arc::new(nocterm_hub_io::HubChatRepository::new(
                 links,
                 local_chats,
@@ -135,7 +135,9 @@ impl PreparedApp {
         let loading = cx.background_executor().spawn(async move {
             let connections = crate::connection_setup::native(&paths);
             let projects = crate::project_setup::PreparedProjectSetup::native(&paths);
-            let storage = nocterm_agent_runtime::AgentStorage::prepare(state, chats).await;
+            let storage = nocterm_agent_runtime::AgentStorage::prepare(state, chats)
+                .await
+                .with_workspace_erase(eraser);
             (storage, connections, projects)
         });
         cx.spawn(async move |cx| {

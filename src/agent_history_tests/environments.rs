@@ -1,6 +1,7 @@
 //! Actual held-directory persistence keeps Local account and device histories separate.
 use super::*;
 use nocterm_ai::local_environment::{ChatScope, LocalEnvironment};
+use nocterm_ai::storage::WorkspaceHistoryErase;
 use nocterm_hubs_model::source_identity::{
     AccountIdentity, AccountScope, Fingerprint, HubIdentity, LocalAccountPartition, NamespaceId,
 };
@@ -36,6 +37,65 @@ fn path(root: &Path, scope: &ChatScope, extension: &str) -> PathBuf {
         ContextId::Project(project) => base.join("projects").join(project.to_string()),
     };
     context.join(format!("{ID}.{extension}"))
+}
+#[test]
+fn erasing_workspace_history_removes_only_the_selected_projects_in_all_local_partitions() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let project =
+        |byte| ContextId::Project(nocterm_project_model::ProjectId::from_bytes([byte; 16]));
+    let targets = [project(1), project(2)];
+    let keep = [ContextId::General, project(3)];
+    let accounts = [
+        LocalEnvironment::ThisComputer,
+        scope(1, "alice").environment().clone(),
+        scope(2, "bob").environment().clone(),
+    ];
+    for context in targets.into_iter().chain(keep) {
+        save(
+            root,
+            &SavedChat::for_scope("codex".into(), ID.into(), 1, context),
+        )
+        .unwrap();
+        for environment in &accounts {
+            let scope = ChatScope::new(environment.clone(), context);
+            save(root, &chat(scope.clone(), "private")).unwrap();
+            fs::write(path(root, &scope, "meta"), b"obsolete").unwrap();
+        }
+    }
+    let repository = repository(root);
+    for _ in 0..2 {
+        block_on(repository.erase(targets.to_vec())).unwrap();
+    }
+    for context in targets.into_iter().chain(keep) {
+        let retained = keep.contains(&context);
+        assert_eq!(document(root, context, ID, "json").exists(), retained);
+        for environment in &accounts {
+            let scope = ChatScope::new(environment.clone(), context);
+            for extension in ["json", "meta"] {
+                assert_eq!(path(root, &scope, extension).exists(), retained);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_foreign_account_header_stops_workspace_erasure_without_deleting_the_record() {
+    let directory = tempfile::tempdir().unwrap();
+    let context = ContextId::Project(nocterm_project_model::ProjectId::from_bytes([1; 16]));
+    let a = ChatScope::new(scope(1, "alice").environment().clone(), context);
+    let b = ChatScope::new(scope(2, "bob").environment().clone(), context);
+    save(directory.path(), &chat(a.clone(), "A")).unwrap();
+    let file = path(directory.path(), &a, "json");
+    let foreign = history::encode(&chat(b, "B")).unwrap();
+    fs::write(&file, &foreign).unwrap();
+    assert!(matches!(
+        block_on(repository(directory.path()).erase(vec![context])),
+        Err(AgentStorageError::Codec(
+            history::HistoryCodecError::InvalidHeader
+        ))
+    ));
+    assert_eq!(fs::read(file).unwrap(), foreign);
 }
 #[test]
 fn identical_chat_ids_and_account_ids_remain_separate_across_hubs_and_this_computer() {

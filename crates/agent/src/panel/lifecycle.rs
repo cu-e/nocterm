@@ -539,6 +539,18 @@ impl AgentPanel {
     ) {
         use nocterm_agent_runtime::HolderEvent;
         match event {
+            HolderEvent::Clearing => {
+                if self.chats.clear_revoked_history(cx) {
+                    self.composer.clear();
+                    self.composer.set_text("", window, cx);
+                    self.history.switch_context(window, cx);
+                    self.sign_ins.clear();
+                    self.reset_chat_view(cx);
+                    self.refresh_other_windows(cx);
+                    self.sync_approval_attention(window, cx);
+                    cx.notify();
+                }
+            }
             HolderEvent::Changed => {
                 if self.history.others_mut().mark_stale() {
                     cx.defer_in(window, |panel, _, cx| panel.refresh_other_windows(cx));
