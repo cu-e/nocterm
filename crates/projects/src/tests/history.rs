@@ -76,6 +76,8 @@ fn disabling_private_history_applies_only_when_the_workspace_is_saved(cx: &mut T
                 window,
                 cx,
             );
+            window.render_frame(cx);
+            window.click("project-section-ai", cx);
         })
         .unwrap();
         cx.run_until_parked();
@@ -140,6 +142,8 @@ fn empty_private_history_needs_no_warning_and_save_rechecks_before_switching(
         .unwrap();
         cx.run_until_parked();
         cx.update_window(rig.window, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("project-section-ai", cx);
             window.render_frame(cx);
             window.click("workspace-history", cx);
         })

@@ -3,6 +3,7 @@ mod controls;
 mod navigation;
 mod options;
 mod publication;
+mod sections;
 use crate::{Installed, ProjectOpenError, history::Consent};
 use controls::ProjectControls;
 use gpui_kit::{
@@ -20,6 +21,7 @@ use gpui_kit::{
 use navigation::{WizardNavigation, WizardStep};
 use nocterm_project_model::ProjectDefinition;
 use nocterm_workspace_ports::ProjectCreationSource;
+use sections::Section;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -92,7 +94,7 @@ fn show(
     let closing = editor.downgrade();
     let confirming = editor.downgrade();
     let dismissed = editor.read(cx).dismissed.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let dismissed = dismissed.clone();
         dialog
             .title(if creating {
@@ -100,8 +102,17 @@ fn show(
             } else {
                 "Workspace settings"
             })
-            .w(px(540.))
-            .child(content.clone())
+            .when_else(
+                creating,
+                |dialog| dialog.w(px(540.)).child(content.clone()),
+                |dialog| {
+                    dialog.stationary().w(Section::width(window, cx)).child(
+                        content
+                            .clone()
+                            .cached_to_content(gpui_kit::StyleRefinement::default().w_full()),
+                    )
+                },
+            )
             .on_close({
                 let closing = closing.clone();
                 move |_, _, cx| {
@@ -128,6 +139,7 @@ pub(crate) struct ProjectEditor {
     controls: ProjectControls,
     environment: Option<gpui_kit::Entity<crate::environment::EnvironmentControls>>,
     navigation: WizardNavigation,
+    section: Section,
     pending: bool,
     history_default: bool,
     history_consent: Consent,
@@ -150,7 +162,11 @@ impl ProjectEditor {
             let _ = editor.update(cx, |this, cx| this.clear_error(cx));
         });
         if let Some(environment) = &environment {
-            subscriptions.push(cx.observe(environment, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(environment, |this, _, cx| {
+                if this.section == Section::Environment {
+                    cx.notify();
+                }
+            }));
         }
         subscriptions.push(cx.on_release(|this, cx| this.dismiss(cx)));
         Self {
@@ -160,6 +176,7 @@ impl ProjectEditor {
             controls,
             environment,
             navigation: WizardNavigation::new(cx),
+            section: Section::General,
             pending: false,
             error: None,
             dismissed: Arc::new(AtomicBool::new(false)),
@@ -252,6 +269,19 @@ impl ProjectEditor {
         let request = match self.publication(cx) {
             Ok(request) => request,
             Err(error) => {
+                if self.controls.original().is_some()
+                    && let ProjectOpenError::Validation(ref reason) = error
+                {
+                    let section = if matches!(
+                        reason,
+                        nocterm_project_model::ProjectValidationError::InvalidAiDescription
+                    ) {
+                        Section::Ai
+                    } else {
+                        Section::General
+                    };
+                    self.select_section(section, window, cx);
+                }
                 self.error = Some(error);
                 cx.notify();
                 return;
@@ -400,6 +430,45 @@ impl Focusable for ProjectEditor {
     }
 }
 impl ProjectEditor {
+    fn select_section(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        if self.section == section || self.pending {
+            return;
+        }
+        self.section = section;
+        let focus = match section {
+            Section::General => self.controls.focus(cx),
+            Section::Ai => self.controls.description_focus(cx),
+            Section::Environment => {
+                if let Some(environment) = &self.environment {
+                    environment.update(cx, |environment, cx| environment.inspect_on_entry(cx));
+                }
+                self.navigation.focus()
+            }
+        };
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    fn settings_body(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let content = match self.section {
+            Section::General => self
+                .controls
+                .render(self.pending, WizardStep::Project, cx)
+                .into_any_element(),
+            Section::Ai => v_flex()
+                .w_full()
+                .gap_4()
+                .child(self.controls.description(self.pending, cx))
+                .child(self.history_row(cx))
+                .into_any_element(),
+            Section::Environment => div()
+                .track_focus(&self.navigation.focus())
+                .children(self.environment.clone())
+                .into_any_element(),
+        };
+        self.section.layout(content, window, cx)
+    }
+
     fn steps(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         h_flex()
             .id("project-wizard-steps")
@@ -600,13 +669,6 @@ impl Render for ProjectEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.navigation.branch(self.controls.new_container(cx));
         let creating = self.controls.original().is_none();
-        let body_height = if creating {
-            (window.viewport_size().height - px(300.))
-                .max(px(96.))
-                .min(px(420.))
-        } else {
-            px(440.)
-        };
         v_flex()
             .gap_3()
             .child(self.controls.server_header(cx))
@@ -623,28 +685,26 @@ impl Render for ProjectEditor {
                         .child(self.navigation.current().label()),
                 )
             })
-            .child(
-                div()
-                    .id("project-form-body")
-                    .test_support()
-                    .w_full()
-                    .min_w_0()
-                    .max_h(body_height)
-                    .overflow_y_scroll()
-                    .child(
-                        v_flex()
-                            .gap_4()
-                            .child(self.controls.render(
-                                self.pending,
-                                self.navigation.current(),
-                                cx,
-                            ))
-                            .when(!creating, |view| view.child(self.history_row(cx)))
-                            .when_some(self.environment.clone(), |view, environment| {
-                                view.child(environment)
-                            }),
-                    ),
-            )
+            .when(creating, |view| {
+                let body_height = (window.viewport_size().height - px(300.))
+                    .max(px(96.))
+                    .min(px(420.));
+                view.child(
+                    div()
+                        .id("project-form-body")
+                        .test_support()
+                        .w_full()
+                        .min_w_0()
+                        .max_h(body_height)
+                        .overflow_y_scroll()
+                        .child(v_flex().gap_4().child(self.controls.render(
+                            self.pending,
+                            self.navigation.current(),
+                            cx,
+                        ))),
+                )
+            })
+            .when(!creating, |view| view.child(self.settings_body(window, cx)))
             .when_some(self.error.as_ref(), |form, error| {
                 form.child(
                     div()
@@ -655,9 +715,14 @@ impl Render for ProjectEditor {
                         .child(nocterm_ui::form::error_text(error.to_string(), cx)),
                 )
             })
-            .when_some(self.environment.clone(), |view, environment| {
-                view.child(environment.read(cx).footer(environment.downgrade(), cx))
-            })
+            .when_some(
+                self.environment
+                    .clone()
+                    .filter(|_| self.section == Section::Environment),
+                |view, environment| {
+                    view.child(environment.read(cx).footer(environment.downgrade(), cx))
+                },
+            )
             .child(self.footer(cx))
     }
 }

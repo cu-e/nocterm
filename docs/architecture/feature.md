@@ -462,6 +462,13 @@ the editor focused. Tab then lists children. With the list closed, Enter
 applies the folder to the definition captured on click, removing the
 completion separator except at the root. Escape or focus loss discards the draft.
 
+Workspace settings use the connection editor’s left navigation with General,
+AI and Environment sections. The form retains a single draft and one Save
+action across sections. The environment is captured at open and inspected on
+first visit. The editor keeps its position while the backdrop fades in, so
+GPUI can reuse its content between notifications. The creation wizard retains
+its step navigation.
+
 The shared path input also wraps native fields in settings and connection
 forms. Arrow keys move the highlight without publishing intermediate choices.
 Local program and key paths include files. Remote completion requires a

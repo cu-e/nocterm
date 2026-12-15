@@ -251,6 +251,7 @@ fn renaming_saved_metadata_updates_the_open_tab_without_replacing_its_scope(
         window.click("project-edit-01010101010101010101010101010101", cx);
         window.render_frame(cx);
         fill(window, "project-name", "Renamed live tab", cx);
+        window.click("project-section-ai", cx);
         reveal_form(window, "project-ai-description", cx);
         fill(
             window,

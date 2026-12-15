@@ -57,6 +57,23 @@ fn environment_form(
     fake: FakeWorkspaceEnvironment,
     cx: &mut TestAppContext,
 ) -> (Fixture, Arc<dyn nocterm_session::HostExec>) {
+    let (rig, exec) = settings_form(original, fake, cx);
+    select_section(&rig, "project-section-environment", cx);
+    (rig, exec)
+}
+fn select_section(rig: &Fixture, id: &'static str, cx: &mut TestAppContext) {
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        window.click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+fn settings_form(
+    original: ProjectDefinition,
+    fake: FakeWorkspaceEnvironment,
+    cx: &mut TestAppContext,
+) -> (Fixture, Arc<dyn nocterm_session::HostExec>) {
     let exec: Arc<dyn nocterm_session::HostExec> =
         Arc::new(nocterm_session::testing::FakeExec::default());
     let rig = Fixture::with_installation(
@@ -86,6 +103,47 @@ fn choose_python(rig: &Fixture, cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+#[gpui_kit::test]
+fn settings_inspect_only_on_first_environment_visit_and_retain_the_result(cx: &mut TestAppContext) {
+    let fake = FakeWorkspaceEnvironment::default();
+    fake.respond_inspect(Ok(snapshot("3.13.9"))).unwrap();
+    let (rig, _) = settings_form(definition(1), fake.clone(), cx);
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("project-name").visible());
+        assert!(window.try_find("project-environment-actions").is_none());
+        fill(window, "project-name", "Draft name", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(fake.calls().unwrap().is_empty());
+    for _ in 0..2 {
+        select_section(&rig, "project-section-environment", cx);
+        cx.update_window(rig.window, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("project-name").is_none());
+            assert_eq!(
+                window.find("project-installed-python").label(),
+                Some("Installed: 3.13.9")
+            );
+        })
+        .unwrap();
+        select_section(&rig, "project-section-general", cx);
+        cx.update_window(rig.window, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.within("project-name").find("input").value(),
+                Some("Draft name")
+            );
+            assert!(window.try_find("project-environment-actions").is_none());
+        })
+        .unwrap();
+        let calls = fake.calls().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].selections.is_none());
+    }
+}
+
 #[gpui_kit::test]
 fn settings_show_observed_container_os_and_tools_without_changing_the_catalog(
     cx: &mut TestAppContext,
@@ -150,6 +208,7 @@ fn metadata_save_never_installs_tools(cx: &mut TestAppContext) {
     fake.respond_inspect(Ok(snapshot("3.13.9"))).unwrap();
     let (rig, _) = environment_form(definition(1), fake.clone(), cx);
     choose_python(&rig, cx);
+    select_section(&rig, "project-section-general", cx);
     cx.update_window(rig.window, |_, window, cx| {
         reveal_form(window, "project-name", cx);
         fill(window, "project-name", "Metadata only", cx);
@@ -205,6 +264,11 @@ fn explicit_install_preserves_the_workspace_and_replaces_observed_versions(
             rig.installed.catalog(cx).get(original.id()),
             Some(&original)
         );
+    })
+    .unwrap();
+    select_section(&rig, "project-section-general", cx);
+    cx.update_window(rig.window, |_, window, cx| {
+        window.render_frame(cx);
         assert!(window.try_find("project-name").is_some());
     })
     .unwrap();
@@ -375,6 +439,7 @@ fn settings_use_the_original_workspace_surface_when_another_workspace_is_active(
     })
     .unwrap();
     cx.run_until_parked();
+    select_section(&rig, "project-section-environment", cx);
     let calls = fake.calls().unwrap();
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].source.target(), on_host(1, host).target());

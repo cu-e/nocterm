@@ -401,3 +401,63 @@ fn workspace_settings_use_the_same_folder_completion_without_saving_on_enter(
     })
     .unwrap();
 }
+#[gpui_kit::test]
+#[ignore = "workspace settings opening and repeated draw profile"]
+fn measure_workspace_settings(cx: &mut TestAppContext) {
+    use std::time::Instant;
+    let f = FolderFixture::new(cx);
+    click_tab_command(&f, f.parent.item.entity_id(), "Create workspace", cx);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let mut opens = Vec::new();
+    let mut draws = Vec::new();
+    let mut idle = Vec::new();
+    for _ in 0..15 {
+        cx.run_until_parked();
+        cx.update_window(f.rig.window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            let start = Instant::now();
+            window.draw(cx).clear(cx);
+            idle.push(start.elapsed());
+        })
+        .unwrap();
+        let start = Instant::now();
+        cx.update_window(f.rig.window, |_, window, cx| {
+            window.click("project-settings", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(f.rig.window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            opens.push(start.elapsed());
+            window.render_frame(cx);
+            assert!(window.within("dialog").find("project-save").visible());
+            for _ in 0..8 {
+                window.simulate_next_frame(cx);
+                let start = Instant::now();
+                window.draw(cx).clear(cx);
+                draws.push(start.elapsed());
+            }
+            window.render_frame(cx);
+            window.click("project-cancel", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(f.rig.window, |_, window, cx| {
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("dialog").is_none());
+        })
+        .unwrap();
+    }
+    for (name, mut samples) in [("idle", idle), ("open", opens), ("draw", draws)] {
+        let first = samples[0];
+        samples.sort_unstable();
+        use std::io::Write as _;
+        writeln!(
+            std::io::stdout().lock(),
+            "{name} first={first:?} median={:?} p90={:?}",
+            samples[samples.len() / 2],
+            samples[samples.len() * 9 / 10]
+        )
+        .unwrap();
+    }
+}
