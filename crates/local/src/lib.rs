@@ -220,6 +220,20 @@ enum LaunchError {
     Descriptor(#[from] filedescriptor::Error),
 }
 
+/// Set the native PTY defaults before applying explicit session overrides.
+fn advertise_terminal(command: &mut CommandBuilder) {
+    // Headless launchers suppress color for their own captured output. A new
+    // interactive PTY is independent of that output stream.
+    if command.get_env("TERM") == Some(std::ffi::OsStr::new("dumb")) {
+        command.env_remove("NO_COLOR");
+    }
+    command.env("COLORTERM", "truecolor");
+    // Codex selects the graphics protocol before sending any probes.
+    // Keep TERM usable with stock terminfo.
+    command.env("TERM_PROGRAM", "nocterm-kitty-graphics");
+    command.env_remove("TERM_PROGRAM_VERSION");
+}
+
 #[expect(clippy::too_many_lines, reason = "predates the limit")]
 fn start(
     launch: ShellLaunch,
@@ -237,10 +251,7 @@ fn start(
     if isolated {
         command.env_clear();
     } else {
-        // Codex and other clients select inline graphics from the program
-        // name before sending any probes. Keep TERM usable with stock terminfo.
-        command.env("TERM_PROGRAM", "nocterm-kitty-graphics");
-        command.env_remove("TERM_PROGRAM_VERSION");
+        advertise_terminal(&mut command);
     }
     let integration = if launch.integration && launch.args.is_empty() {
         prepare_integration(&program, &mut command)?
