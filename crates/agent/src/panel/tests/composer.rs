@@ -182,6 +182,13 @@ fn image_preparation_runs_once_and_renders_a_cached_small_static_preview(cx: &mu
         let chip = window.find(("user-image", 1usize)).bounds();
         assert!(bubble.size.height < gpui_kit::rems(10.).to_pixels(window.rem_size()));
         assert!(chip.size.height <= gpui_kit::rems(1.5).to_pixels(window.rem_size()));
+        let padding = gpui_kit::rems(1.5).to_pixels(window.rem_size());
+        assert!(
+            bubble.size.height <= chip.size.height + padding,
+            "{bubble:?} {chip:?}"
+        );
+        assert!(chip.left() > bubble.left() + padding, "before the chip");
+        assert!(chip.right() < bubble.right() - padding, "after the chip");
         assert!(chip.top() > bubble.top() && chip.bottom() < bubble.bottom());
         assert!(window.try_find(("remove-image", 0usize)).is_none());
     })
@@ -191,6 +198,43 @@ fn image_preparation_runs_once_and_renders_a_cached_small_static_preview(cx: &mu
         1,
         "the transcript reuses the composer preview"
     );
+}
+
+#[gpui_kit::test]
+fn sent_pictures_follow_inline_text_newlines_and_natural_wrap(cx: &mut TestAppContext) {
+    use nocterm_ai::images::INLINE_IMAGE as picture;
+
+    let f = fixture_with_width(cx, 24., workspace_resolver(), image_deps());
+    f.connector.support_images();
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    thread.update(cx, |thread, cx| {
+        thread
+            .accept_composer_images(vec![prompt_image(); 4], cx)
+            .unwrap();
+        thread.send(
+            format!(
+                "a{picture}{picture}b\n    {picture} {}{picture}!",
+                "text ".repeat(14)
+            ),
+            cx,
+        );
+    });
+    super::queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, _| {
+        let bubble = window.find(("agent-user-bubble", 0usize)).bounds();
+        let chip = |part: usize| window.find(("user-image", part)).bounds();
+        let [first, second, indented, wrapped] = [1, 2, 4, 6].map(chip);
+        assert_eq!(first.top(), second.top());
+        assert!(first.right() <= second.left());
+        assert!(indented.top() >= second.bottom());
+        assert!(wrapped.top() >= indented.bottom());
+        for bounds in [first, second, indented, wrapped] {
+            assert!(bounds.left() > bubble.left() && bounds.right() < bubble.right());
+            assert!(bounds.top() > bubble.top() && bounds.bottom() < bubble.bottom());
+        }
+    })
+    .unwrap();
 }
 
 #[gpui_kit::test]

@@ -3,11 +3,15 @@ use super::{
     AgentPanel,
     composer_view::ComposerBinding,
     images::{ImageAttachError, PreparedImages},
+    parts::PartKind,
 };
 use crate::thread::AgentThread;
-use futures::future::BoxFuture;
+use futures::future::{BoxFuture, Either, select};
 use gpui_kit::{AppContext as _, Context, Task, WeakEntity};
 use nocterm_ai::session::Ticket;
+use std::time::Duration;
+
+const PROGRESS_DELAY: Duration = Duration::from_millis(180);
 
 /// The result drops before its permit if the view never receives it.
 pub(super) type PreparedImageWork = (
@@ -57,8 +61,21 @@ impl ImagePreparation {
             let permit = reservation.acquire().await;
             (work.await, permit)
         });
+        let delay = cx.background_executor().timer(PROGRESS_DELAY);
         cx.spawn(async move |panel, cx| {
-            let work = future.await;
+            // Poll the work first so a ready image wins even after a busy frame.
+            // Dropping the composer's task cancels the wait and its timer together.
+            let work = match select(future, delay).await {
+                Either::Left((work, _)) => work,
+                Either::Right(((), future)) => {
+                    let _ = panel.update(cx, |panel, cx| {
+                        if panel.composer.reveal_progress(&binding) {
+                            panel.layout.parts().notify(PartKind::Footer, cx);
+                        }
+                    });
+                    future.await
+                }
+            };
             if let Some(window) = window {
                 let _ = cx.update_window(window, |_, window, cx| {
                     let _ = panel.update(cx, |panel, cx| {

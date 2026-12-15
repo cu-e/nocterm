@@ -242,7 +242,6 @@ impl AgentPanel {
         )
         .launch(cx);
         self.composer.install_image_preparation(task, cx);
-        self.layout.parts().notify(parts::PartKind::Footer, cx);
     }
     pub(super) fn on_composer_images_prepared(
         &mut self,
@@ -316,7 +315,7 @@ impl AgentPanel {
     }
     /// The paperclip: files of any kind, picked for the open chat.
     pub(super) fn pick_files(&mut self, cx: &mut Context<Self>) {
-        if !self.composer_attaches(cx) {
+        if self.preparing_images() || !self.composer_attaches(cx) {
             return;
         }
         let chat = self.current().map(|thread| thread.entity_id());

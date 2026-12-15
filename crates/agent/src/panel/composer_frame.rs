@@ -34,10 +34,10 @@ impl ComposerFrame {
     pub(super) fn stops(&self, composer: &ComposerView, images: bool, cx: &App) -> bool {
         self.can_stop && composer.text(cx).trim().is_empty() && !images && !composer.editing()
     }
-    /// Whether sending is unavailable: the chat takes no prompts now or images are being
-    /// prepared.
+    /// Keep send styling stable for short preparations. The send action always
+    /// checks the actual work before submitting the prompt.
     pub(super) fn send_disabled(&self, stops: bool, composer: &ComposerView) -> bool {
-        !stops && (!self.can_prompt || composer.preparing())
+        !stops && (!self.can_prompt || composer.showing_progress())
     }
 }
 

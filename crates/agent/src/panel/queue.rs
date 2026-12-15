@@ -164,7 +164,7 @@ impl QueueRenderer {
                     .small()
                     .icon(IconName::Pencil)
                     .tooltip("Edit queued message")
-                    .disabled(composer.preparing())
+                    .disabled(composer.showing_progress())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.on_queue_edit_requested(origin, first, window, cx)
                     })),
@@ -230,7 +230,7 @@ impl QueueRenderer {
                             .xsmall()
                             .icon(IconName::Pencil)
                             .tooltip("Edit")
-                            .disabled(composer.preparing())
+                            .disabled(composer.showing_progress())
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.on_queue_edit_requested(origin, id, window, cx)
                             })),
