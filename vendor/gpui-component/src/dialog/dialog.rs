@@ -1,11 +1,13 @@
+// Modified by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
+mod entrance;
 use crate::root::WindowState;
 use gpui_base::TestSupportExt as _;
 use std::{rc::Rc, sync::LazyLock, time::Duration};
 
 use gpui::{
-    Action, Anchor, Animation, AnimationExt as _, AnyElement, App, BoxShadow, ClickEvent, Edges,
-    FocusHandle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce,
-    SharedString, StyleRefinement, Styled, Window, WindowControlArea, anchored, div, hsla, point,
+    Action, Anchor, Animation, AnimationExt as _, AnyElement, App, ClickEvent, Edges, FocusHandle,
+    Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, RenderOnce, SharedString,
+    StyleRefinement, Styled, Window, WindowControlArea, anchored, div, hsla, point,
     prelude::FluentBuilder, px,
 };
 use gpui_base::{ElementExt as _, TextSelectionScopeId};
@@ -205,6 +207,7 @@ pub(crate) struct DialogProps {
     max_width: Option<Pixels>,
     margin_top: Option<Pixels>,
     close_button: bool,
+    stationary: bool,
 
     overlay: bool,
     overlay_closable: bool,
@@ -216,6 +219,7 @@ impl Default for DialogProps {
     fn default() -> Self {
         Self {
             margin_top: None,
+            stationary: false,
             width: px(448.),
             max_width: None,
             overlay: true,
@@ -432,6 +436,12 @@ impl Dialog {
         self
     }
 
+    /// Keep a dense form at its final position and opacity while the backdrop fades in.
+    pub fn stationary(mut self) -> Self {
+        self.props.stationary = true;
+        self
+    }
+
     /// Sets the false to hide close icon, default: true
     pub fn close_button(mut self, close_button: bool) -> Self {
         self.props.close_button = close_button;
@@ -604,17 +614,19 @@ impl RenderOnce for Dialog {
         // preserving the trajectory this dialog was tuned with before
         // `cubic_bezier` solved for x; vaul's (0.32, 0.72, 0., 1.) is far
         // more front-loaded under the CSS-correct solver.
-        let animation = Animation::new(*ANIMATION_DURATION).with_easing(cubic_bezier(
-            1. / 3.,
-            0.72,
-            2. / 3.,
-            1.,
-        ));
+        let stationary = self.props.stationary;
+        let duration = if stationary {
+            Duration::from_millis(140)
+        } else {
+            *ANIMATION_DURATION
+        };
+        let animation =
+            Animation::new(duration).with_easing(cubic_bezier(1. / 3., 0.72, 2. / 3., 1.));
 
         anchored()
             .position(point(window_paddings.left, window_paddings.top))
             .snap_to_window()
-            .child(
+            .child(entrance::fade(
                 div()
                     .id("dialog")
                     .test_support()
@@ -635,7 +647,7 @@ impl RenderOnce for Dialog {
                             .close_on_backdrop_press(self.props.overlay_closable)
                             .dismiss_below_y(TITLE_BAR_HEIGHT)
                             .when(self.props.overlay, |this| {
-                                this.backdrop(
+                                this.backdrop(entrance::fade(
                                     div()
                                         .absolute()
                                         .size_full()
@@ -643,7 +655,9 @@ impl RenderOnce for Dialog {
                                         .when(self.props.overlay_visible, |overlay| {
                                             overlay.bg(overlay_color(true, cx))
                                         }),
-                                )
+                                    stationary,
+                                    &animation,
+                                ))
                             })
                             .on_ok(move |event, window, cx| on_ok(event, window, cx))
                             .on_cancel(move |event, window, cx| on_cancel(event, window, cx))
@@ -655,7 +669,7 @@ impl RenderOnce for Dialog {
                                     window.close_dialog(cx);
                                 }
                             })
-                            .popup(
+                            .popup(entrance::position(
                                 gpui_base::Positioner::corner(
                                     Anchor::TopLeft,
                                     point(window_paddings.left + x, window_paddings.top + y),
@@ -752,177 +766,22 @@ impl RenderOnce for Dialog {
                                         .with_animation(
                                             "slide-down-shadow",
                                             animation.clone(),
-                                            move |this, delta| {
-                                                // This is equivalent to `shadow_xl` with an extra opacity.
-                                                let shadow = vec![
-                                                    BoxShadow {
-                                                        color: hsla(0., 0., 0., 0.1 * delta),
-                                                        offset: point(px(0.), px(20.)),
-                                                        blur_radius: px(25.),
-                                                        spread_radius: px(-5.),
-                                                        inset: false,
-                                                    },
-                                                    BoxShadow {
-                                                        color: hsla(0., 0., 0., 0.1 * delta),
-                                                        offset: point(px(0.), px(8.)),
-                                                        blur_radius: px(10.),
-                                                        spread_radius: px(-6.),
-                                                        inset: false,
-                                                    },
-                                                ];
-                                                this.shadow(shadow)
-                                            },
+                                            |this, delta| this.shadow(entrance::shadow(delta)),
                                         )
                                         .text_selection_scope(selection_scope),
-                                )
-                                .with_animation(
-                                    "slide-down",
-                                    animation.clone(),
-                                    move |this, delta| {
-                                        this.position(point(
-                                            window_paddings.left + x,
-                                            window_paddings.top + y * delta,
-                                        ))
-                                    },
                                 ),
-                            ),
-                    )
-                    .with_animation("fade-in", animation, move |this, delta| this.opacity(delta)),
-            )
+                                stationary,
+                                &animation,
+                                point(window_paddings.left + x, window_paddings.top),
+                                y,
+                            )),
+                    ),
+                !stationary,
+                &animation,
+            ))
             .into_any_element()
     }
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
-    use super::*;
-    use gpui::{AppContext as _, Bounds, Context, Render, TestAppContext, VisualTestContext, size};
-
-    struct DialogHost;
-
-    impl Render for DialogHost {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size_full()
-        }
-    }
-
-    /// A window of `window_size` whose root renders the dialog layer, with
-    /// motion reduced so the entrance animation settles on its first frame.
-    pub(crate) fn window(
-        cx: &mut TestAppContext,
-        window_size: gpui::Size<Pixels>,
-    ) -> &mut VisualTestContext {
-        cx.update(|cx| {
-            crate::init(cx);
-            cx.set_reduce_motion(true);
-        });
-        let (_, cx) = cx.add_window_view(|window, cx| {
-            let view = cx.new(|_| DialogHost);
-            crate::Root::new(view, window, cx)
-        });
-        cx.simulate_resize(window_size);
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx
-    }
-
-    fn open(
-        cx: &mut VisualTestContext,
-        build: impl Fn(Dialog, &mut Window, &mut App) -> Dialog + 'static,
-    ) {
-        cx.update(|window, cx| window.open_dialog(cx, build));
-        cx.run_until_parked();
-        // One frame mounts the layer, the next paints it at rest.
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.update(|window, cx| window.draw(cx).clear(cx));
-    }
-
-    fn surface(cx: &mut VisualTestContext, layer_ix: usize) -> Bounds<Pixels> {
-        let selector = ["dialog-0", "dialog-1"][layer_ix];
-        cx.debug_bounds(selector)
-            .unwrap_or_else(|| panic!("dialog layer {layer_ix} was not painted"))
-    }
-
-    /// The clamp must not touch a dialog that already fits: the default width
-    /// and the tenth-of-the-viewport top offset are the documented contract.
-    #[gpui::test]
-    fn a_dialog_that_fits_keeps_its_default_width_and_top_offset(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(1000.), px(800.)));
-        open(cx, |dialog, _, _| dialog.title("Fits").child("body"));
-
-        let bounds = surface(cx, 0);
-        assert_eq!(bounds.size.width, px(448.));
-        assert_eq!(bounds.origin.x, px(276.));
-        assert_eq!(bounds.origin.y, px(80.));
-    }
-
-    /// A dialog wider and taller than the window must shrink to the viewport
-    /// instead of running off both edges. It also gives up the usual top
-    /// offset so that space is available to its content, while its footer
-    /// remains inside the surface rather than clipped below it.
-    #[gpui::test]
-    fn a_dialog_larger_than_the_window_stays_inside_it(cx: &mut TestAppContext) {
-        let viewport = size(px(400.), px(300.));
-        let cx = window(cx, viewport);
-        open(cx, |dialog, _, _| {
-            dialog
-                .w(px(800.))
-                .title("Too big")
-                .child(div().h(px(1000.)).child("tall body"))
-                .footer(div().h(px(32.)).debug_selector(|| "footer-probe".into()))
-        });
-
-        let bounds = surface(cx, 0);
-        let footer = cx.debug_bounds("footer-probe").unwrap();
-        let margin = px(16.);
-        assert!(
-            bounds.origin.x >= margin && bounds.right() <= viewport.width - margin,
-            "the dialog ran off the sides: {bounds:?}"
-        );
-        assert!(
-            bounds.bottom() <= viewport.height - margin,
-            "the dialog ran off the bottom: {bounds:?}"
-        );
-        assert_eq!(bounds.origin.y, margin);
-        assert!(
-            footer.bottom() <= bounds.bottom(),
-            "the footer was clipped below the dialog: footer {footer:?}, dialog {bounds:?}"
-        );
-    }
-
-    /// `Dialog::button_props` overrides only the fields it sets.
-    #[gpui::test]
-    fn dialog_button_props_merge_with_what_the_dialog_already_carries(cx: &mut TestAppContext) {
-        let cx = window(cx, size(px(400.), px(300.)));
-        cx.update(|_, cx| {
-            let dialog = Dialog::new(cx)
-                .button_props(DialogButtonProps::default().cancel_text("Keep"))
-                .button_props(DialogButtonProps::default().ok_text("Delete"))
-                .button_props(DialogButtonProps::default().ok_variant(ButtonVariant::Danger));
-
-            assert_eq!(dialog.button_props.ok_text.as_deref(), Some("Delete"));
-            assert_eq!(dialog.button_props.cancel_text.as_deref(), Some("Keep"));
-            assert_eq!(dialog.button_props.ok_variant, Some(ButtonVariant::Danger));
-        });
-    }
-
-    /// Each stacked dialog steps down 16px; the deepest one must still end
-    /// above the bottom margin.
-    #[gpui::test]
-    fn stacked_dialogs_each_fit_the_window(cx: &mut TestAppContext) {
-        let viewport = size(px(400.), px(300.));
-        let cx = window(cx, viewport);
-        open(cx, |dialog, _, _| {
-            dialog.title("First").child(div().h(px(1000.)))
-        });
-        open(cx, |dialog, _, _| {
-            dialog.title("Second").child(div().h(px(1000.)))
-        });
-
-        let first = surface(cx, 0);
-        let second = surface(cx, 1);
-        assert_eq!(second.origin.y, first.origin.y + px(16.));
-        assert!(first.bottom() <= viewport.height - px(16.), "{first:?}");
-        assert!(second.bottom() <= viewport.height - px(16.), "{second:?}");
-        assert!(second.size.height < first.size.height);
-    }
-}
+pub(crate) mod tests;
