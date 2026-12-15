@@ -90,7 +90,10 @@ reads the record through the credential store,
 checks its public half against the profile and signs without SHA-1 for RSA
 ([ADR 0102](../adr/0102-ssh-keys-are-kept-in-the-vault.md)).
 `nocterm-local` adapts portable-pty to
-the same session events and launch contract. Integration supplies bounded OSC 7
+the same session events and launch contract. Native PTYs advertise
+[direct Kitty graphics](../TERMINAL_GRAPHICS.md#automatic-detection) through
+`TERM_PROGRAM` before applying explicit session overrides. Isolated commands
+keep their restricted environment. Integration supplies bounded OSC 7
 cwd and prompt markers without parsing rendered prompt text. On Linux, reads and
 backpressured writes wait for PTY readiness, session close or leader exit. Waits for
 restricted writes also recheck source authority periodically. It also implements the
