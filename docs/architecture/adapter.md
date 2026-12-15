@@ -309,7 +309,7 @@ bounded header and body must match the requested environment and context before
 payload reads or mutation. Older namespaces are readable only by ThisComputer;
 obsolete sidecars are ignored and cannot select membership. See [ADR 0110](../adr/0110-local-history-environment-partitions.md).
 
-`nocterm-agent-storage` implements the AI domain's `ChatRepository` and
+`nocterm-agent-storage` implements the AI domain's `ChatRepository`, `WorkspaceHistoryErase` and
 `AgentStateRepository`. It owns bounded transcript reads, private atomic JSON/TOML
 publication and catalog scanning. The transcript is authoritative; obsolete `.meta` files
 are neither read nor written. Version-two documents remain under
@@ -323,6 +323,12 @@ scan, including late metadata and first-user fallback titles; no migration rewri
 A scoped General document takes precedence over a legacy duplicate,
 including when damaged; deletion validates both and removes legacy first so a
 failed removal cannot resurrect its stale fallback.
+
+Confirmed workspace history removal visits the selected project directories
+across local account partitions, starting with v2. Each transcript's bounded
+header must match its UUID, workspace, version and environment directory.
+The scan includes empty records, obsolete metadata and chats outside the
+visible catalog. It never visits General or sends a deletion request to a hub.
 
 The app supplies `LocalFs`; generated descendants, reads, private staging,
 publication and removal use retained `LocalDirectory` capabilities. The configured
@@ -530,7 +536,11 @@ under the id the session already has, a restore reads its history and watches it
 attachments, sends the message and resolves at the end of the first run that started after
 it, cancel stops the run, approvals answer the chat's pending approval, and the model option
 sets the chat's model. Runs started from another device become neutral turn notices. A
-`Watch` per open chat is the only stream; nothing polls. `HubChatRepository` decorates the
+`Watch` per open chat carries live changes. On replay and incoming turns, bounded
+attachment downloads supply optional verified pictures. A named reference
+retains each missing picture's position
+([ADR 0184](../adr/0184-inline-images-follow-prompt-order.md)).
+`HubChatRepository` decorates the
 local `ChatRepository`: in a hub environment it lists, renames, pins and deletes the hub's chats.
 Each account has a private cache of chat metadata and local document IDs. The adapter runs one
 `ListChats` at a time for that account, with at most one follow-up. It checks the captured login
