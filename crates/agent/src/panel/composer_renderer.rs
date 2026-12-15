@@ -1,18 +1,16 @@
 //! The composer: attachments, images, the message field and the controls
 //! under it.
 use gpui_kit::{
-    Anchor, AnyElement, App, ClipboardEntry, ClipboardItem, Context, Entity, RenderImage,
-    SharedString, TestSupportExt as _, WeakEntity,
+    Anchor, AnyElement, App, ClipboardEntry, ClipboardItem, Context, Entity, ObjectFit,
+    RenderImage, SharedString, TestSupportExt as _, WeakEntity, Window,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
-        h_flex,
-        tooltip::Tooltip,
-        v_flex,
+        h_flex, v_flex,
     },
     div, img,
     prelude::*,
-    px, rems,
+    px,
 };
 use nocterm_ai::model::auth::AuthFlow;
 use nocterm_ui::IconName;
@@ -34,6 +32,48 @@ fn codex_goal_mode_notice(thread: &AgentThread) -> bool {
 
 const REMOVE_WIDTH: gpui_kit::Pixels = px(16.);
 
+/// The preview cache remains the sole owner even while the tooltip is open.
+struct ImageTip(Weak<RenderImage>);
+
+impl Render for ImageTip {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(image) = self.0.upgrade() else {
+            return div();
+        };
+        let natural = image.size(0).map(|side| px(side.0 as f32));
+        // GPUI flips tooltips across the pointer near window edges. Leave room
+        // for the frame and a transparent pointer gap in either direction.
+        let gap = px(8.);
+        let frame = px(6.);
+        let inset = (gap + frame + px(1.)) * 2. + px(1.);
+        let available = window.viewport_size().map(|side| side * 0.5 - inset);
+        let scale = (available.width.min(px(320.)) / natural.width)
+            .min(available.height.min(px(240.)) / natural.height)
+            .min(1.);
+        if scale <= 0. {
+            return div();
+        }
+        div().p(gap).child(
+            div()
+                .id("composer-image-preview")
+                .test_support()
+                .rounded(px(9.))
+                .border_1()
+                .border_color(cx.theme().border)
+                .bg(cx.theme().muted)
+                .shadow_md()
+                .p(frame)
+                .child(
+                    img(image)
+                        .w(natural.width * scale)
+                        .h(natural.height * scale)
+                        .object_fit(ObjectFit::Contain)
+                        .rounded(px(4.)),
+                ),
+        )
+    }
+}
+
 fn image_chip(
     index: usize,
     preview: Option<Weak<RenderImage>>,
@@ -41,9 +81,22 @@ fn image_chip(
     selected: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let icon = match preview.as_ref().and_then(Weak::upgrade) {
-        Some(image) => img(image).size_3().rounded(px(2.)).into_any_element(),
-        None => Icon::new(IconName::Image).size_3().into_any_element(),
+    let label = h_flex().h_full().gap_1();
+    let label = match preview.and_then(|image| image.upgrade()) {
+        Some(image) => {
+            // An edit can put a different picture at the same document index.
+            let weak = std::sync::Arc::downgrade(&image);
+            label
+                .id(("image-tip", image.id.0))
+                .child(img(image).size_3().rounded(px(2.)))
+                .child("Image")
+                .tooltip(move |_, cx| cx.new(|_| ImageTip(weak.clone())).into())
+                .into_any_element()
+        }
+        None => label
+            .child(Icon::new(IconName::Image).size_3())
+            .child("Image")
+            .into_any_element(),
     };
     h_flex()
         .id(("composer-image", index))
@@ -58,8 +111,7 @@ fn image_chip(
             cx.theme().background
         })
         .text_xs()
-        .child(icon)
-        .child("Image")
+        .child(label)
         .child(
             h_flex()
                 .id(("remove-image", index))
@@ -72,19 +124,6 @@ fn image_chip(
                 .hover(|style| style.text_color(cx.theme().foreground))
                 .child(Icon::new(IconName::X).size_3()),
         )
-        .when_some(preview, |chip, image| {
-            chip.hoverable_tooltip(move |_, cx| {
-                let image = image.clone();
-                cx.new(|_| {
-                    Tooltip::element(move |_, _| {
-                        div().when_some(image.upgrade(), |body, image| {
-                            body.child(img(image).max_w(rems(18.)).max_h(rems(14.)))
-                        })
-                    })
-                })
-                .into()
-            })
-        })
 }
 
 /// Pasted files and images become attachments where the composer takes them; anything else

@@ -15,11 +15,11 @@ impl TranscriptView {
         scroller: gpui_kit::component::message_scroller::MessageScroller,
         navigation: Option<AnyElement>,
         usage: Option<AnyElement>,
-        cx: &gpui_kit::App,
+        messages: &super::message_list::MessageList,
+        cx: &gpui_kit::Context<super::AgentPanel>,
     ) -> AnyElement {
-        div()
+        let area = div()
             .id("agent-transcript-area")
-            .test_support()
             .relative()
             .w_full()
             .min_w_0()
@@ -27,20 +27,16 @@ impl TranscriptView {
             .min_h_0()
             .child(
                 scroller
-                    .with_row_style(
-                        gpui_kit::StyleRefinement::default()
-                            .px_0()
-                            .pr(gpui_kit::px(48.))
-                            .pb_0(),
-                    )
+                    // The floating controls never participate in row measurement.
+                    .with_row_style(gpui_kit::StyleRefinement::default().px_0().pb_0())
                     .with_bottom_fade(cx.theme().background)
                     .size_full(),
             )
             .children(navigation)
             .when_some(usage, |area, usage| {
                 area.child(div().absolute().left_3().right_3().bottom_1().child(usage))
-            })
-            .into_any_element()
+            });
+        super::message_menu::MessageMenu::attach(area, messages, cx)
     }
     pub(super) fn plan(plan: &nocterm_ai::model::plan::Plan, cx: &gpui_kit::App) -> AnyElement {
         v_flex()

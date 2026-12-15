@@ -38,6 +38,7 @@ mod menu_view;
 mod message_actions;
 mod message_list;
 mod message_markdown;
+mod message_menu;
 mod navigation;
 mod notices;
 mod other_windows;

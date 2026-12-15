@@ -14,17 +14,19 @@ use nocterm_ai::model::content::Content;
 use nocterm_ai::thread::Entry;
 use nocterm_ui::IconName;
 
-use super::{AgentPanel, message_list::ActiveListBinding};
+use super::{AgentPanel, message_list::ActiveListBinding, parts::PartKind};
 
 /// The group a message row joins, so its actions show on hover.
 pub(super) const MESSAGE_GROUP: &str = "agent-message-row";
 
+#[derive(Clone)]
 pub(super) enum CopyExtent {
     UserParts(usize),
     AgentBytes(usize),
 }
 
 /// A row's copyable prefix, scoped to the transcript that drew its action.
+#[derive(Clone)]
 pub(super) struct MessageCopy {
     binding: Option<ActiveListBinding>,
     generation: u64,
@@ -46,46 +48,38 @@ impl MessageCopy {
         }
     }
 
-    fn copy(&self, panel: &AgentPanel, cx: &mut Context<AgentPanel>) {
-        let Some(thread) = self
-            .binding
-            .as_ref()
-            .and_then(|binding| panel.messages.thread_for(binding))
-        else {
-            return;
-        };
-        let thread = thread.read(cx);
-        if thread.document().transcript_generation() != self.generation {
-            return;
-        }
-        let Some(entry) = thread.transcript().entries.get(self.index) else {
-            return;
-        };
-        // Agent text and user parts can append within a generation. Keep
-        // the extent the button had when drawn, including unrevealed text.
-        let text = match (&self.extent, entry) {
-            (CopyExtent::UserParts(count), Entry::User(parts)) => {
-                let Some(parts) = parts.get(..*count) else {
-                    return;
-                };
-                parts
-                    .iter()
-                    .filter_map(|part| match part {
-                        Content::Text(text) => Some(text.text.as_str()),
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            }
-            (CopyExtent::AgentBytes(bytes), Entry::Agent(text)) => {
-                let Some(prefix) = text.get(..*bytes) else {
-                    return;
-                };
-                prefix.to_owned()
-            }
-            _ => return,
+    pub(super) fn copy(&self, panel: &mut AgentPanel, cx: &mut Context<AgentPanel>) -> bool {
+        let Some(text) = self.text(panel, cx) else {
+            return false;
         };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
+        if panel.messages.mark_copied(self.index, cx) {
+            panel.layout.parts().notify(PartKind::Transcript, cx);
+        }
+        true
+    }
+    fn text(&self, panel: &AgentPanel, cx: &gpui_kit::App) -> Option<String> {
+        let thread = panel.messages.thread_for(self.binding.as_ref()?)?;
+        let thread = thread.read(cx);
+        if thread.document().transcript_generation() != self.generation {
+            return None;
+        }
+        let entry = thread.transcript().entries.get(self.index)?;
+        // Agent text and user parts can append within a generation. Keep
+        // the extent the button had when drawn, including unrevealed text.
+        Some(match (&self.extent, entry) {
+            (CopyExtent::UserParts(count), Entry::User(parts)) => parts
+                .get(..*count)?
+                .iter()
+                .filter_map(|part| match part {
+                    Content::Text(text) => Some(text.text.as_str()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            (CopyExtent::AgentBytes(bytes), Entry::Agent(text)) => text.get(..*bytes)?.to_owned(),
+            _ => return None,
+        })
     }
 }
 
@@ -147,7 +141,7 @@ impl MessageRowActions {
             user,
         }
     }
-    pub(super) fn render(self, cx: &Context<AgentPanel>) -> AnyElement {
+    pub(super) fn render(self, copied: bool, cx: &Context<AgentPanel>) -> AnyElement {
         let Self {
             thread,
             copy,
@@ -155,21 +149,29 @@ impl MessageRowActions {
             user,
         } = self;
         let index = copy.index;
+        let (icon, label) = if copied {
+            (IconName::Check, "Copied")
+        } else {
+            (IconName::Copy, "Copy")
+        };
         let muted = cx.theme().muted_foreground;
         h_flex()
             .id(("message-actions", index))
             .test_support()
             .gap_1()
             .when(user, |row| row.flex_row_reverse())
-            .opacity(0.)
+            .opacity(if copied { 1. } else { 0. })
             .group_hover(MESSAGE_GROUP, |row| row.opacity(1.))
             .child(
                 Button::new(("copy-message", index))
                     .ghost()
                     .xsmall()
-                    .icon(IconName::Copy)
-                    .tooltip("Copy")
-                    .on_click(cx.listener(move |panel, _, _, cx| copy.copy(panel, cx))),
+                    .icon(icon)
+                    .accessibility_label(label)
+                    .tooltip(label)
+                    .on_click(cx.listener(move |panel, _, _, cx| {
+                        copy.copy(panel, cx);
+                    })),
             )
             .when_some(thread, |row, thread| {
                 row.child(

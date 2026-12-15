@@ -753,6 +753,13 @@ When inspection supplies decoded pixels for the final file of a selection or a s
 pasted image, the composer admits the originals first and transfers that decoder result
 with its existing work permit to the preview task. The source lives only for in-flight work
 ([ADR 0177](../adr/0177-attachment-batches-reuse-one-inspection-decode.md)).
+Image chips borrow the admitted preview through a weak handle and fit the
+tooltip to the viewport. The transcript overlays navigation without reserving
+text width. Its menu validates the chat binding and transcript generation.
+User and response anchors update as rows change. Link previews and copy
+targets use the rendered Markdown hit without fetching the URL. Copy
+feedback expires on a single cancellable timer per list.
+
 Literal tool input and output keep their scroll offset in GPUI's keyed element state.
 Their axis masks consume wheel input before the transcript's mask; vertical input
 chains to the transcript at a text boundary or when the text fits, and horizontal

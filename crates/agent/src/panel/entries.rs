@@ -86,6 +86,7 @@ impl EntryRenderer {
             }
             Entry::Content(_) => row.child("Agent supplied additional content."),
         };
+        let row = messages.menu().row(row, frame.index);
         (row.test_support().into_any_element(), pending)
     }
     fn pending_image(
@@ -148,8 +149,12 @@ impl EntryRenderer {
         if has_files {
             bubble = bubble.child(files);
         }
-        row.child(bubble)
-            .child(frame.actions(CopyExtent::UserParts(parts.len()), true, cx))
+        row.child(bubble).child(frame.actions(
+            CopyExtent::UserParts(parts.len()),
+            true,
+            messages,
+            cx,
+        ))
     }
     /// A file the message carried: its name beside a paperclip.
     fn file(name: &str, icon: IconName, cx: &Context<AgentPanel>) -> gpui_kit::Div {
@@ -186,7 +191,7 @@ impl EntryRenderer {
             .group(MESSAGE_GROUP)
             .child(markdown.stream_fade(frame.generating || messages.revealing()));
         if !frame.live {
-            row = row.child(frame.actions(CopyExtent::AgentBytes(text.len()), false, cx));
+            row = row.child(frame.actions(CopyExtent::AgentBytes(text.len()), false, messages, cx));
         }
         row
     }
@@ -325,6 +330,7 @@ impl RowPresentation {
         &self,
         extent: CopyExtent,
         user: bool,
+        messages: &super::message_list::MessageList,
         cx: &Context<AgentPanel>,
     ) -> gpui_kit::AnyElement {
         MessageRowActions::new(
@@ -333,6 +339,6 @@ impl RowPresentation {
             self.time,
             user,
         )
-        .render(cx)
+        .render(messages.copied(self.index), cx)
     }
 }
