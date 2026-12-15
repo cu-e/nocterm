@@ -131,8 +131,11 @@ across windows and accounts, rather than copied from the single-document cap
 ([ADR0164](../adr/0164-chat-history-capacity.md)). These are admission ceilings,
 not eager memory allocations or an aggregate disk quota.
 
-Workspace chat scope selects document ownership, history and the original tool
-seat. All scopes use the existing local ACP connector, workdir preparation,
+Chat scope selects document ownership and history. The original workspace
+surface selects the tool seat. On confirmed removal of private history the runtime
+withdraws the affected claims, fences new ones and orders the local erase through
+the shared document writer before publishing the preference
+([ADR 0182](../adr/0182-workspace-chat-history.md)). All scopes use the existing local ACP connector, workdir preparation,
 terminal sign-in and configured sandbox settings. AI-facing workspace metadata is read from the
 chat's original live surface when preparing context, independent of selected tabs, and is
 redacted alongside connection descriptions. A workspace scope does not
