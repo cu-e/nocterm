@@ -78,7 +78,11 @@ impl ProjectSurface {
             &self.entity,
             window,
             |workspace, _, event: &surface::SurfaceEvent, window, cx| {
-                workspace.surface_event(event, window, cx)
+                // ProjectView owns inner terminal requests. Forward only
+                // observations to the shell, whose opener targets the outer dock.
+                if matches!(event, surface::SurfaceEvent::Observed(..)) {
+                    workspace.surface_event(event, window, cx);
+                }
             },
         );
         ProjectPresentation {
