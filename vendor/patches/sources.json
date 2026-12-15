@@ -259,7 +259,8 @@
         "vendor/patches/gpui-base/0029-keep-observers-on-tab-membership-edits.patch",
         "vendor/patches/gpui-base/0030-store-button-state-styles-on-demand.patch",
         "vendor/patches/gpui-base/0031-migrate-jiff.patch",
-        "vendor/patches/gpui-base/0032-scope-panel-drags-to-their-area.patch"
+        "vendor/patches/gpui-base/0032-scope-panel-drags-to-their-area.patch",
+        "vendor/patches/gpui-base/0033-observe-inline-link-hits.patch"
       ],
       "omitted": []
     },
