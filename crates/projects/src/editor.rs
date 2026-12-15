@@ -3,7 +3,7 @@ mod controls;
 mod navigation;
 mod options;
 mod publication;
-use crate::{Installed, ProjectOpenError};
+use crate::{Installed, ProjectOpenError, history::Consent};
 use controls::ProjectControls;
 use gpui_kit::{
     App, AppContext as _, Context, FocusHandle, Focusable, Subscription, Window,
@@ -130,6 +130,7 @@ pub(crate) struct ProjectEditor {
     navigation: WizardNavigation,
     pending: bool,
     history_default: bool,
+    history_consent: Consent,
     error: Option<ProjectOpenError>,
     dismissed: Arc<AtomicBool>,
     dialog_focus: Option<FocusHandle>,
@@ -154,6 +155,7 @@ impl ProjectEditor {
         subscriptions.push(cx.on_release(|this, cx| this.dismiss(cx)));
         Self {
             history_default: crate::history::default_enabled(&installed, cx),
+            history_consent: Consent::Unconfirmed,
             installed,
             controls,
             environment,
@@ -231,7 +233,10 @@ impl ProjectEditor {
         }
     }
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending || self.dismissed.load(Ordering::Acquire) {
+        if self.pending
+            || self.history_consent == Consent::Checking
+            || self.dismissed.load(Ordering::Acquire)
+        {
             return;
         }
         if self.controls.original().is_none() {
@@ -348,7 +353,17 @@ impl ProjectEditor {
                     self.setup = None;
                     self.controls.lock(false, cx);
                 }
-                self.error = Some(error);
+                if matches!(error, ProjectOpenError::HistoryNeedsConfirmation) {
+                    let choice = self.controls.private_history();
+                    let original = self
+                        .controls
+                        .original()
+                        .and_then(|project| project.private_chat_history());
+                    self.controls.set_private_history(original);
+                    self.confirm_history(choice, window, cx);
+                } else {
+                    self.error = Some(error);
+                }
             }
         }
         cx.notify();
@@ -466,33 +481,67 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.pending || self.history_consent == Consent::Checking {
+            return;
+        }
         let Some(original) = self.controls.original() else {
             return;
         };
         let enabled = original
             .private_chat_history()
             .unwrap_or(self.history_default);
-        if enabled && !choice.unwrap_or(self.history_default) {
-            let editor = cx.weak_entity();
-            crate::history::confirm(
-                format!(
-                    "Saving will stop and permanently delete private AI chats for “{}” on this device. The workspace will use shared history. Chats on the hub are unchanged.",
-                    original.name()
-                ),
-                "Turn off on save",
-                window,
-                cx,
-                move |_, cx| {
-                    let _ = editor.update(cx, |editor, cx| {
-                        editor.controls.set_private_history(choice);
-                        cx.notify();
-                    });
-                },
-            );
-        } else {
+        self.history_consent = Consent::Unconfirmed;
+        if !enabled || choice.unwrap_or(self.history_default) {
             self.controls.set_private_history(choice);
             cx.notify();
+            return;
         }
+        let Some(check) = self.installed.empty_history_check() else {
+            self.confirm_history(choice, window, cx);
+            return;
+        };
+        let context = nocterm_project_model::ContextId::Project(original.id());
+        let inspection = check(vec![context], None, cx);
+        self.history_consent = Consent::Checking;
+        cx.spawn_in(window, async move |editor, cx| {
+            let empty = inspection.await;
+            let _ = editor.update_in(cx, |editor, window, cx| {
+                if editor.dismissed.load(Ordering::Acquire) {
+                    return;
+                }
+                editor.history_consent = Consent::Unconfirmed;
+                match empty {
+                    Ok(true) => editor.controls.set_private_history(choice),
+                    Ok(false) => editor.confirm_history(choice, window, cx),
+                    Err(error) => editor.error = Some(error.into()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn confirm_history(&self, choice: Option<bool>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(original) = self.controls.original() else {
+            return;
+        };
+        let editor = cx.weak_entity();
+        crate::history::confirm(
+            format!(
+                "Saving will stop and permanently delete private AI chats for “{}” on this device. The workspace will use shared history. Chats on the hub are unchanged.",
+                original.name()
+            ),
+            "Turn off on save",
+            window,
+            cx,
+            move |_, cx| {
+                let _ = editor.update(cx, |editor, cx| {
+                    editor.history_consent = Consent::Confirmed;
+                    editor.controls.set_private_history(choice);
+                    cx.notify();
+                });
+            },
+        );
     }
     fn footer(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let creating = self.controls.original().is_none();

@@ -84,6 +84,7 @@ impl ProjectPublication {
                     candidate,
                     self.expected.clone(),
                     this.history_default,
+                    this.history_consent,
                     cx,
                 )
             })

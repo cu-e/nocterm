@@ -10,6 +10,7 @@ use std::rc::Rc;
 pub struct Installed {
     model: ProjectsHandle,
     history: Option<crate::history::ChangeHistory>,
+    empty_history: Option<crate::history::CheckHistory>,
     settings: nocterm_store::SettingsHandle,
     terminals: Rc<dyn ProjectTerminalOpen>,
     resolver: Option<Rc<dyn nocterm_workspace_ports::ProjectTerminalResolve>>,
@@ -32,6 +33,7 @@ impl Installed {
         Self {
             model,
             history: None,
+            empty_history: None,
             settings,
             terminals,
             resolver: None,
@@ -153,6 +155,23 @@ impl Installed {
     ) -> Self {
         self.history = Some(Rc::new(change));
         self
+    }
+    /// Without a publication this is an advisory inspection. With one the
+    /// runtime must recheck and fence the scopes without erasing any documents.
+    pub fn with_empty_history_check(
+        mut self,
+        check: impl Fn(
+            Vec<nocterm_project_model::ContextId>,
+            Option<crate::HistoryPublication>,
+            &mut App,
+        ) -> gpui_kit::Task<Result<bool, nocterm_store::StoreError>>
+        + 'static,
+    ) -> Self {
+        self.empty_history = Some(Rc::new(check));
+        self
+    }
+    pub(crate) fn empty_history_check(&self) -> Option<&crate::history::CheckHistory> {
+        self.empty_history.as_ref()
     }
     pub fn private_history(&self, id: ProjectId, cx: &App) -> bool {
         self.catalog(cx)

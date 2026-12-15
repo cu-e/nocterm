@@ -12,7 +12,10 @@ use nocterm_ai::{
     history::{ContextId, SavedChat, SharedChat},
     local_environment::{ChatScope, LocalEnvironment, LocalEnvironmentAccess},
 };
+use nocterm_store::StoreError;
 use std::sync::Arc;
+
+type HistoryPublication = Box<dyn FnOnce(&mut App) -> Task<Result<(), StoreError>>>;
 
 #[derive(Clone)]
 pub struct RuntimeHandle {
@@ -30,6 +33,39 @@ impl RuntimeHandle {
     }
     pub fn history_is_clearing(&self, cx: &App) -> bool {
         self.runtime.read(cx).chats.erasing(self.scope)
+    }
+    /// Inspect local history or conditionally publish a non-destructive change.
+    /// A preview has no authority to erase. Publication reserves the same scopes
+    /// against new document claims until both inspection and publication finish.
+    pub fn if_workspace_history_empty(
+        &self,
+        scopes: Vec<ContextId>,
+        publish: Option<HistoryPublication>,
+        cx: &mut App,
+    ) -> Task<Result<bool, StoreError>> {
+        let Some(repository) = self.runtime.read(cx).services.storage.workspace_eraser() else {
+            return Task::ready(Err(StoreError::backend(
+                nocterm_ai::storage::AgentStorageError::Interrupted,
+            )));
+        };
+        match self.runtime.update(cx, |runtime, cx| {
+            runtime
+                .chats
+                .check_empty(scopes.clone(), publish.is_some(), cx)
+        }) {
+            Ok(true) => {}
+            other => return Task::ready(other),
+        }
+        let check = cx.background_executor().spawn(async move {
+            repository
+                .is_empty(scopes)
+                .await
+                .map_err(StoreError::backend)
+        });
+        match publish {
+            None => check,
+            Some(publish) => self.publish_after(check, publish, cx),
+        }
     }
     /// Serialize a confirmed workspace preference edit with local history writes.
     /// Dropping the observing view does not abandon the operation or its fence.
@@ -57,19 +93,29 @@ impl RuntimeHandle {
             Ok(pending) => pending,
             Err(error) => return Task::ready(Err(error)),
         };
+        let erased = cx.spawn(async move |_| match pending {
+            None => Ok(true),
+            Some(done) => done
+                .recv()
+                .await
+                .unwrap_or(Err(StoreError::CompletionDropped))
+                .map(|()| true),
+        });
+        let result = self.publish_after(erased, Box::new(publish), cx);
+        cx.spawn(async move |_| result.await.map(|_| ()))
+    }
+    fn publish_after(
+        &self,
+        ready: Task<Result<bool, StoreError>>,
+        publish: HistoryPublication,
+        cx: &mut App,
+    ) -> Task<Result<bool, StoreError>> {
         let runtime = self.runtime.clone();
         let (send, receive) = futures::channel::oneshot::channel();
         cx.spawn(async move |cx| {
-            let erased = match pending {
-                None => Ok(()),
-                Some(done) => done
-                    .recv()
-                    .await
-                    .unwrap_or(Err(nocterm_store::StoreError::CompletionDropped)),
-            };
-            let result = match erased {
-                Ok(()) => cx.update(publish).await,
-                Err(error) => Err(error),
+            let result = match ready.await {
+                Ok(true) => cx.update(publish).await.map(|()| true),
+                other => other,
             };
             runtime.update(cx, |runtime, cx| {
                 runtime.chats.finish_change();

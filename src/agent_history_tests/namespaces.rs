@@ -85,8 +85,14 @@ fn workspace_erasure_rejects_mixed_general_requests_before_touching_any_transcri
         block_on(repository.erase(vec![project(), ContextId::General])),
         Err(AgentStorageError::InvalidWorkspaceTargets)
     ));
+    assert!(matches!(
+        block_on(repository.is_empty(vec![project(), ContextId::General])),
+        Err(AgentStorageError::InvalidWorkspaceTargets)
+    ));
+    assert!(!block_on(repository.is_empty(vec![project()])).unwrap());
     assert!(reads.lock().unwrap().is_empty());
     block_on(repository.erase(vec![project()])).unwrap();
+    assert!(block_on(repository.is_empty(vec![project()])).unwrap());
     assert_eq!(
         *reads.lock().unwrap(),
         [document(
@@ -328,6 +334,7 @@ fn generated_namespace_links_cannot_alias_general_or_another_project() {
         symlink(foreign.path(), &link).unwrap();
         assert!(save(directory.path(), &chat(project())).is_err());
         assert!(block_on(repository(directory.path()).erase(vec![project()])).is_err());
+        assert!(block_on(repository(directory.path()).is_empty(vec![project()])).is_err());
         assert!(fs::read_dir(foreign.path()).unwrap().next().is_none());
     }
 }

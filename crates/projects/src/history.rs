@@ -20,6 +20,17 @@ pub type HistoryPublication = Box<dyn FnOnce(&mut App) -> Completion>;
 pub(crate) type ChangeHistory =
     Rc<dyn Fn(Vec<ContextId>, HistoryPublication, &mut App) -> Completion>;
 
+type Checked = Task<Result<bool, StoreError>>;
+pub(crate) type CheckHistory =
+    Rc<dyn Fn(Vec<ContextId>, Option<HistoryPublication>, &mut App) -> Checked>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Consent {
+    Unconfirmed,
+    Checking,
+    Confirmed,
+}
+
 pub(crate) fn default_enabled(installed: &Installed, cx: &App) -> bool {
     installed
         .settings()
@@ -81,31 +92,47 @@ enum HistoryError {
 fn change(
     installed: &Installed,
     targets: Vec<ContextId>,
+    consent: Consent,
     publish: HistoryPublication,
     cx: &mut App,
-) -> Completion {
-    match installed.history_change() {
-        Some(change) => change(targets, publish, cx),
-        None => Task::ready(Err(StoreError::edit(HistoryError::Unavailable))),
+) -> Checked {
+    if !targets.is_empty() && consent != Consent::Confirmed {
+        let Some(check) = installed.empty_history_check() else {
+            return Task::ready(Ok(false));
+        };
+        return check(targets, Some(publish), cx);
     }
+    let Some(change) = installed.history_change() else {
+        return Task::ready(Err(StoreError::edit(HistoryError::Unavailable)));
+    };
+    let saved = change(targets, publish, cx);
+    cx.spawn(async move |_| saved.await.map(|()| true))
 }
 
 pub(crate) fn change_default(
     installed: &Installed,
     enabled: bool,
     targets: Vec<ContextId>,
+    consent: Consent,
     cx: &mut App,
-) -> Completion {
-    if default_enabled(installed, cx) == enabled
-        || (!enabled && targets != inherited(installed, cx))
-    {
+) -> Checked {
+    let source = installed.clone();
+    let expected = targets.clone();
+    let current = move |cx: &App| {
+        default_enabled(&source, cx) != enabled && (enabled || expected == inherited(&source, cx))
+    };
+    if !current(cx) {
         return Task::ready(Err(StoreError::edit(HistoryError::Changed)));
     }
     let settings = installed.settings().clone();
     change(
         installed,
         targets,
+        consent,
         Box::new(move |cx| {
+            if !current(cx) {
+                return Task::ready(Err(StoreError::edit(HistoryError::Changed)));
+            }
             let saved = settings.update::<WorkspacesSettings>(cx, move |settings| {
                 settings.private_chat_history = enabled;
             });
@@ -120,6 +147,7 @@ pub(crate) fn save_definition(
     project: ProjectDefinition,
     expected: Option<ProjectDefinition>,
     default: bool,
+    consent: Consent,
     cx: &mut App,
 ) -> Task<Result<(), ProjectOpenError>> {
     let model = installed.model().clone();
@@ -144,11 +172,18 @@ pub(crate) fn save_definition(
     let task = change(
         installed,
         targets,
+        consent,
         Box::new(move |cx| {
             let saved = model.save(project, expected, cx);
             cx.spawn(async move |_| saved.await.map(|_| ()).map_err(StoreError::edit))
         }),
         cx,
     );
-    cx.spawn(async move |_| task.await.map_err(Into::into))
+    cx.spawn(async move |_| {
+        if task.await? {
+            Ok(())
+        } else {
+            Err(ProjectOpenError::HistoryNeedsConfirmation)
+        }
+    })
 }

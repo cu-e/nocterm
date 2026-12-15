@@ -658,9 +658,14 @@ fn connect_workspace_history(
     let runtime = agent.runtime().clone();
     let catalog = projects.clone();
     let agent = agent.with_private_history(move |id, cx| catalog.private_history(id, cx));
-    let projects = projects.with_history_change(move |erase, publish, cx| {
-        runtime.change_workspace_history(erase, publish, cx)
-    });
+    let guard = runtime.clone();
+    let projects = projects
+        .with_empty_history_check(move |scopes, publish, cx| {
+            guard.if_workspace_history_empty(scopes, publish, cx)
+        })
+        .with_history_change(move |erase, publish, cx| {
+            runtime.change_workspace_history(erase, publish, cx)
+        });
     (agent, Some(projects))
 }
 

@@ -39,6 +39,34 @@ fn path(root: &Path, scope: &ChatScope, extension: &str) -> PathBuf {
     context.join(format!("{ID}.{extension}"))
 }
 #[test]
+fn empty_workspace_detection_includes_offline_accounts_without_opening_transcripts() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let repository = repository(root);
+    let selected = ContextId::Project(nocterm_project_model::ProjectId::from_bytes([7; 16]));
+    let other = ContextId::Project(nocterm_project_model::ProjectId::from_bytes([8; 16]));
+    let local = scope(3, "offline").environment().clone();
+    assert!(block_on(repository.is_empty(vec![selected])).unwrap());
+    for context in [ContextId::General, other] {
+        save(
+            root,
+            &chat(ChatScope::new(local.clone(), context), "retained"),
+        )
+        .unwrap();
+    }
+    assert!(block_on(repository.is_empty(vec![selected])).unwrap());
+    let hidden = ChatScope::new(local, selected);
+    let file = path(root, &hidden, "json");
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(&file, b"unreadable transcript").unwrap();
+    assert!(!block_on(repository.is_empty(vec![selected])).unwrap());
+    assert_eq!(fs::read(&file).unwrap(), b"unreadable transcript");
+    fs::remove_file(&file).unwrap();
+    fs::write(path(root, &hidden, "meta"), b"obsolete").unwrap();
+    assert!(block_on(repository.is_empty(vec![selected])).unwrap());
+}
+
+#[test]
 fn erasing_workspace_history_removes_only_the_selected_projects_in_all_local_partitions() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();

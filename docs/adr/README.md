@@ -177,8 +177,9 @@ acceptance; a later record supersedes an earlier one.
 | [0179](0179-temporary-workspaces-from-terminal-tabs.md) | Terminal tabs can create session-only folder workspaces; same-host folder edits retain the captured launch (extends 0067) |
 | [0180](0180-descriptive-ai-context-is-bound-to-the-original-workspace.md) | Descriptive AI context is bound to the original workspace |
 | [0181](0181-sign-in-waits-do-not-spend-connection-deadlines.md) | Human sign-in waits pause connection deadlines; an expired SSH link can be verified and asked anew once |
-| [0182](0182-workspace-chat-history.md) | Workspace history can follow General without redirecting terminals (amends 0067 and 0069) |
+| [0182](0182-workspace-chat-history.md) | Workspace history can follow General without redirecting terminals (amends 0067 and 0069, confirmation amended by 0187) |
 | [0183](0183-agent-composer-preferences.md) | New chats inherit explicit composer choices for their agent (amends 0010) |
 | [0184](0184-inline-images-follow-prompt-order.md) | Images keep their place among the words of a prompt in the editor, transcript and agent request |
 | [0185](0185-terminal-inline-graphics.md) | Terminal graphics follow grid cells and decode on demand in visible views |
 | [0186](0186-main-tab-bar-session-opening.md) | The main tab bar opens sessions through its window’s connection source |
+| [0187](0187-empty-workspace-history.md) | Empty workspaces can switch history without destructive consent (amends 0182) |

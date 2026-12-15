@@ -329,6 +329,8 @@ A scoped General document takes precedence over a legacy duplicate,
 including when damaged; deletion validates both and removes legacy first so a
 failed removal cannot resurrect its stale fallback.
 
+Workspace history inspection walks the same held directories as erasure,
+stopping at the first transcript name without reading its contents.
 Confirmed workspace history removal visits the selected project directories
 across local account partitions, starting with v2. Each transcript's bounded
 header must match its UUID, workspace, version and environment directory.

@@ -318,6 +318,11 @@ impl DocumentRegistry {
                     *accepted_owner != owner || revision >= *accepted_revision
                 })
     }
+    pub(super) fn holds_any(&self, contexts: &HashSet<nocterm_ai::history::ContextId>) -> bool {
+        self.owners
+            .keys()
+            .any(|key| contexts.contains(&key.scope()))
+    }
     /// Revoke even uncommitted claims. No rollback may restore a previous owner.
     pub(super) fn revoke_contexts(
         &mut self,

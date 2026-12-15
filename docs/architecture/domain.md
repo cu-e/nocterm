@@ -388,7 +388,7 @@ agent and `catalog()`, which the application injects.
 `nocterm-ai` owns pure transcript codecs, structural/collection validation,
 catalog summary rules and the `ChatRepository`/`AgentStateRepository` contracts.
 The separate `WorkspaceHistoryErase` port accepts only explicit workspace IDs
-for device-local deletion. It rejects a batch containing General before any
+for device-local emptiness checks and deletion. It rejects a batch containing General before any
 removal and limits each request to the size of the workspace catalog.
 Saved transcripts retain up to 20,000 rows and aligned timestamps, with a 128 MiB
 encoded ceiling and a separate 256 MiB structural ceiling shared with live
