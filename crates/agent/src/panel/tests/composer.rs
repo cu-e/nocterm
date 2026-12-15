@@ -170,13 +170,20 @@ fn image_preparation_runs_once_and_renders_a_cached_small_static_preview(cx: &mu
     })
     .unwrap();
     assert_eq!(codec.requests().len(), 1);
-    thread.update(cx, |thread, cx| thread.send("send cached image".into(), cx));
+    thread.update(cx, |thread, cx| {
+        thread.send(
+            format!("before{}after", nocterm_ai::images::INLINE_IMAGE),
+            cx,
+        )
+    });
     super::queue_layout::settle(&f, cx);
     cx.update_window(f.handle, |_, window, _| {
-        assert!(
-            window.find(("agent-entry", 0usize)).bounds().size.height
-                > gpui_kit::rems(10.).to_pixels(window.rem_size())
-        );
+        let bubble = window.find(("agent-user-bubble", 0usize)).bounds();
+        let chip = window.find(("user-image", 1usize)).bounds();
+        assert!(bubble.size.height < gpui_kit::rems(10.).to_pixels(window.rem_size()));
+        assert!(chip.size.height <= gpui_kit::rems(1.5).to_pixels(window.rem_size()));
+        assert!(chip.top() > bubble.top() && chip.bottom() < bubble.bottom());
+        assert!(window.try_find(("remove-image", 0usize)).is_none());
     })
     .unwrap();
     assert_eq!(
@@ -229,7 +236,7 @@ fn pasting_an_image_previews_the_inspected_decode_and_sends_the_original(cx: &mu
 }
 
 #[gpui_kit::test]
-fn sending_while_the_attachment_preview_loads_remeasures_the_transcript_once(
+fn sending_while_the_attachment_preview_loads_keeps_the_chip_in_place_until_hover(
     cx: &mut TestAppContext,
 ) {
     let codec = image_codec();
@@ -257,20 +264,36 @@ fn sending_while_the_attachment_preview_loads_remeasures_the_transcript_once(
             .content
             .contains(&payload)
     );
-    let row_height = |cx: &mut TestAppContext| {
+    let layout = |cx: &mut TestAppContext| {
         cx.update_window(f.handle, |_, window, _| {
-            window.find(("agent-entry", 0usize)).bounds().size.height
+            (
+                window.find(("agent-user-bubble", 0usize)).bounds(),
+                window.find(("user-image", 1usize)).bounds(),
+            )
         })
         .unwrap()
     };
-    let loading_height = row_height(cx);
+    let loading = layout(cx);
     drop(permits);
     cx.run_until_parked();
     cx.update_window(f.handle, |_, window, cx| {
         window.draw(cx).clear(cx);
     })
     .unwrap();
-    assert!(row_height(cx) > loading_height);
+    assert_eq!(layout(cx), loading);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.hover(("user-image", 1usize), cx);
+    })
+    .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    super::queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, _| {
+        let tip = window.find("image-chip-preview").bounds();
+        assert!(!tip.contains(&window.mouse_position()));
+    })
+    .unwrap();
+    assert_eq!(layout(cx), loading);
     assert_eq!(codec.requests().len(), 1);
 }
 

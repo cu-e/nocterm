@@ -750,8 +750,10 @@ cache owns the render image and releases its atlas entry after its last preview 
 evicted or on clear. Workers reuse an image with the same dimensions and BGRA bytes.
 The composer, queue and transcript reuse a preview when they share the same encoded
 image allocation. Raw source bytes are charged during composer preview work. A loading
-preview records which chat regions are waiting and remeasures only its waiting transcript
-rows on delivery. Attachment preparation refreshes the footer. Preview delivery refreshes
+preview records which chat regions are waiting. On delivery only standalone
+agent images require row remeasurement. Sent user images use the same fixed-height
+chip and hover preview as the composer. The attachment button shows preparation
+progress without inserting a footer row. Preview delivery refreshes
 the regions that requested it, that must retry after the loading limit clears, or that may
 still display an evicted preview.
 Counts and remaining bytes are admitted before file acquisition or base64/decoder allocation.

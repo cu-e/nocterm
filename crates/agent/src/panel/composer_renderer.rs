@@ -1,23 +1,24 @@
 //! The composer: attachments, images, the message field and the controls
 //! under it.
 use gpui_kit::{
-    Anchor, AnyElement, App, ClipboardEntry, ClipboardItem, Context, Entity, ObjectFit,
-    RenderImage, SharedString, TestSupportExt as _, WeakEntity, Window,
+    Anchor, AnyElement, App, ClipboardEntry, ClipboardItem, Context, Entity, SharedString,
+    TestSupportExt as _, WeakEntity,
     component::{
         ActiveTheme as _, Disableable as _, Icon, Sizable as _,
         button::{Button, ButtonVariants as _},
         h_flex, v_flex,
     },
-    div, img,
+    div,
     prelude::*,
     px,
 };
 use nocterm_ai::model::auth::AuthFlow;
+use nocterm_ai::model::controls::ConfigCategory;
 use nocterm_ui::IconName;
-use std::sync::Weak;
 
 use super::{
     AgentPanel, MenuKind,
+    image_chip::ImageChip,
     widgets::{attachment_icon, menu_variant, mode_label, running_dot},
 };
 use crate::thread::{AgentThread, config_label};
@@ -32,86 +33,16 @@ fn codex_goal_mode_notice(thread: &AgentThread) -> bool {
 
 const REMOVE_WIDTH: gpui_kit::Pixels = px(16.);
 
-/// The preview cache remains the sole owner even while the tooltip is open.
-struct ImageTip(Weak<RenderImage>);
-
-impl Render for ImageTip {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(image) = self.0.upgrade() else {
-            return div();
-        };
-        let natural = image.size(0).map(|side| px(side.0 as f32));
-        // GPUI flips tooltips across the pointer near window edges. Leave room
-        // for the frame and a transparent pointer gap in either direction.
-        let gap = px(8.);
-        let frame = px(6.);
-        let inset = (gap + frame + px(1.)) * 2. + px(1.);
-        let available = window.viewport_size().map(|side| side * 0.5 - inset);
-        let scale = (available.width.min(px(320.)) / natural.width)
-            .min(available.height.min(px(240.)) / natural.height)
-            .min(1.);
-        if scale <= 0. {
-            return div();
-        }
-        div().p(gap).child(
-            div()
-                .id("composer-image-preview")
-                .test_support()
-                .rounded(px(9.))
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().muted)
-                .shadow_md()
-                .p(frame)
-                .child(
-                    img(image)
-                        .w(natural.width * scale)
-                        .h(natural.height * scale)
-                        .object_fit(ObjectFit::Contain)
-                        .rounded(px(4.)),
-                ),
-        )
-    }
-}
-
 fn image_chip(
     index: usize,
-    preview: Option<Weak<RenderImage>>,
+    preview: ImageChip,
     height: gpui_kit::Pixels,
     selected: bool,
     cx: &App,
 ) -> impl IntoElement {
-    let label = h_flex().h_full().gap_1();
-    let label = match preview.and_then(|image| image.upgrade()) {
-        Some(image) => {
-            // An edit can put a different picture at the same document index.
-            let weak = std::sync::Arc::downgrade(&image);
-            label
-                .id(("image-tip", image.id.0))
-                .child(img(image).size_3().rounded(px(2.)))
-                .child("Image")
-                .tooltip(move |_, cx| cx.new(|_| ImageTip(weak.clone())).into())
-                .into_any_element()
-        }
-        None => label
-            .child(Icon::new(IconName::Image).size_3())
-            .child("Image")
-            .into_any_element(),
-    };
-    h_flex()
-        .id(("composer-image", index))
-        .test_support()
+    preview
+        .render(("composer-image", index), selected, cx)
         .h(height)
-        .gap_1()
-        .pl_1()
-        .rounded(px(4.))
-        .bg(if selected {
-            cx.theme().accent
-        } else {
-            cx.theme().background
-        })
-        .text_xs()
-        .child(label)
         .child(
             h_flex()
                 .id(("remove-image", index))
@@ -235,7 +166,7 @@ impl ComposerRenderer {
     /// and undo handling. Each preview is a handle to an already admitted thumbnail.
     pub(super) fn render_input(
         composer: &super::composer_view::ComposerView,
-        previews: Vec<Option<Weak<RenderImage>>>,
+        previews: Vec<ImageChip>,
         cx: &mut Context<AgentPanel>,
     ) -> AnyElement {
         let weak = cx.weak_entity();
@@ -252,7 +183,7 @@ impl ComposerRenderer {
                         .iter()
                         .position(|id| id == token.token().id())
                         .unwrap_or(ids.len());
-                    let preview = previews.get(index).cloned().flatten();
+                    let preview = previews.get(index).cloned().unwrap_or(ImageChip::Loading);
                     return image_chip(
                         index,
                         preview,
@@ -308,7 +239,7 @@ impl ComposerRenderer {
             .filter(|option| !super::chat_servers::is_server(option))
         {
             let id = option.id.to_string();
-            controls = controls.child(super::menu::ConfigMenuRenderer::popover(
+            let picker = super::menu::ConfigMenuRenderer::popover(
                 menus,
                 SharedString::from(format!("config-popover-{id}")),
                 MenuKind::Config(id.clone()),
@@ -322,7 +253,12 @@ impl ComposerRenderer {
                     .disabled(generating),
                 Anchor::BottomLeft,
                 cx,
-            ));
+            );
+            controls = controls.child(
+                picker.when(option.category == Some(ConfigCategory::Model), |picker| {
+                    picker.track_focus(&menus.model_focus(cx))
+                }),
+            );
         }
         if !thread.read(cx).configuration().config_overrides_modes()
             && thread.read(cx).configuration().modes().is_some()
@@ -396,6 +332,12 @@ impl ComposerRenderer {
                 thread.read(cx).tool_bytes()
             )
         };
+        let preparing = composer.preparing();
+        let file_action = if preparing {
+            "Preparing images…"
+        } else {
+            "Attach files"
+        };
         [
             super::menu::ConfigMenuRenderer::popover(
                 menus,
@@ -414,8 +356,9 @@ impl ComposerRenderer {
                 .ghost()
                 .small()
                 .icon(IconName::Paperclip)
-                .tooltip("Attach files")
-                .disabled(composer.preparing())
+                .accessibility_label(file_action)
+                .tooltip(file_action)
+                .loading(preparing)
                 .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
                 .into_any_element(),
         ]
@@ -460,29 +403,14 @@ impl ComposerRenderer {
             }))
             .into_any_element()
     }
-    /// Image preparation, restart and sign-in rows under the controls.
+    /// Goal, restart and sign-in notices under the controls.
     pub(super) fn render_notices(
-        composer: &super::composer_view::ComposerView,
         terminal: bool,
         thread: &Entity<AgentThread>,
         cx: &mut Context<AgentPanel>,
     ) -> Vec<AnyElement> {
         let origin = thread.entity_id();
         let mut notices = Vec::new();
-        if composer.preparing() {
-            notices.push(
-                h_flex()
-                    .gap_1()
-                    .child(running_dot(cx))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("Preparing images…"),
-                    )
-                    .into_any_element(),
-            );
-        }
         if codex_goal_mode_notice(thread.read(cx)) {
             notices.push(
                 div()

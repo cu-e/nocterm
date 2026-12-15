@@ -333,12 +333,20 @@ impl MessageList {
             return None;
         }
         let (rows, regions) = self.pipeline.complete(ticket, image)?;
-        self.remeasure_rows(
-            rows.into_iter()
-                .filter(|&row| row < self.row_count)
-                .collect(),
-            cx,
-        );
+        // User chips have fixed dimensions. Only an agent's standalone image
+        // changes its row height when the preview replaces the placeholder.
+        if !rows.is_empty()
+            && let Some(thread) = self.thread()
+        {
+            let entries = &thread.read(cx).transcript().entries;
+            let resized = rows
+                .into_iter()
+                .filter(|&row| {
+                    row < self.row_count && matches!(entries.get(row), Some(Entry::Content(_)))
+                })
+                .collect();
+            self.remeasure_rows(resized, cx);
+        }
         Some(regions)
     }
     pub(super) fn inspector(&self) -> Arc<dyn ImageInspector> {

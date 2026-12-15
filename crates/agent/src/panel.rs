@@ -27,6 +27,7 @@ mod composer_view;
 mod entries;
 mod history;
 mod history_column;
+mod image_chip;
 mod image_pipeline;
 mod image_preparation;
 mod images;
