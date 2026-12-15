@@ -11,6 +11,10 @@ commit `0c830f4d257e69fdd17200650533ab4ca9a40cc0`, path `crates/component`.
 The upstream source, copyright notices and Apache-2.0 license are retained.
 This is an internal Cargo patch; the crate is excluded from Nocterm's workspace.
 
+`Dialog::stationary` keeps a form at its final position and opacity while
+the backdrop and shadow fade in. This lets heavy forms reuse their rendered
+contents during the transition. The default dialog still fades and slides.
+
 `src/menu/menu_item.rs` tints enabled popup rows on hover and keyboard
 selection when the solid accent matches the popover background. Distinct
 accent fills and gradients keep their theme colors. The Linux text edit
