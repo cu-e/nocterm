@@ -25,7 +25,8 @@
         "vendor/patches/alacritty_terminal/0009-bound-narrowing-reflow.patch",
         "vendor/patches/alacritty_terminal/0010-probe-selected-text-without-copying.patch",
         "vendor/patches/alacritty_terminal/0011-bound-selected-text-prefix.patch",
-        "vendor/patches/alacritty_terminal/0012-bound-clipboard-line-length.patch"
+        "vendor/patches/alacritty_terminal/0012-bound-clipboard-line-length.patch",
+        "vendor/patches/alacritty_terminal/0013-inline-graphic-anchors.patch"
       ],
       "omitted": [
         ".cargo_vcs_info.json",
