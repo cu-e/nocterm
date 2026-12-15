@@ -2,7 +2,7 @@
 //!
 //! Owns: supplied stable IDs, literal absolute POSIX folders, saved parent and
 //! ordered jump routes, bounded opaque provider locators, provenance, checked
-//! catalog edits and source generations.
+//! catalog edits, private history overrides and source generations.
 //! Does not own: sessions, filesystem/process I/O, clocks, entropy, GPUI or views.
 //! Ports used: session target values. Ports provided: blocking ProjectRepository
 //! and supplied ProjectMetadataSource.

@@ -30,7 +30,7 @@ async fn admission_is_shared_between_separate_workspace_windows(cx: &mut TestApp
                     let view = cx.new(|cx| {
                         AgentPanel::new(
                             f._directory
-                                .host(owner, f.installation.installed.clone(), source),
+                                .host(owner, f.installation.installed.clone(), source, cx),
                             window,
                             cx,
                         )

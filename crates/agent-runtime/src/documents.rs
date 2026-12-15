@@ -1,6 +1,7 @@
 //! Documents own chat identity; shared Store owns immutable independent writes.
 use super::*;
 use futures::future::BoxFuture;
+#[cfg(test)]
 use gpui::AppContext as _;
 use nocterm_ai::{
     execution_origin::ChatKey,
@@ -8,27 +9,41 @@ use nocterm_ai::{
     local_environment::{ChatScope, LocalEnvironmentAccess},
     storage::AgentStorageError,
 };
-use nocterm_store::{KeyedPersisted, KeyedRetention, StoreError};
-use std::{cell::RefCell, num::NonZeroUsize, rc::Rc};
+use nocterm_store::StoreError;
+use std::{cell::RefCell, rc::Rc};
 
 #[derive(Clone)]
 enum ChatIntent {
+    Superseded,
+    Erase(erase::EraseRequest),
     Save(Arc<SharedChat>),
     Delete,
 }
-#[derive(Clone)]
-struct CandidateStamp {
-    owner: Option<EntityId>,
-    revision: u64,
-    deleted: bool,
+#[derive(Clone, Copy)]
+enum CandidateStamp {
+    Save { owner: EntityId, revision: u64 },
+    Delete,
+    Discard,
+}
+mod erase;
+mod publication;
+type HistoryChange = (
+    Vec<EntityId>,
+    Option<async_channel::Receiver<Result<(), StoreError>>>,
+);
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+enum Publication {
+    Document(ChatKey),
+    WorkspaceErase,
 }
 mod registry;
 use registry::DocumentRegistry;
 pub use registry::{DocumentClaim, DocumentClaimOutcome};
 pub(super) struct ChatStore {
     registry: Rc<RefCell<DocumentRegistry>>,
-    writer: Entity<KeyedPersisted<ChatKey, ChatIntent, CandidateStamp>>,
+    writer: Entity<publication::Writer>,
     catalog: crate::catalog::Catalog,
+    changing: Option<std::collections::HashSet<ContextId>>,
     admission: crate::history_admission::LocalHistoryAllocations,
 }
 impl ChatStore {
@@ -38,66 +53,7 @@ impl ChatStore {
                 storage.has_prepared_history(),
             );
         let registry = Rc::new(RefCell::new(DocumentRegistry::new(admission.clone())));
-        let owner = registry.clone();
-        let runtime = cx.weak_entity();
-        let repository = storage.chats();
-        let backend = repository.clone();
-        let writer = cx.new(|_| {
-            KeyedPersisted::<ChatKey, ChatIntent, CandidateStamp>::new(
-                Arc::new(move |id, intent| {
-                    let backend = backend.clone();
-                    Box::pin(async move {
-                        match intent {
-                            ChatIntent::Save(chat) => backend.save(chat).await,
-                            ChatIntent::Delete => {
-                                backend.delete_in(id.chat_scope(), id.id().to_owned()).await
-                            }
-                        }
-                        .map_err(StoreError::backend)
-                    })
-                }),
-                NonZeroUsize::new(32).expect("nonzero constant"),
-            )
-            .with_completion_hook(move |stamp, result, cx| {
-                let succeeded = result.is_ok();
-                let retained = owner.borrow().target(stamp, succeeded).is_some();
-                let registry = owner.clone();
-                let stamp = stamp.clone();
-                let runtime = runtime.clone();
-                // A client may synchronously reenter Runtime and its writer. Deliver only
-                // after the keyed entity borrow ends, and revalidate identity at delivery.
-                cx.defer(move |cx| {
-                    if succeeded && !retained {
-                        let _ = runtime.update(cx, |runtime, cx| {
-                            let _ = runtime.chats.reload(stamp.key().chat_scope(), cx);
-                            cx.notify();
-                        });
-                    }
-                    let target = registry.borrow().target(&stamp, succeeded);
-                    if let Some(client) = target
-                        && client
-                            .state(cx)
-                            .is_some_and(|state| state.origin().key() == stamp.key())
-                    {
-                        let event = match result {
-                            Ok(()) => SessionEvent::Saved {
-                                revision: stamp.tag().revision,
-                            },
-                            Err(error) => SessionEvent::SaveFailed {
-                                revision: stamp.tag().revision,
-                                error: error.into(),
-                            },
-                        };
-                        client.emit(event, cx);
-                    }
-                });
-                if retained {
-                    KeyedRetention::Retain
-                } else {
-                    KeyedRetention::ForgetClean
-                }
-            })
-        });
+        let writer = publication::writer(storage, registry.clone(), cx);
         let accounting = crate::history_admission::LocalHistoryAllocations::new(
             admission.clone(),
             cx.entity_id(),
@@ -105,9 +61,49 @@ impl ChatStore {
         Self {
             registry,
             writer,
+            changing: None,
             catalog: crate::catalog::Catalog::new(storage, admission, prepared, cx),
             admission: accounting,
         }
+    }
+    pub(super) fn erasing(&self, context: ContextId) -> bool {
+        self.changing
+            .as_ref()
+            .is_some_and(|targets| targets.contains(&context))
+    }
+    pub(super) fn begin_change(
+        &mut self,
+        scopes: Vec<ContextId>,
+        eraser: Option<Arc<dyn nocterm_ai::storage::WorkspaceHistoryErase>>,
+        cx: &mut Context<Runtime>,
+    ) -> Result<HistoryChange, StoreError> {
+        if self.registry.borrow().closing() {
+            return Err(StoreError::Closing);
+        }
+        if self.changing.is_some() {
+            return Err(StoreError::PendingWrites);
+        }
+        let targets = nocterm_ai::storage::workspace_history_targets(scopes)
+            .map_err(StoreError::edit)?
+            .into_iter()
+            .map(ContextId::Project)
+            .collect::<std::collections::HashSet<_>>();
+        let pending = if targets.is_empty() {
+            None
+        } else {
+            let eraser =
+                eraser.ok_or_else(|| StoreError::backend(AgentStorageError::Interrupted))?;
+            Some(self.writer.update(cx, |writer, cx| {
+                erase::enqueue(writer, eraser, &targets, cx)
+            })?)
+        };
+        let retired = self.registry.borrow_mut().revoke_contexts(&targets);
+        self.catalog.discard_contexts(&targets);
+        self.changing = Some(targets);
+        Ok((retired, pending))
+    }
+    pub(super) fn finish_change(&mut self) {
+        self.changing = None;
     }
     pub(super) fn require_client_scope(
         expected: ChatScope,
@@ -136,6 +132,9 @@ impl ChatStore {
         window: EntityId,
         replacing: Option<EntityId>,
     ) -> Result<DocumentClaimOutcome, crate::ChatOpenError> {
+        if self.erasing(key.scope()) {
+            return Ok(DocumentClaimOutcome::Deleted);
+        }
         DocumentRegistry::claim(&self.registry, key, access, window, replacing)
     }
     /// Commits `claim` to `client`; the owner it replaced in another window, if any.
@@ -193,7 +192,7 @@ impl ChatStore {
         }
         self.writer.update(cx, |writer, _| {
             for id in ids {
-                writer.forget_clean(&id);
+                writer.forget_clean(&Publication::Document(id));
             }
         });
     }
@@ -245,11 +244,7 @@ impl ChatStore {
         self.submit(
             id.clone(),
             ChatIntent::Save(chat),
-            CandidateStamp {
-                owner: Some(owner),
-                revision,
-                deleted: false,
-            },
+            CandidateStamp::Save { owner, revision },
             cx,
         )?;
         self.registry.borrow_mut().accepted(&id, owner, revision);
@@ -302,7 +297,9 @@ impl ChatStore {
         cx: &mut App,
     ) -> Result<(), StoreError> {
         self.writer
-            .update(cx, |writer, cx| writer.update_latest(id, intent, stamp, cx))
+            .update(cx, |writer, cx| {
+                writer.update_latest(Publication::Document(id), intent, stamp, cx)
+            })
             .map(|_| ())
     }
     pub(super) fn delete(&mut self, id: ChatKey, cx: &mut App) {
@@ -312,16 +309,7 @@ impl ChatStore {
         self.registry.borrow_mut().seal(id.clone());
         self.catalog.discard_prepared(&id);
         self.catalog.invalidate(id.chat_scope());
-        if let Err(error) = self.submit(
-            id,
-            ChatIntent::Delete,
-            CandidateStamp {
-                owner: None,
-                revision: 0,
-                deleted: true,
-            },
-            cx,
-        ) {
+        if let Err(error) = self.submit(id, ChatIntent::Delete, CandidateStamp::Delete, cx) {
             tracing::warn!(%error, "agent deletion admission failed");
         }
     }
@@ -400,6 +388,9 @@ impl ChatStore {
         scope: ChatScope,
         cx: &mut Context<Runtime>,
     ) -> Result<(), crate::CatalogLoadError> {
+        if self.erasing(scope.context()) {
+            return Ok(());
+        }
         self.catalog.ensure(scope, cx)
     }
     pub(super) fn reload(
@@ -407,6 +398,9 @@ impl ChatStore {
         scope: ChatScope,
         cx: &mut Context<Runtime>,
     ) -> Result<(), crate::CatalogLoadError> {
+        if self.erasing(scope.context()) {
+            return Ok(());
+        }
         self.catalog.reload(scope, cx)
     }
     pub(super) fn history_changed(
@@ -416,6 +410,9 @@ impl ChatStore {
         read: crate::catalog::CatalogRead,
         cx: &mut Context<Runtime>,
     ) -> Result<(), CatalogLoadError> {
+        if self.erasing(scope.context()) {
+            return Ok(());
+        }
         self.catalog.history_changed(scope, source, read, cx)
     }
     pub(super) fn claim_residency(
@@ -498,10 +495,9 @@ impl ChatStore {
         self.submit(
             id.clone(),
             ChatIntent::Save(chat),
-            CandidateStamp {
-                owner: Some(client.id()),
+            CandidateStamp::Save {
+                owner: client.id(),
                 revision,
-                deleted: false,
             },
             cx,
         )?;

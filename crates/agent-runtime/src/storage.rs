@@ -1,7 +1,7 @@
 //! Explicit repositories and preloaded preferences; construction performs no I/O.
 use nocterm_ai::{
     favorites::AgentStateFile,
-    storage::{AgentStateRepository, AgentStorageError, ChatRepository},
+    storage::{AgentStateRepository, AgentStorageError, ChatRepository, WorkspaceHistoryErase},
 };
 use std::sync::Arc;
 mod admitted;
@@ -15,6 +15,7 @@ pub struct AgentStorage {
     initial: AgentStateFile,
     initial_error: Option<AgentStorageError>,
     history: Option<crate::catalog::PreparedHistory>,
+    eraser: Option<Arc<dyn WorkspaceHistoryErase>>,
 }
 impl AgentStorage {
     pub fn prepared(
@@ -32,7 +33,12 @@ impl AgentStorage {
             initial,
             initial_error,
             history: None,
+            eraser: None,
         }
+    }
+    pub fn with_workspace_erase(mut self, eraser: Arc<dyn WorkspaceHistoryErase>) -> Self {
+        self.eraser = Some(eraser);
+        self
     }
     pub fn with_history(mut self, history: crate::catalog::PreparedHistory) -> Self {
         self.history = Some(history);
@@ -58,6 +64,9 @@ impl AgentStorage {
     }
     pub(super) fn chats(&self) -> Arc<dyn ChatRepository> {
         self.chats.clone()
+    }
+    pub(super) fn workspace_eraser(&self) -> Option<Arc<dyn WorkspaceHistoryErase>> {
+        self.eraser.clone()
     }
     pub(super) fn initial(&self) -> AgentStateFile {
         self.initial.clone()

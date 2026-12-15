@@ -9,6 +9,7 @@ use std::rc::Rc;
 #[derive(Clone)]
 pub struct Installed {
     model: ProjectsHandle,
+    history: Option<crate::history::ChangeHistory>,
     settings: nocterm_store::SettingsHandle,
     terminals: Rc<dyn ProjectTerminalOpen>,
     resolver: Option<Rc<dyn nocterm_workspace_ports::ProjectTerminalResolve>>,
@@ -30,6 +31,7 @@ impl Installed {
         settings.register::<nocterm_project_providers::WorkspacesSettings>(cx);
         Self {
             model,
+            history: None,
             settings,
             terminals,
             resolver: None,
@@ -139,6 +141,27 @@ impl Installed {
         &self,
     ) -> Option<&Rc<dyn nocterm_workspace_ports::ProjectTerminalResolve>> {
         self.resolver.as_ref()
+    }
+    pub fn with_history_change(
+        mut self,
+        change: impl Fn(
+            Vec<nocterm_project_model::ContextId>,
+            crate::HistoryPublication,
+            &mut App,
+        ) -> gpui_kit::Task<Result<(), nocterm_store::StoreError>>
+        + 'static,
+    ) -> Self {
+        self.history = Some(Rc::new(change));
+        self
+    }
+    pub fn private_history(&self, id: ProjectId, cx: &App) -> bool {
+        self.catalog(cx)
+            .get(id)
+            .and_then(|project| project.private_chat_history())
+            .unwrap_or_else(|| crate::history::default_enabled(self, cx))
+    }
+    pub(crate) fn history_change(&self) -> Option<&crate::history::ChangeHistory> {
+        self.history.as_ref()
     }
     pub fn catalog<'a>(&self, cx: &'a App) -> &'a Catalog {
         self.model.catalog(cx)

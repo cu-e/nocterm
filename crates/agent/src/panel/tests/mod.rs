@@ -76,8 +76,9 @@ impl HostEnvironment {
         workspace: gpui_kit::WeakEntity<Workspace>,
         installed: crate::Installed,
         source: nocterm_workspace::ProjectSurfaceReceipt,
+        cx: &App,
     ) -> crate::chat_host::ChatHost {
-        crate::chat_host::ChatHost::new(workspace, installed, source).unwrap()
+        crate::chat_host::ChatHost::new(workspace, installed, source, cx).unwrap()
     }
     /// What chats hosted by `workspace` receive.
     fn deps(
@@ -91,7 +92,7 @@ impl HostEnvironment {
             .unwrap()
             .read(cx)
             .general_surface_source(cx);
-        self.host(workspace, installed, source).deps().clone()
+        self.host(workspace, installed, source, cx).deps().clone()
     }
 }
 
@@ -124,12 +125,64 @@ fn fixture(cx: &mut TestAppContext) -> Fixture {
 fn workspace_resolver() -> Arc<nocterm_ai::testing::ScriptedWorkdirResolver> {
     Arc::new(nocterm_ai::testing::ScriptedWorkdirResolver::accept_requests())
 }
-#[expect(clippy::too_many_lines, reason = "predates the limit")]
 fn fixture_with_width(
     cx: &mut TestAppContext,
     width: f32,
     workdir_resolver: Arc<nocterm_ai::testing::ScriptedWorkdirResolver>,
     images: crate::ImageDeps,
+) -> Fixture {
+    fixture_with_history(cx, width, workdir_resolver, images, |_, _| true)
+}
+struct FixturePorts {
+    commands: Arc<Commands>,
+    bridge: Arc<Bridge>,
+    connector: Arc<Connector>,
+    events: async_channel::Sender<AgentEvent>,
+    calls: async_channel::Sender<BridgeCall>,
+    rejections: async_channel::Sender<nocterm_ai::BridgeRejection>,
+}
+fn fixture_ports() -> FixturePorts {
+    let commands = Arc::new(Commands::default());
+    let (events, rx) = async_channel::bounded(256);
+    let (sender, calls) = async_channel::bounded(16);
+    let (rejection_sender, rejections) = async_channel::bounded(16);
+    let bridge = Arc::new(Bridge {
+        next: AtomicU64::new(1),
+        revoked: Default::default(),
+        offers: Default::default(),
+        stops: AtomicUsize::new(0),
+        calls,
+        rejections,
+    });
+    let connector = Arc::new(Connector {
+        distinct_process_handles: AtomicBool::new(false),
+        commands: commands.clone(),
+        events: rx,
+        connects: AtomicUsize::new(0),
+        roots: Default::default(),
+        event_senders: Default::default(),
+        info: Mutex::new(AgentInfo {
+            name: "Fake".into(),
+            version: "1".into(),
+            capabilities: Default::default(),
+            auth_methods: vec![AuthMethod::agent("sign-in", "Account")],
+        }),
+    });
+    FixturePorts {
+        commands,
+        bridge,
+        connector,
+        events,
+        calls: sender,
+        rejections: rejection_sender,
+    }
+}
+fn fixture_with_history(
+    cx: &mut TestAppContext,
+    width: f32,
+    workdir_resolver: Arc<nocterm_ai::testing::ScriptedWorkdirResolver>,
+    images: crate::ImageDeps,
+    private: impl Fn(nocterm_project_model::ProjectId, &App) -> bool + 'static,
 ) -> Fixture {
     let directory = HostEnvironment {
         jobs: Arc::new(nocterm_session::testing::ScriptedCommandJobsFactory::default()),
@@ -138,42 +191,14 @@ fn fixture_with_width(
         metadata: Arc::new(nocterm_ai::testing::ScriptedChatMetadata::default()),
     };
     let repository = Arc::new(nocterm_ai::testing::InMemoryAgentRepository::default());
-    let (commands, bridge, connector, events, sender, rejection_sender) = {
-        let commands = Arc::new(Commands::default());
-        let (events, rx) = async_channel::bounded(256);
-        let (sender, calls) = async_channel::bounded(16);
-        let (rejection_sender, rejections) = async_channel::bounded(16);
-        let bridge = Arc::new(Bridge {
-            next: AtomicU64::new(1),
-            revoked: Default::default(),
-            offers: Default::default(),
-            stops: AtomicUsize::new(0),
-            calls,
-            rejections,
-        });
-        let connector = Arc::new(Connector {
-            distinct_process_handles: AtomicBool::new(false),
-            commands: commands.clone(),
-            events: rx,
-            connects: AtomicUsize::new(0),
-            roots: Default::default(),
-            event_senders: Default::default(),
-            info: Mutex::new(AgentInfo {
-                name: "Fake".into(),
-                version: "1".into(),
-                capabilities: Default::default(),
-                auth_methods: vec![AuthMethod::agent("sign-in", "Account")],
-            }),
-        });
-        (
-            commands,
-            bridge,
-            connector,
-            events,
-            sender,
-            rejection_sender,
-        )
-    };
+    let FixturePorts {
+        commands,
+        bridge,
+        connector,
+        events,
+        calls: sender,
+        rejections: rejection_sender,
+    } = fixture_ports();
     let access = Access::new(None, Rc::default());
     let (handle, workspace, panel, terminal, ready, shutdown, layout, installed) =
         cx.update(|cx| {
@@ -188,24 +213,13 @@ fn fixture_with_width(
             let shutdown = nocterm_store::ShutdownCoordinator::default();
             let layout = nocterm_ui::LayoutMemory::init(None, &shutdown, cx);
             let (installed, registration) = crate::init(
-                AgentServices {
-                    command_jobs: directory.jobs.clone(),
-                    transfers: directory.transfers.clone(),
-                    catalog: nocterm_agent_providers::catalog(),
-                    metadata: directory.metadata.clone(),
-                    terminal_auth: None,
-                    private_dirs: Vec::new(),
-                    shared_dirs: Vec::new(),
-                    connector: connector.clone(),
-                    bridge: bridge.clone(),
-                    storage: runtime::AgentStorage::prepared(
-                        repository.clone(),
-                        repository.clone(),
-                        Ok(Default::default()),
-                    ),
+                services_for(
+                    &directory,
+                    connector.clone(),
+                    bridge.clone(),
+                    &repository,
                     workdir_resolver,
-                    workdir: directory.path().join("work"),
-                },
+                ),
                 images,
                 layout.clone(),
                 &ui,
@@ -214,6 +228,7 @@ fn fixture_with_width(
                 cx,
             );
             registration.unwrap();
+            let installed = installed.with_private_history(private);
             installed
                 .runtime()
                 .inject_events(connector.events.clone(), cx);
@@ -246,20 +261,36 @@ fn fixture_with_width(
     }
 }
 fn fixture_services(f: &Fixture) -> AgentServices {
+    services_for(
+        &f._directory,
+        f.connector.clone(),
+        f.bridge.clone(),
+        &f.repository,
+        workspace_resolver(),
+    )
+}
+fn services_for(
+    directory: &HostEnvironment,
+    connector: Arc<Connector>,
+    bridge: Arc<Bridge>,
+    repository: &Arc<nocterm_ai::testing::InMemoryAgentRepository>,
+    workdir_resolver: Arc<nocterm_ai::testing::ScriptedWorkdirResolver>,
+) -> AgentServices {
     AgentServices {
-        command_jobs: f._directory.jobs.clone(),
-        transfers: f._directory.transfers.clone(),
+        command_jobs: directory.jobs.clone(),
+        transfers: directory.transfers.clone(),
         catalog: nocterm_agent_providers::catalog(),
-        metadata: f._directory.metadata.clone(),
-        connector: f.connector.clone(),
-        bridge: f.bridge.clone(),
+        metadata: directory.metadata.clone(),
+        connector,
+        bridge,
         storage: runtime::AgentStorage::prepared(
-            f.repository.clone(),
-            f.repository.clone(),
-            Ok(f.repository.state()),
-        ),
-        workdir_resolver: workspace_resolver(),
-        workdir: f._directory.path().join("work"),
+            repository.clone(),
+            repository.clone(),
+            Ok(repository.state()),
+        )
+        .with_workspace_erase(repository.clone()),
+        workdir_resolver,
+        workdir: directory.path().join("work"),
         terminal_auth: None,
         private_dirs: Vec::new(),
         shared_dirs: Vec::new(),
@@ -289,7 +320,11 @@ fn open_host(
             let owner = cx.entity().downgrade();
             let source = workspace.general_surface_source(cx);
             let view = cx.new(|cx| {
-                AgentPanel::new(directory.host(owner, installed.clone(), source), window, cx)
+                AgentPanel::new(
+                    directory.host(owner, installed.clone(), source, cx),
+                    window,
+                    cx,
+                )
             });
             host_panel(&mut workspace, &view, window, cx);
             workspace.set_panel_available(&crate::plugin::CHATS.id, true, window, cx);
@@ -317,7 +352,7 @@ fn open_window_panel(
                 let view = cx.new(|cx| {
                     AgentPanel::new(
                         f._directory
-                            .host(owner, f.installation.installed.clone(), source),
+                            .host(owner, f.installation.installed.clone(), source, cx),
                         window,
                         cx,
                     )
@@ -538,6 +573,7 @@ mod tool_sections;
 mod tool_wrappers;
 mod usage_dismissal;
 mod warm_start;
+mod workspace_history;
 
 mod flow;
 

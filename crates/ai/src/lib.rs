@@ -13,7 +13,7 @@
 //! history/favorites files or persistence scheduling; native capabilities and repositories are adapters.
 //! Ports used: none for history codecs. Ports provided: metadata::ChatMetadataSource,
 //! AgentConnector, ToolBridge,
-//! AgentStateRepository, ChatRepository and bounded PreparedChatLoad,
+//! AgentStateRepository, ChatRepository, WorkspaceHistoryErase and bounded PreparedChatLoad,
 //! workspace::WorkdirResolver, sandbox::SandboxProbe and
 //! images::{ImageInspector, ImageThumbnailer}.
 //! Image preflight, encoded admission and preview result bounds are pure; native decoding is injected.

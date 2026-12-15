@@ -1,7 +1,7 @@
 //! Workspace creation and presentation across explicit installed providers.
 //!
 //! Owns: saved and temporary workspace library, three-mode native creation controls, shared
-//! directory-picker consumption, image search/version draft owners, Workspaces settings controls, observed environment
+//! directory-picker consumption, image search/version draft owners, Workspaces settings and private history controls, observed environment
 //! settings with explicit tool changes, explicit Keep/Stop/Delete removal controls,
 //! and one outer Item with inner terminal tabs.
 //! Does not own: sessions, transport I/O, catalog persistence or chat documents.
@@ -24,7 +24,9 @@ mod context;
 mod editor;
 mod environment;
 mod error;
+mod history;
 mod installation;
+pub use history::HistoryPublication;
 mod languages;
 mod location;
 mod opening;
