@@ -308,9 +308,59 @@ impl TabSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.selection.matches(source) {
+        self.request_close(source, &[id], window, cx);
+    }
+
+    fn request_close(
+        &mut self,
+        source: ProjectSurfaceReceipt,
+        ids: &[EntityId],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.selection.matches(source) || ids.is_empty() {
             return;
         }
+        let prompts = self.window.prompts();
+        if self.selection.general()
+            && prompts.settings(cx).workspace
+            && self.tabs().closes_open_project(ids, cx)
+        {
+            use crate::confirmations::CloseScope;
+            let surface = cx.weak_entity();
+            let scope = if ids.len() == 1 {
+                CloseScope::Workspace
+            } else {
+                CloseScope::Tabs
+            };
+            let ids = ids.to_vec();
+            prompts.ask(scope, window, cx, move |window, cx| {
+                let _ = surface.update(cx, |this, cx| {
+                    if this
+                        .selection
+                        .validate_source(source, &this.window, window)
+                        .is_ok()
+                    {
+                        for &id in &ids {
+                            this.close_confirmed(source, id, window, cx);
+                        }
+                    }
+                });
+            });
+            return;
+        }
+        for &id in ids {
+            self.close_confirmed(source, id, window, cx);
+        }
+    }
+
+    fn close_confirmed(
+        &mut self,
+        source: ProjectSurfaceReceipt,
+        id: EntityId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.content.background_contains(id) {
             self.close_background_at(source, id, window, cx);
             return;
@@ -440,9 +490,8 @@ impl TabSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for id in self.tabs().tabs_to_close(id, scope, cx) {
-            self.close_item_by_id(id, window, cx);
-        }
+        let ids = self.tabs().tabs_to_close(id, scope, cx);
+        self.request_close(self.source(), &ids, window, cx);
     }
     pub(crate) fn split_item(
         &mut self,
@@ -462,9 +511,8 @@ impl TabSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for id in self.tabs().tab_group_items(id) {
-            self.close_item_by_id(id, window, cx);
-        }
+        let ids = self.tabs().tab_group_items(id);
+        self.request_close(self.source(), &ids, window, cx);
     }
 
     pub(crate) fn close_local_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {

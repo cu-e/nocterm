@@ -59,6 +59,29 @@ impl TabEntry {
         self.session = session;
         self.dock_item.update(cx, |_, cx| cx.notify());
     }
+    pub(super) fn has_open_session(&self, cx: &App) -> bool {
+        if let Some(project) = &self.project {
+            return project
+                .surface()
+                .engine()
+                .read(cx)
+                .content()
+                .has_open_sessions(cx);
+        }
+        // Local terminals deliberately have no remote SessionContext. The terminal
+        // state also distinguishes a disconnected tab from a connection in progress.
+        self.handle
+            .terminal_capabilities(cx)
+            .and_then(|terminal| terminal.state().info(cx))
+            .map_or_else(
+                || {
+                    self.session
+                        .as_ref()
+                        .is_some_and(|session| session.connected)
+                },
+                |info| info.status != crate::TerminalStatus::Closed,
+            )
+    }
     pub(super) fn close(self, window: &mut Window, cx: &mut App) {
         self.detach().handle.close(window, cx);
     }
@@ -187,6 +210,23 @@ impl Tabs {
     }
     pub(super) fn active_handle(&self) -> Option<Rc<dyn ItemHandle>> {
         self.active_entry().map(|entry| entry.handle.clone())
+    }
+    pub(super) fn has_open_sessions(&self, cx: &App) -> bool {
+        self.entries.iter().any(|entry| entry.has_open_session(cx))
+    }
+    pub(super) fn closes_open_project(&self, ids: &[EntityId], cx: &App) -> bool {
+        if let [id] = ids {
+            return self
+                .entry(*id)
+                .is_some_and(|entry| entry.project.is_some() && entry.has_open_session(cx));
+        }
+        let targets = ids
+            .iter()
+            .copied()
+            .collect::<std::collections::HashSet<_>>();
+        self.entries.iter().any(|entry| {
+            entry.project.is_some() && targets.contains(&entry.id()) && entry.has_open_session(cx)
+        })
     }
     pub(super) fn active_project(&self) -> Option<crate::ProjectSurface> {
         self.active_entry()?
