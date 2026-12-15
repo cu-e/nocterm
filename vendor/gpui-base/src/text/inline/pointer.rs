@@ -57,8 +57,9 @@ impl InlinePointer<'_> {
 
         // link cursor pointer
         let hovered_link = has_links
-            .then(|| link_range_for_position(text_layout, links, window.mouse_position()))
-            .flatten();
+            .then(|| link_for_position(text_layout, links, window.mouse_position()))
+            .flatten()
+            .map(|(range, _)| range.clone());
         if hovered_link.is_some() {
             window.set_cursor_style(CursorStyle::PointingHand, hitbox);
         }
@@ -144,6 +145,23 @@ impl InlinePointer<'_> {
         // between links, so the link cursor follows it. Hovering plain text
         // changes nothing painted.
         if has_links {
+            let observer = text_view_state
+                .as_ref()
+                .and_then(|state| state.read(cx).link_hit_observer.clone());
+            if let Some(observer) = observer.clone() {
+                let hitbox = hitbox.clone();
+                let text_layout = text_layout.clone();
+                let links = links.clone();
+                window.on_mouse_event(move |event: &MouseDownEvent, phase, window, _| {
+                    if phase.bubble()
+                        && hitbox.is_hovered(window)
+                        && let Some((_, link)) =
+                            link_for_position(&text_layout, &links, event.position)
+                    {
+                        observer(&link.url, Some(event.button));
+                    }
+                });
+            }
             window.on_mouse_event({
                 let hitbox = hitbox.clone();
                 let text_layout = text_layout.clone();
@@ -154,7 +172,11 @@ impl InlinePointer<'_> {
                         return;
                     }
 
-                    let updated = link_range_for_position(&text_layout, &links, event.position);
+                    let hit = link_for_position(&text_layout, &links, event.position);
+                    if let (Some(observer), Some((_, link))) = (&observer, hit) {
+                        observer(&link.url, None);
+                    }
+                    let updated = hit.map(|(range, _)| range.clone());
                     if hovered_link != updated {
                         hovered_link = updated;
                         cx.notify(current_view);
@@ -183,7 +205,8 @@ impl InlinePointer<'_> {
                         return;
                     }
 
-                    if let Some(link) = link_for_position(&text_layout, &links, event.position) {
+                    if let Some((_, link)) = link_for_position(&text_layout, &links, event.position)
+                    {
                         TextSelection::end(window, cx);
                         cx.stop_propagation();
                         let click = ClickEvent::Mouse(MouseClickEvent {
@@ -196,7 +219,7 @@ impl InlinePointer<'_> {
                             },
                             up: event.clone(),
                         });
-                        handle_link_click(&link_click_handler, link.url, click, window, cx);
+                        handle_link_click(&link_click_handler, link.url.clone(), click, window, cx);
                     }
                 }
             });
@@ -205,30 +228,11 @@ impl InlinePointer<'_> {
 }
 
 /// Get link at given mouse position.
-fn link_for_position(
+fn link_for_position<'a>(
     layout: &TextLayout,
-    links: &[(Range<usize>, LinkMark)],
+    links: &'a [(Range<usize>, LinkMark)],
     position: Point<Pixels>,
-) -> Option<LinkMark> {
+) -> Option<&'a (Range<usize>, LinkMark)> {
     let offset = layout.index_for_position(position).ok()?;
-    for (range, link) in links.iter() {
-        if range.contains(&offset) {
-            return Some(link.clone());
-        }
-    }
-
-    None
-}
-
-/// Get the range of the link at given mouse position.
-fn link_range_for_position(
-    layout: &TextLayout,
-    links: &[(Range<usize>, LinkMark)],
-    position: Point<Pixels>,
-) -> Option<Range<usize>> {
-    let offset = layout.index_for_position(position).ok()?;
-    links
-        .iter()
-        .find(|(range, _)| range.contains(&offset))
-        .map(|(range, _)| range.clone())
+    links.iter().find(|(range, _)| range.contains(&offset))
 }

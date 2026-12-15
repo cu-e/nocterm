@@ -1,3 +1,4 @@
+// Nocterm modifications, licensed under the upstream Apache-2.0 license.
 use futures::Stream as _;
 #[cfg(not(target_family = "wasm"))]
 use std::time::Instant;
@@ -93,6 +94,8 @@ pub(super) struct LineSpan {
     pub(super) line_height: Pixels,
 }
 
+type LinkHitObserver = dyn Fn(&SharedString, Option<gpui::MouseButton>);
+
 /// The state of a TextView.
 pub struct TextViewState {
     entity_id: EntityId,
@@ -117,6 +120,7 @@ pub struct TextViewState {
     pub(super) table_actions: Option<std::sync::Arc<TableActionsFn>>,
     pub(super) image_source: Option<std::sync::Arc<super::text_view::ImageSourceFn>>,
     pub(super) link_click_handler: Option<std::sync::Arc<LinkClickHandlerFn>>,
+    pub(super) link_hit_observer: Option<std::rc::Rc<LinkHitObserver>>,
     pub(super) markdown_extensions: Arc<MarkdownExtensions>,
 
     pub(super) is_selecting: bool,
@@ -161,6 +165,17 @@ impl TextViewState {
     /// Create a Markdown TextViewState.
     pub fn markdown(text: &str, cx: &mut Context<Self>) -> Self {
         Self::new(TextViewFormat::Markdown, text, cx)
+    }
+
+    /// Observe hits on inline links before a parent handles the same pointer
+    /// event. The button is None on motion and Some on mouse down. Misses do
+    /// not call the observer. This leaves selection and link clicks unchanged.
+    pub fn on_link_hit(
+        mut self,
+        observer: impl Fn(&SharedString, Option<gpui::MouseButton>) + 'static,
+    ) -> Self {
+        self.link_hit_observer = Some(std::rc::Rc::new(observer));
+        self
     }
 
     /// Create a HTML TextViewState.
@@ -254,6 +269,7 @@ impl TextViewState {
             code_block_highlighter: None,
             table_actions: None,
             link_click_handler: None,
+            link_hit_observer: None,
             image_source: None,
             markdown_extensions: Arc::default(),
             is_selecting: false,

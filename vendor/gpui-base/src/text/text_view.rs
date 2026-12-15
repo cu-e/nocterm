@@ -2513,6 +2513,37 @@ mod tests {
     }
 
     #[gpui::test]
+    fn inline_link_hit_reports_motion_and_press_without_activating(cx: &mut TestAppContext) {
+        let hits = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let captured = hits.clone();
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(move |_, cx| TextViewTestRoot {
+            text_view: cx.new(|cx| {
+                TextViewState::markdown("[label](https://example.com) plain", cx).on_link_hit(
+                    move |url, button| captured.borrow_mut().push((url.clone(), button)),
+                )
+            }),
+        });
+        let cx: &mut VisualTestContext = cx;
+        let link = point(px(10.), px(10.));
+        cx.simulate_mouse_move(link, None, Modifiers::default());
+        cx.simulate_mouse_down(link, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_up(link, MouseButton::Right, Modifiers::default());
+        cx.simulate_mouse_move(point(px(80.), px(10.)), None, Modifiers::default());
+        assert_eq!(
+            *hits.borrow(),
+            vec![
+                (SharedString::from("https://example.com"), None),
+                (
+                    SharedString::from("https://example.com"),
+                    Some(MouseButton::Right)
+                ),
+            ]
+        );
+        assert_eq!(cx.opened_url(), None);
+    }
+
+    #[gpui::test]
     fn right_click_does_not_open_url_without_handler(cx: &mut TestAppContext) {
         cx.update(crate::init);
         let (_, cx) =

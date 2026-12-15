@@ -159,3 +159,9 @@ screen coordinates. Their groups reject a foreign panel before resolving a
 split preview or emitting a drop, while drags between regions of one area
 keep their existing behavior. Remove this patch when upstream scopes panel
 drag feedback and drops to their owning dock.
+
+TextViewState::on_link_hit lets transcript menus and destination previews use
+the same inline link ranges, clipping and shaped text as normal link clicks.
+It reports pointer motion and mouse-down hits before ancestor event handlers.
+Only opted-in states install a press observer. Remove this patch when upstream
+exposes equivalent pointer hit testing for rendered links.
