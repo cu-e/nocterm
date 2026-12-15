@@ -1,5 +1,98 @@
 //! Native inner gestures cannot mutate either outer or sibling topology.
 use super::*;
+use gpui_kit::{
+    InputEvent as _, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    component::ActiveTheme as _, point,
+};
+
+#[gpui_kit::test]
+fn dragging_between_inner_tabs_only_previews_a_split_after_entering_the_terminal(
+    cx: &mut TestAppContext,
+) {
+    let nested = three_inner(cx);
+    cx.run_until_parked();
+    cx.update_window(nested.window, |_, window, cx| {
+        cx.set_reduce_motion(true);
+        window.render_frame(cx);
+        let title = |index: usize| ("tab-title", nested.terminals[index].entity_id().as_u64());
+        let origin = window.find(title(0)).bounds().center();
+        let other_tab = window.find(title(1)).bounds().center();
+        let content = window
+            .within("project-terminal-pane")
+            .find("tab-group-content")
+            .bounds();
+        let split = point(content.right() - px(16.), content.center().y);
+        window.hover(title(0), cx);
+        window.dispatch_event(
+            MouseDownEvent {
+                button: MouseButton::Left,
+                position: origin,
+                modifiers: Default::default(),
+                click_count: 1,
+                first_mouse: false,
+            }
+            .to_platform_input(),
+            cx,
+        );
+        window.render_frame(cx);
+        let threshold = origin + point(px(16.), px(0.));
+        for position in [threshold, other_tab, split, other_tab, split] {
+            move_drag(window, position, cx);
+            assert_eq!(
+                split_previews(window, content.center().y, cx),
+                usize::from(position == split),
+                "split previews at {position:?}"
+            );
+        }
+        window.dispatch_event(
+            MouseUpEvent {
+                button: MouseButton::Left,
+                position: split,
+                modifiers: Default::default(),
+                click_count: 1,
+            }
+            .to_platform_input(),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(nested.surface.panes(DockPlacement::Center, cx).len(), 2);
+        assert_eq!(
+            nested
+                .workspace
+                .read(cx)
+                .tab_panes(DockPlacement::Center, cx)
+                .len(),
+            1
+        );
+    });
+}
+
+fn move_drag(window: &mut Window, position: gpui_kit::Point<gpui_kit::Pixels>, cx: &mut App) {
+    window.dispatch_event(
+        MouseMoveEvent {
+            position,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Default::default(),
+        }
+        .to_platform_input(),
+        cx,
+    );
+    window.render_frame(cx);
+    assert!(cx.has_active_drag());
+}
+
+fn split_previews(window: &Window, middle: gpui_kit::Pixels, cx: &App) -> usize {
+    let middle = middle.scale(window.scale_factor());
+    let fill = cx.theme().tokens.drop_target.background;
+    window
+        .painted_quads()
+        .into_iter()
+        .filter(|quad| quad.background == fill && quad.bounds.bottom() > middle)
+        .count()
+}
 
 #[gpui_kit::test]
 fn inner_native_reorder_split_and_close_leave_the_outer_connection_bar_intact(

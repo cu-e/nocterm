@@ -18,10 +18,33 @@ pub(crate) fn root(target: &ProjectTarget) -> Option<RootPath> {
     }
 }
 pub(crate) fn label(target: &ProjectTarget) -> String {
-    root(target)
-        .map(|root| root.as_str().to_owned())
-        .unwrap_or_else(|| match target {
-            ProjectTarget::Provider { provider, .. } => provider.to_string(),
-            ProjectTarget::HostFolder { .. } => "Workspace".to_owned(),
-        })
+    path_caption(target).0
+}
+pub(crate) fn path_caption(target: &ProjectTarget) -> (String, bool) {
+    if let Some(root) = root(target) {
+        return (root.into(), true);
+    }
+    let unavailable = match target {
+        ProjectTarget::Provider { provider, .. } => provider.to_string(),
+        ProjectTarget::HostFolder { .. } => "Workspace".to_owned(),
+    };
+    (unavailable, false)
+}
+
+/// Replace only the editable part of a captured location. Unknown provider
+/// references survive metadata edits unchanged and have no inline editor.
+pub(crate) fn edit_root(
+    target: &ProjectTarget,
+    value: String,
+) -> Result<ProjectTarget, crate::ProjectOpenError> {
+    Ok(match target {
+        ProjectTarget::HostFolder { host, .. } => ProjectTarget::HostFolder {
+            host: host.clone(),
+            root: RootPath::parse(value)?,
+        },
+        ProjectTarget::Provider { .. } => match ContainerLocation::from_target(target) {
+            Ok(location) => location.with_root(RootPath::parse(value)?).to_target()?,
+            Err(_) => target.clone(),
+        },
+    })
 }

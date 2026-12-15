@@ -310,12 +310,17 @@ impl Panel for DockItem {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
-        let selection = self.selection(cx);
-        self.local.then(|| {
+        let local = self.local;
+        (local || self.source.context() != nocterm_project_model::ContextId::General).then(|| {
+            let selection = self.selection(cx);
             let origin = self.header_click_origin.clone();
             let id = self.item.item_id();
             div()
-                .id("local-terminal-free-header")
+                .id(if local {
+                    "local-terminal-free-header"
+                } else {
+                    "project-terminal-free-header"
+                })
                 .test_support()
                 .size_full()
                 .on_mouse_down(gpui_kit::MouseButton::Left, {
@@ -349,7 +354,11 @@ impl Panel for DockItem {
                                 if selection.is_some_and(|selection| {
                                     workspace.accepts_context_selection(selection, cx)
                                 }) {
-                                    workspace.new_local_terminal_from(id, window, cx);
+                                    if local {
+                                        workspace.new_local_terminal_from(id, window, cx);
+                                    } else {
+                                        workspace.new_project_terminal(Some(id), window, cx);
+                                    }
                                 }
                             });
                         }

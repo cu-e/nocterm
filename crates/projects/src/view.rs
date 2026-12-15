@@ -1,5 +1,6 @@
 //! One outer Item owns presentation of its original inner dock.
 mod lifetime;
+mod path_editor;
 pub(crate) use lifetime::ProjectLifetime;
 
 use crate::{Installed, ProjectOpenError};
@@ -23,6 +24,7 @@ use nocterm_workspace::{
     ProjectSurfaceEvent, TabState, Workspace,
 };
 use nocterm_workspace_ports::ProjectParentDescriptor;
+use path_editor::PathEditor;
 
 pub(crate) struct ProjectPresentation {
     definition: ProjectDefinition,
@@ -41,8 +43,21 @@ impl ProjectPresentation {
             parent_item,
         }
     }
-    fn caption(&self, icon: Option<gpui_kit::ImageSource>, cx: &App) -> impl IntoElement + use<> {
+    fn caption(
+        &self,
+        icon: Option<gpui_kit::ImageSource>,
+        path: gpui_kit::AnyElement,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme();
+        let server = self
+            .parent
+            .as_ref()
+            .map(|parent| parent.title().clone())
+            .unwrap_or_else(|| match self.definition.target() {
+                ProjectTarget::Provider { provider, .. } => provider.to_string().into(),
+                ProjectTarget::HostFolder { .. } => "Workspace".into(),
+            });
         h_flex()
             .gap_2()
             .flex_1()
@@ -64,44 +79,13 @@ impl ProjectPresentation {
                 div()
                     .id("project-server")
                     .test_support()
-                    .aria_label(
-                        self.parent
-                            .as_ref()
-                            .map(|parent| parent.title().clone())
-                            .unwrap_or_else(|| match self.definition.target() {
-                                ProjectTarget::Provider { provider, .. } => {
-                                    provider.to_string().into()
-                                }
-                                ProjectTarget::HostFolder { .. } => "Workspace".into(),
-                            }),
-                    )
+                    .aria_label(server.clone())
                     .text_xs()
                     .max_w_48()
                     .truncate()
-                    .child(
-                        self.parent
-                            .as_ref()
-                            .map(|parent| parent.title().clone())
-                            .unwrap_or_else(|| match self.definition.target() {
-                                ProjectTarget::Provider { provider, .. } => {
-                                    provider.to_string().into()
-                                }
-                                ProjectTarget::HostFolder { .. } => "Workspace".into(),
-                            }),
-                    ),
+                    .child(server),
             )
-            .child(
-                div()
-                    .id("project-path")
-                    .test_support()
-                    .aria_label(crate::location::label(self.definition.target()))
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(crate::location::label(self.definition.target())),
-            )
+            .child(path)
     }
 }
 
@@ -111,6 +95,7 @@ pub struct ProjectView {
     lifetime: ProjectLifetime,
     surface: ProjectSurface,
     workspace: WeakEntity<Workspace>,
+    path_editor: Option<(gpui_kit::Entity<PathEditor>, Subscription)>,
     _subscriptions: Vec<Subscription>,
 }
 impl ProjectView {
@@ -136,6 +121,7 @@ impl ProjectView {
             lifetime,
             surface,
             workspace,
+            path_editor: None,
             _subscriptions: subscriptions,
         }
     }
@@ -426,6 +412,58 @@ impl ProjectView {
             cx.notify();
         }
     }
+    fn edit_path(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let definition = &self.presentation.definition;
+        if self.path_editor.is_some() {
+            return;
+        }
+        let Some(root) = crate::location::root(definition.target()) else {
+            return;
+        };
+        let editor = cx.new(|cx| {
+            PathEditor::new(
+                definition.clone(),
+                root,
+                self.installed.model().clone(),
+                window,
+                cx,
+            )
+        });
+        let finished = cx.subscribe_in(
+            &editor,
+            window,
+            |this, editor, _: &path_editor::Finished, window, cx| {
+                if editor.read(cx).focused(window, cx) {
+                    window.focus(&this.surface.focus_handle(cx), cx);
+                }
+                this.path_editor = None;
+                cx.notify();
+            },
+        );
+        self.path_editor = Some((editor, finished));
+        cx.notify();
+    }
+    fn path(&self, cx: &Context<Self>) -> gpui_kit::AnyElement {
+        let slot = h_flex().flex_1().min_w_0().h_5();
+        if let Some((editor, _)) = &self.path_editor {
+            return slot.child(editor.clone()).into_any_element();
+        }
+        let (label, editable) =
+            crate::location::path_caption(self.presentation.definition.target());
+        let label = SharedString::from(label);
+        slot.id("project-path")
+            .test_support()
+            .aria_label(label.clone())
+            .text_xs()
+            .text_color(cx.theme().muted_foreground)
+            .when(editable, |path| {
+                path.cursor_text()
+                    .hover(|style| style.text_color(cx.theme().foreground))
+                    .on_click(cx.listener(|this, _, window, cx| this.edit_path(window, cx)))
+            })
+            .child(div().min_w_0().truncate().child(label))
+            .into_any_element()
+    }
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let parent_open = self.presentation.parent_item.is_some_and(|id| {
@@ -449,7 +487,7 @@ impl ProjectView {
             .gap_2()
             .border_b_1()
             .border_color(theme.border)
-            .child(self.presentation.caption(icon, cx))
+            .child(self.presentation.caption(icon, self.path(cx), cx))
             .when(
                 self.installed.model().is_temporary(self.project(), cx),
                 |header| {
@@ -485,6 +523,21 @@ impl ProjectView {
                         .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx))),
                 )
             })
+            .child(
+                Button::new("project-settings")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Settings)
+                    .tooltip("Workspace settings")
+                    .on_click(cx.listener(|_, _, window, cx| {
+                        window.dispatch_action(
+                            Box::new(nocterm_workspace::EditWorkspaceFromTab {
+                                item: cx.entity_id(),
+                            }),
+                            cx,
+                        );
+                    })),
+            )
     }
     fn leave(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Some(workspace), Some(parent)) =
@@ -517,6 +570,7 @@ impl Item for ProjectView {
         }
     }
     fn on_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.path_editor = None;
         self.surface.close(window, cx);
         self.lifetime.close(&self.installed, cx);
     }

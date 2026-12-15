@@ -129,6 +129,8 @@ pub(super) struct Tabs {
     last_command_id: Option<EntityId>,
     topology: topology::DockTopology,
     local: local::LocalDockState,
+    /// Both presses must land beside the same tab, even across a header redraw.
+    header_origin: Rc<Cell<Option<EntityId>>>,
 }
 impl Tabs {
     pub(super) fn new(topology: topology::DockTopology) -> Self {
@@ -140,6 +142,7 @@ impl Tabs {
             last_command_id: None,
             topology,
             local: Default::default(),
+            header_origin: Rc::default(),
         }
     }
     fn entry(&self, id: EntityId) -> Option<&TabEntry> {
@@ -223,7 +226,7 @@ impl Tabs {
         self.item_location(self.active_central_id?, cx)
     }
     pub(super) fn header_origin(&self) -> Rc<Cell<Option<EntityId>>> {
-        self.local.header_origin()
+        self.header_origin.clone()
     }
     pub(super) fn dock_view(&self) -> AnyView {
         self.topology.view()
