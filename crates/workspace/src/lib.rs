@@ -37,7 +37,8 @@
 //! plus separate state, text,
 //! input, live-command, execution, prompt, reconnect, user-paste and connection-filesystem ports, plus
 //! the optional consumer-named ConnectionFactSession original-session receipt.
-//! Settings section: owns `[clock]` (`ClockSettings`); reads `[layouts]` (owned by
+//! Settings section: owns `[clock]` (`ClockSettings`) and `[confirmations]` (close warnings),
+//! reads `[layouts]` (owned by
 //! `nocterm-window-layout`) and `[plugins]` (owned by `nocterm-plugin-enablement`) through the
 //! injected settings handle; a table that does not read is never overwritten. Globals: none.
 //! Host resolution uses an explicitly supplied optional local executor; it owns no runner.
@@ -75,6 +76,7 @@
 mod actions;
 pub mod clock;
 pub mod command_palette;
+pub mod confirmations;
 mod connection_directory;
 mod context_ports;
 pub use context_ports::{ChatConnectionOpen, ChatConnectionOpenError};

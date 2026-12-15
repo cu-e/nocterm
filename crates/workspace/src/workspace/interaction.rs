@@ -9,6 +9,30 @@ use nocterm_ui::notice;
 use nocterm_window_layout::PresetId;
 use panel_groups::{PanelFocus, PanelTransition};
 impl Workspace {
+    /// A native close request must be vetoed until the user accepts.
+    pub fn should_close_window(&self, window: &mut Window, cx: &mut App) -> bool {
+        if !self.needs_close_confirmation(cx) {
+            return true;
+        }
+        self.surfaces.window().prompts().ask(
+            crate::confirmations::CloseScope::Window,
+            window,
+            cx,
+            |window, _| window.remove_window(),
+        );
+        false
+    }
+
+    /// The application has found an open session in one of its windows.
+    pub fn confirm_quit(&self, window: &mut Window, cx: &mut App, quit: fn(&App)) {
+        self.surfaces.window().prompts().ask(
+            crate::confirmations::CloseScope::Application,
+            window,
+            cx,
+            move |_, cx| quit(cx),
+        );
+    }
+
     pub fn activate_item_by_id(
         &mut self,
         id: EntityId,

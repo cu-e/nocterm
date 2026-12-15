@@ -121,6 +121,11 @@ by asking the workspace; `SwitchLayout` and `TogglePanel` carry an id and are se
 by the menu. `src/shell_setup/reference.rs` renders the application catalog for the
 golden test of `docs/reference/plugins.md`.
 
+Closing a window through the menu, title bar or platform uses the same workspace
+confirmation. The Quit action checks every workspace window after dispatch and
+shows one confirmation in the active window if any open sessions need it.
+Closing the last window still triggers normal shutdown.
+
 ## User plugin start
 
 `UserPluginMode` (`Installed`, `SafeMode`, `Dev(file)`) is chosen by `src/plugin_command.rs`

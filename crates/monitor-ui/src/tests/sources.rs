@@ -361,6 +361,9 @@ fn closing_the_selected_container_restores_general_monitoring_and_cancels_its_wa
                 cx,
             );
         });
+        use gpui_kit::test::TestWindowExt as _;
+        window.render_frame(cx);
+        window.click("confirm-session-close", cx);
     })
     .unwrap();
     cx.run_until_parked();

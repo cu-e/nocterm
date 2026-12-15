@@ -252,6 +252,7 @@ fn definition(host: HostLocator) -> ProjectDefinition {
         id: ProjectId::from_bytes([1; 16]),
         name: "Test workspace".into(),
         ai_description: String::new(),
+        private_chat_history: None,
         target: nocterm_project_model::ProjectTarget::HostFolder {
             host,
             root: RootPath::parse("/home/test/project").unwrap(),

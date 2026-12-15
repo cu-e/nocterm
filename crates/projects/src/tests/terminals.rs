@@ -403,6 +403,10 @@ fn closing_and_immediately_reopening_replaces_the_surface_and_starts_one_termina
     cx.update_window(f.rig.window, |_, window, cx| {
         f.rig.workspace.update(cx, |workspace, cx| {
             workspace.close_item(1, window, cx);
+        });
+        window.render_frame(cx);
+        window.click("confirm-session-close", cx);
+        f.rig.workspace.update(cx, |workspace, cx| {
             f.rig
                 .installed
                 .open(definition(1).id(), workspace, window, cx)

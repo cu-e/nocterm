@@ -371,6 +371,11 @@ impl Chrome {
     ) -> impl IntoElement {
         let cards = FloatingCards::get(cx);
         TitleBar::new()
+            .on_close_window(cx.listener(|workspace, _, window, cx| {
+                if workspace.should_close_window(window, cx) {
+                    window.remove_window();
+                }
+            }))
             // On the canvas, the title bar is part of the backdrop.
             .when_some(cards, |bar, cards| bar.bg(cards.canvas).border_b_0())
             .child(

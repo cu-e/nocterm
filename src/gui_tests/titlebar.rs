@@ -274,6 +274,8 @@ fn titlebar_close_window_retires_connected_session_and_releases_its_models(
     })
     .unwrap();
     cx.run_until_parked();
+    assert!(driver.closed().now_or_never().is_none());
+    confirm_window_close(handle, cx);
     cx.update(|cx| {
         assert!(cx.windows().is_empty());
         assert!(
@@ -289,6 +291,103 @@ fn titlebar_close_window_retires_connected_session_and_releases_its_models(
         driver.closed().now_or_never().is_some(),
         "closing the window must retire the connected session"
     );
+}
+
+fn confirm_window_close(handle: AnyWindowHandle, cx: &mut TestAppContext) {
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("confirm-session-close", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn native_close_protects_a_hidden_local_shell_but_ignores_ended_tabs(cx: &mut TestAppContext) {
+    let (handle, workspace, _, transport) = fixture_with_theme_option(cx, false, None, true);
+    emit(
+        cx,
+        &transport,
+        0,
+        Event::Closed(CloseReason::Exited(Some(0))),
+    );
+    let native_close = |cx: &mut TestAppContext| {
+        gpui_kit::VisualTestContext::from_window(handle, cx).simulate_close()
+    };
+    assert!(native_close(cx));
+    let toggle = |cx: &mut TestAppContext| {
+        cx.update_window(handle, |_, window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                workspace.toggle_local_terminal(window, cx)
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    toggle(cx);
+    emit(cx, &transport, 1, Event::Connected);
+    toggle(cx);
+    cx.update(|cx| assert!(!workspace.read(cx).local_terminal_is_visible(cx)));
+    assert!(!native_close(cx));
+    assert!(!native_close(cx));
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("cancel-session-close", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("cancel-session-close").is_none());
+    })
+    .unwrap();
+    assert!(
+        transport.drivers.lock().unwrap()[1]
+            .closed()
+            .now_or_never()
+            .is_none()
+    );
+}
+
+#[gpui_kit::test]
+fn quit_checks_sessions_outside_the_active_window(cx: &mut TestAppContext) {
+    let (first, workspace, _, _) = fixture(cx);
+    cx.update_window(first, |_, window, cx| {
+        window.dispatch_action(Box::new(nocterm_workspace::NewWindow), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let second = other_window(cx, first);
+    cx.update_window(second, |_, window, cx| {
+        window.activate_window();
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(nocterm_workspace::Quit), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(second, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("confirm-session-close").label(), Some("Quit"));
+        window.click("cancel-session-close", cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert!(workspace.read(cx).active_session(cx).unwrap().connected));
+}
+
+#[gpui_kit::test]
+fn turning_off_application_warnings_bypasses_the_window_prompt(cx: &mut TestAppContext) {
+    let (handle, _, _, _, _, settings) = fixture_with_settings(cx, false, None, false, None);
+    cx.update(|cx| {
+        settings.update::<nocterm_workspace::confirmations::CloseSettings>(cx, |settings| {
+            settings.application = false
+        })
+    })
+    .now_or_never()
+    .unwrap()
+    .unwrap();
+    cx.update_window(handle, |_, window, cx| {
+        window.dispatch_action(Box::new(nocterm_workspace::CloseWindow), cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert!(cx.windows().is_empty()));
 }
 
 /// The id of the layout the window shows.
@@ -342,6 +441,7 @@ fn new_windows_and_surviving_windows_share_the_bootstrapped_layout(cx: &mut Test
     })
     .unwrap();
     cx.run_until_parked();
+    confirm_window_close(first, cx);
     let first_workspace = workspace.downgrade();
     drop(workspace);
     cx.update(|_| {
@@ -382,6 +482,7 @@ fn surviving_and_new_windows_keep_the_installed_session_factory(cx: &mut TestApp
     })
     .unwrap();
     cx.run_until_parked();
+    confirm_window_close(first, cx);
     cx.update_window(second, |_, window, cx| {
         let workspace = window_workspace(window, cx);
         workspace.update(cx, |workspace, cx| {

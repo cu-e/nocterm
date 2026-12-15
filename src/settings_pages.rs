@@ -262,6 +262,9 @@ pub(crate) fn guest_pages(
     pages.extend(
         hubs.map(|hubs| SettingsPageRegistration::lazy(nocterm_hubs_ui::settings_page(hubs))),
     );
+    pages.push(SettingsPageRegistration::lazy(
+        nocterm_workspace::confirmations::settings_page(),
+    ));
     pages.push(SettingsPageRegistration::lazy(plugins_page));
     GuestPages::new(pages, plugins)
 }

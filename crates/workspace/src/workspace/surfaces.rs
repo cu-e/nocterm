@@ -9,9 +9,22 @@ pub(super) struct WindowSurfaces {
     source: Cell<ProjectSurfaceReceipt>,
 }
 impl WindowSurfaces {
-    pub(super) fn new(window: &mut Window, cx: &mut Context<Workspace>) -> Self {
+    pub(super) fn new(
+        settings: nocterm_store::SettingsHandle,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Self {
+        let workspace = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    workspace.should_close_window(window, cx)
+                })
+                .unwrap_or(true)
+        });
         let owner = ContextWindowReceipt::new(cx.entity_id(), window);
-        let scope = surface::window::SurfaceWindow::new(owner);
+        let prompts = crate::confirmations::ClosePrompts::new(settings, cx);
+        let scope = surface::window::SurfaceWindow::new(owner, prompts);
         let outer = cx.new(|cx| {
             TabSurface::new(
                 scope.clone(),

@@ -342,3 +342,23 @@ fn newer_validation_error_survives_an_older_physical_success(cx: &mut TestAppCon
     .unwrap();
     assert_eq!(f.writes.lock().unwrap().len(), 2);
 }
+
+#[gpui_kit::test]
+fn close_warnings_are_enabled_by_default_and_saved_independently(cx: &mut TestAppContext) {
+    use nocterm_workspace::confirmations::CloseSettings;
+    let (handle, _, settings) = open(cx);
+    cx.update_window(handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.within("settings-pages").click(9usize, cx);
+        window.render_frame(cx);
+        let saved = |cx: &App| *settings.setting::<CloseSettings>(cx);
+        assert!(saved(cx).workspace && saved(cx).application);
+        window.click("confirmations.workspace", cx);
+        window.render_frame(cx);
+        assert!(!saved(cx).workspace && saved(cx).application);
+        window.click("confirmations.application", cx);
+        window.render_frame(cx);
+        assert!(!saved(cx).workspace && !saved(cx).application);
+    })
+    .unwrap();
+}
