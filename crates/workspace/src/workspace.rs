@@ -272,7 +272,7 @@ impl Workspace {
                 let _ = workspace.update(cx, |this, cx| this.layout_settings_changed(window, cx));
             });
         });
-        let surfaces = surfaces::WindowSurfaces::new(window, cx);
+        let surfaces = surfaces::WindowSurfaces::new(settings.clone(), window, cx);
         let top_toolbars = surfaces.window().top_toolbars();
         let mut this = Self {
             focus_handle: cx.focus_handle(),

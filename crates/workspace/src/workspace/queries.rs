@@ -3,6 +3,18 @@ use super::*;
 use gpui_kit::component::dock::{DockAreaState, NodeId};
 use nocterm_plugin_model::ContributionId;
 impl Workspace {
+    /// Window close and application quit consider all retained surfaces, including
+    /// hidden workspaces, the bottom dock and sessions with no visible tab.
+    pub fn needs_close_confirmation(&self, cx: &App) -> bool {
+        self.surfaces.window().prompts().settings(cx).application
+            && self
+                .surfaces
+                .outer()
+                .read(cx)
+                .content()
+                .has_open_sessions(cx)
+    }
+
     /// Observes only the selected surface's live monitoring authority.
     pub fn monitor_source(&self, cx: &App) -> crate::MonitorSource {
         let source = self.context_source(cx);

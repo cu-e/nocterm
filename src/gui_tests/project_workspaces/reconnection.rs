@@ -97,6 +97,8 @@ fn an_attached_server_refuses_foreign_windows_and_closed_workspaces_before_conne
     cx.update_window(f.window, |_, window, cx| {
         f.workspace
             .update(cx, |workspace, cx| workspace.close_item(0, window, cx));
+        window.render_frame(cx);
+        window.click("confirm-session-close", cx);
         assert!(matches!(
             opener.open(
                 &profile.id.to_string(),
