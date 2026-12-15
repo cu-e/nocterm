@@ -143,6 +143,26 @@ impl TabSurface {
     pub(crate) fn terminal_creation_allowed(&self) -> bool {
         !self.selection.closed()
     }
+
+    pub(crate) fn new_project_terminal(
+        &mut self,
+        anchor: Option<EntityId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selection.general() || !self.terminal_creation_allowed() {
+            return;
+        }
+        // A split's blank header can be clicked while another pane has focus.
+        // Select it before capturing the same central destination as New Tab.
+        if let Some(id) = anchor
+            && self.tabs().active_item().map(ItemHandle::item_id) != Some(id)
+            && !self.activate_item_by_id(id, window, cx)
+        {
+            return;
+        }
+        cx.emit(SurfaceEvent::OpenTerminal(self.selection(), None));
+    }
     pub(in crate::workspace) fn monitor_target(&self) -> Option<ProjectTarget> {
         self.state.monitor_target()
     }
