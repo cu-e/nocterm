@@ -1,5 +1,33 @@
 # Changelog
 
+## [4.4.0](https://github.com/cu-e/nocterm/compare/v4.3.0...v4.4.0) (2026-12-15)
+
+
+### Features
+
+* **agent:** persist explicit composer choices for new chats ([d0e0e65](https://github.com/cu-e/nocterm/commit/d0e0e6513b4023df825143844954c425a6147c63))
+* **chat:** add response menus, previews and copy feedback ([4f8a63f](https://github.com/cu-e/nocterm/commit/4f8a63f019135c100eb58f71437e5e49a9c94587))
+* **chat:** keep inline images in prompt and transcript order ([6ec8fca](https://github.com/cu-e/nocterm/commit/6ec8fca68e2c439f483e61f42887f3272d6d96fe))
+* **projects:** add workspace tab gestures and inline path editing ([1e39da5](https://github.com/cu-e/nocterm/commit/1e39da5f69547799c1f73e52ee61f1c7eb980439))
+* **tabs:** configure new sessions from a main tab bar double-click ([e3b89b1](https://github.com/cu-e/nocterm/commit/e3b89b119fe3b27c44eec94f03a20c483835b31e))
+* **terminal:** display inline images, animated GIFs and SIXEL plots ([1412a2b](https://github.com/cu-e/nocterm/commit/1412a2bd38755e4c128f0b87a97413f33d947346))
+* **vendor:** expose inline link hits to text view owners ([dd66de3](https://github.com/cu-e/nocterm/commit/dd66de39c5c33ff6228df26e70f247b8502365b1))
+* **vendor:** track inline graphics in terminal cell metadata ([978aeb1](https://github.com/cu-e/nocterm/commit/978aeb1e3f82ba3c3696b75d8dc593bd5f54b85e))
+* **workspace:** confirm closing workspaces and windows with sessions ([5a91cf4](https://github.com/cu-e/nocterm/commit/5a91cf4af6400d0434cf321616d11878ad1271d3))
+* **workspaces:** manage and erase private AI history safely ([fc29574](https://github.com/cu-e/nocterm/commit/fc2957409f3152e4ca81510cda609d78bd46ccd1))
+
+
+### Bug Fixes
+
+* **agent:** recover stale sessions and show connection state ([#79](https://github.com/cu-e/nocterm/issues/79)) ([65e0825](https://github.com/cu-e/nocterm/commit/65e082570f9ab8ec0054dbd9d55f88e114344c17))
+* **agent:** stabilize agent activity feedback ([#76](https://github.com/cu-e/nocterm/issues/76)) ([ca14116](https://github.com/cu-e/nocterm/commit/ca14116bc6b8206863067da49d12a0b48daaa884))
+* **gpui-base:** scope panel drags to their dock area ([6bff298](https://github.com/cu-e/nocterm/commit/6bff2983de0546e47289a3190356dea45d2daa06))
+
+
+### Documentation
+
+* explain workspace history, chat preferences and image order ([87d0f51](https://github.com/cu-e/nocterm/commit/87d0f516e5a4b7f8131bf7d8925248b2c7846f87))
+
 ## [4.3.0](https://github.com/cu-e/nocterm/compare/v4.2.1...v4.3.0) (2026-12-04)
 
 
