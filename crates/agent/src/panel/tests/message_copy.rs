@@ -2,6 +2,18 @@ use super::*;
 use gpui_kit::{ClipboardItem, InputEvent as _, MouseButton, MouseDownEvent, MouseUpEvent};
 use nocterm_ai::thread::Entry;
 
+fn assert_copy_label(f: &Fixture, cx: &mut TestAppContext, expected: &str) {
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find(("copy-message", 0usize)).label(),
+            Some(expected)
+        );
+    })
+    .unwrap();
+}
+
 fn click_painted_copy(
     f: &Fixture,
     cx: &mut TestAppContext,
@@ -36,6 +48,32 @@ fn click_painted_copy(
         cx.read_from_clipboard().unwrap().text().unwrap()
     })
     .unwrap()
+}
+
+#[gpui_kit::test]
+fn copied_feedback_expires_after_the_last_click_and_clears_on_replacement(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let f = fixture(cx);
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    thread.update(cx, |thread, cx| {
+        restore_entries(&f, thread, vec![Entry::Agent("One".into())], cx);
+    });
+    assert_copy_label(&f, cx, "Copy");
+    for _ in 0..2 {
+        assert_eq!(click_painted_copy(&f, cx, |_| {}), "One");
+        assert_copy_label(&f, cx, "Copied");
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert_copy_label(&f, cx, "Copied");
+    }
+    cx.executor().advance_clock(Duration::from_secs(1));
+    assert_copy_label(&f, cx, "Copy");
+    assert_eq!(click_painted_copy(&f, cx, |_| {}), "One");
+    thread.update(cx, |thread, cx| {
+        restore_entries(&f, thread, vec![Entry::Agent("Two".into())], cx);
+    });
+    assert_copy_label(&f, cx, "Copy");
 }
 
 #[gpui_kit::test]
@@ -85,6 +123,7 @@ fn a_painted_copy_cannot_read_a_replacement_transcript(cx: &mut TestAppContext) 
         }),
         "Clipboard before click"
     );
+    assert_copy_label(&f, cx, "Copy");
     assert_eq!(click_painted_copy(&f, cx, |_| {}), "Two");
 }
 

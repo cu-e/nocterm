@@ -69,6 +69,7 @@ impl MessageMarkdown {
         &mut self,
         row: usize,
         update: MarkdownUpdate,
+        menu: &super::message_menu::MessageMenu,
         cx: &mut Context<AgentPanel>,
     ) {
         let (text, source_len) = match update {
@@ -97,7 +98,7 @@ impl MessageMarkdown {
             kept.text = text;
             return;
         }
-        let state = cx.new(|cx| TextViewState::markdown(&text, cx));
+        let state = cx.new(|cx| menu.observe_links(TextViewState::markdown(&text, cx)));
         // As an element's keyed state would: a finished parse redraws the transcript.
         let parsed = cx.observe(&state, |panel, _, cx| {
             panel.layout.parts().notify(PartKind::Transcript, cx);

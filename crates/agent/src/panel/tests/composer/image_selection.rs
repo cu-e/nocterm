@@ -1,6 +1,73 @@
 use super::super::*;
 
 #[gpui_kit::test]
+fn hovering_an_image_chip_shows_a_fitted_preview_without_moving_or_decoding_it_again(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::{point, px};
+    use nocterm_ai::images::{EncodedPreview, ImageFacts, ImageFormat, PreviewBounds};
+
+    let codec = image_codec();
+    let mut output = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(600, 300, image::Rgba([90, 60, 180, 255]))
+        .write_to(&mut output, image::ImageFormat::Png)
+        .unwrap();
+    let bytes = output.into_inner();
+    codec.inspection(
+        &bytes,
+        Ok(ImageFacts::new(ImageFormat::Png, 600, 300).unwrap()),
+    );
+    let preview = EncodedPreview::new(
+        bytes.as_slice().into(),
+        PreviewBounds::new(640, 640).unwrap(),
+    )
+    .unwrap();
+    codec.preview(&bytes, Ok(preview));
+    let f = fixture_with_width(
+        cx,
+        26.,
+        workspace_resolver(),
+        crate::ImageDeps::new(codec.clone(), codec.clone()),
+    );
+    f.connector.support_images();
+    new_chat(&f, cx);
+    f.panel
+        .update(cx, |panel, cx| panel.add_image_bytes(bytes, cx));
+    queue_layout::settle(&f, cx);
+    let requests = codec.requests().len();
+    let chip = cx
+        .update_window(f.handle, |_, window, cx| {
+            assert!(window.try_find("composer-image-preview").is_none());
+            let chip = window.find(("composer-image", 0usize)).bounds();
+            window.hover(("composer-image", 0usize), cx);
+            chip
+        })
+        .unwrap();
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        let tip = window.find("composer-image-preview").bounds();
+        let viewport = window.viewport_size();
+        assert_eq!(window.find(("composer-image", 0usize)).bounds(), chip);
+        assert!(!tip.contains(&window.mouse_position()));
+        assert!(tip.left() >= px(0.) && tip.right() <= viewport.width);
+        assert!(tip.top() >= px(0.) && tip.bottom() <= viewport.height);
+        assert!(tip.size.width > px(100.) && tip.size.width <= px(334.));
+        let frame = px(14.);
+        assert!(((tip.size.width - frame) - (tip.size.height - frame) * 2.).abs() <= px(2.));
+        window.simulate_mouse_move(point(px(2.), px(2.)), cx);
+    })
+    .unwrap();
+    queue_layout::settle(&f, cx);
+    cx.update_window(f.handle, |_, window, _| {
+        assert!(window.try_find("composer-image-preview").is_none());
+    })
+    .unwrap();
+    assert_eq!(requests, codec.requests().len());
+}
+
+#[gpui_kit::test]
 fn selecting_four_large_files_again_reuses_transcript_previews(cx: &mut TestAppContext) {
     use nocterm_ai::{
         images::{EncodedPreview, ImageFacts, ImageFormat, MAX_IMAGE_BYTES, PreviewBounds},
