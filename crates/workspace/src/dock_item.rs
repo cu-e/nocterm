@@ -311,13 +311,16 @@ impl Panel for DockItem {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         let local = self.local;
-        (local || self.source.context() != nocterm_project_model::ContextId::General).then(|| {
+        let general = self.source.context() == nocterm_project_model::ContextId::General;
+        Some({
             let selection = self.selection(cx);
             let origin = self.header_click_origin.clone();
             let id = self.item.item_id();
             div()
                 .id(if local {
                     "local-terminal-free-header"
+                } else if general {
+                    "connection-free-header"
                 } else {
                     "project-terminal-free-header"
                 })
@@ -357,7 +360,7 @@ impl Panel for DockItem {
                                     if local {
                                         workspace.new_local_terminal_from(id, window, cx);
                                     } else {
-                                        workspace.new_project_terminal(Some(id), window, cx);
+                                        workspace.new_pane_terminal(Some(id), window, cx);
                                     }
                                 }
                             });

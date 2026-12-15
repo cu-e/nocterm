@@ -132,6 +132,10 @@ Retry retains its server and destination even after switching tabs or directorie
 Replace requires the server's atomic POSIX rename extension. Network loss can
 leave an owned `.nocterm-*.part` file when the server cannot be reached for cleanup.
 
+Double-click empty space on the main tab bar to start another session on the
+active connection. Settings → Tabs also offers the most recent connection,
+a saved profile or a local shell in the main pane.
+
 Local and remote terminals display [images, animated GIFs and plots](docs/TERMINAL_GRAPHICS.md)
 sent as iTerm2 inline files, Kitty direct graphics or SIXEL.
 
@@ -145,7 +149,7 @@ or an active command report the limitation. Remote paths are never sent to this
 local shell.
 
 Settings are opened through Session → Preferences → Settings or `Ctrl+,` (`Cmd+,` on macOS). Switch
-between Appearance, Terminal, Local shell, SSH, AI agents, Keymap and Vault pages. Changes
+between Appearance, Terminal, Local shell, SSH, Tabs, AI agents, Keymap and Vault pages. Changes
 save themselves: switches at once, text when you pause typing, press Enter or leave
 the field; invalid text stays in its field with an explanation and is not saved. Appearance, terminal font, cursor,
 scrollback and optional line

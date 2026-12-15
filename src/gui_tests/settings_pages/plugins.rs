@@ -65,7 +65,7 @@ fn plugins_follows_the_other_guests_and_nested_pages_stay_out_of_the_list(cx: &m
         let listed: Vec<_> = (0..12).filter(|index| nav(window, *index)).collect();
         assert_eq!(
             listed,
-            [0, 1, 2, 3, 4, 5, 7, 9, 10],
+            [0, 1, 2, 3, 4, 5, 7, 9, 10, 11],
             "Monitor (6) and Workspaces (8) are nested under Plugins"
         );
         window.within("settings-pages").click(7usize, cx);
@@ -73,6 +73,8 @@ fn plugins_follows_the_other_guests_and_nested_pages_stay_out_of_the_list(cx: &m
         window.within("settings-pages").click(9usize, cx);
         assert_eq!(view.read(cx).selected_page_id(), "confirmations");
         window.within("settings-pages").click(10usize, cx);
+        assert_eq!(view.read(cx).selected_page_id(), "tabs");
+        window.within("settings-pages").click(11usize, cx);
         assert_eq!(view.read(cx).selected_page_id(), "plugins");
     })
     .unwrap();

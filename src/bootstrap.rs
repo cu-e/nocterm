@@ -235,9 +235,20 @@ impl Booted {
         let source = sources.update(cx, |sources, cx| {
             sources.source(hub, self.agent.runtime().clone(), cx)
         })?;
+        let account = source.agent_source();
+        let tabs = nocterm_connections::TabBar::hub(source.connections().clone(), move || {
+            // Use the device's existing opaque partition key only to distinguish
+            // preferences. The signed-in mirror always resolves the actual profile.
+            let current = account.capture().ok()?;
+            current.check_current().ok()?;
+            Some(
+                nocterm_ai::local_environment::LocalEnvironment::HubAccount(current.partition())
+                    .storage_key(),
+            )
+        });
         let settings = self
             .settings_ui
-            .with_vault(nocterm_vault_ui::settings_page(source.vault()))?;
+            .with_source(nocterm_vault_ui::settings_page(source.vault()), tabs)?;
         Ok(WindowSources::new(
             environment.clone(),
             Some(source.connections().clone()),
@@ -379,14 +390,14 @@ pub(crate) fn bootstrap(services: Services, cx: &mut App) -> Result<Booted, Boot
     let inputs = GuestInputs::new(&monitor, &ui, keymap.clone(), &files, &layout)
         .with_projects(projects.as_ref())
         .with_hubs(hubs.as_ref().map(|hubs| &hubs.ui));
-    let guests = install_guest_pages(inputs, &plugins, cx);
     let settings_ui = crate::settings_pages::SettingsPages::from_installations(
         ui.settings().clone(),
         themes.clone(),
         &terminal,
         &agent,
         sandbox_probe,
-        guests,
+        install_guest_pages(inputs, &plugins, cx)
+            .with_tabs(nocterm_connections::TabBar::local(connections.clone())),
         vault.as_deref(),
     )?;
     let booted = Booted {

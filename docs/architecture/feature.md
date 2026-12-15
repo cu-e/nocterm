@@ -207,6 +207,12 @@ shares generated system icons between the sidebar, editor and connection summari
 The last reference to a source releases its decoded raster and atlas entries.
 Icons and flags reach other features as renderable metadata in `ConnectionSummary`.
 The Agent attachment menu requests system icons and flags within its visible scroll region.
+`TabBar` supplies the main bar's foreground opener and the lazy Tabs settings
+page. It resolves the active terminal's captured session, the latest saved or
+quick connection, a local shell, or an account-bound saved profile. The profile
+picker shares the Jump Hosts list presentation and refreshes on committed edits
+([ADR 0186](../adr/0186-main-tab-bar-session-opening.md)).
+
 The empty workspace projects its six most recent saved profiles through
 `ConnectionDirectory`, using current names and the same icon and country policy as
 the sidebar. Quick destinations and deleted profiles are excluded. Selecting a

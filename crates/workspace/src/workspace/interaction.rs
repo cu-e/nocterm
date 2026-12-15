@@ -456,7 +456,14 @@ impl Workspace {
                     self.factory().open_local(self, *target, window, cx);
                 }
             }
-            surface::SurfaceEvent::OpenTerminal(_, _) => {}
+            surface::SurfaceEvent::OpenTerminal(selection, destination) => {
+                if destination.is_none()
+                    && self.accepts_context_selection(*selection, cx)
+                    && let Some(open) = self.ports.tab_bar_opener()
+                {
+                    open(self, window, cx);
+                }
+            }
         }
     }
     pub fn rename_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {

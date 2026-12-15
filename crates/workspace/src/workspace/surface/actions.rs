@@ -8,7 +8,7 @@ pub(super) fn bind(root: Div, cx: &mut Context<TabSurface>) -> Div {
 fn tabs(root: Div, cx: &mut Context<TabSurface>) -> Div {
     root.on_action(cx.listener(|this, _: &NewTab, window, cx| {
         cx.stop_propagation();
-        this.new_project_terminal(None, window, cx);
+        this.new_pane_terminal(None, window, cx);
     }))
     .on_action(
         cx.listener(|this, _: &CloseTab, window, cx| {

@@ -18,7 +18,9 @@ use nocterm_terminal_model::TerminalSettings;
 use nocterm_ui::AppearanceSettings;
 use nocterm_vault::VaultSettings;
 use nocterm_window_layout::LayoutSettings;
-use nocterm_workspace::{clock::ClockSettings, confirmations::CloseSettings};
+use nocterm_workspace::{
+    clock::ClockSettings, confirmations::CloseSettings, tab_settings::TabSettings,
+};
 use schemars::schema_for;
 
 /// A section's key, its type's name and its reference rows.
@@ -56,6 +58,7 @@ fn sections() -> anyhow::Result<Vec<Section>> {
         section::<MonitorSettings>()?,
         section::<PluginEnablement>()?,
         section::<SshSettings>()?,
+        section::<TabSettings>()?,
         section::<TerminalSettings>()?,
         section::<VaultSettings>()?,
         section::<WorkspacesSettings>()?,

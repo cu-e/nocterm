@@ -29,6 +29,8 @@ pub enum LocalDirectoryError {
 /// Destination for a local shell request; anchors are resolved when it registers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LocalTerminalTarget {
+    /// An ordinary foreground tab in the main pane, independent of the local dock.
+    Main,
     /// The selected bottom pane, or a new bottom region when none exists.
     Bottom,
     /// The live pane containing this workspace Item, wherever it has moved.

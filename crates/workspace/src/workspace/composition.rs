@@ -163,8 +163,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Result<bool, ContextSelectionError> {
         let admission = SurfaceItemAdmission::general_local(target, destination);
-        let local =
-            Some(Box::new(item.clone()) as Box<dyn crate::local_terminal::LocalTerminalHandle>);
+        let local = (destination != LocalTerminalTarget::Main)
+            .then(|| Box::new(item.clone()) as Box<dyn crate::local_terminal::LocalTerminalHandle>);
         self.surfaces.outer().update(cx, |surface, cx| {
             surface.admit_item(admission, item, local, window, cx)
         })
@@ -196,6 +196,19 @@ impl Workspace {
     pub fn new_local_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.factory()
             .open_local(self, LocalTerminalTarget::Bottom, window, cx);
+    }
+    /// A local shell with ordinary main-tab controls and no bottom-dock membership.
+    pub fn new_local_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_new_tab_menu(false, cx);
+        self.factory()
+            .open_local(self, LocalTerminalTarget::Main, window, cx);
+    }
+    /// Called only on a fresh double click in the main tab bar's free region.
+    pub fn set_tab_bar_opener(
+        &mut self,
+        open: impl Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+    ) {
+        self.ports.set_tab_bar_opener(Rc::new(open));
     }
     pub fn set_connection_directory(&mut self, directory: Rc<dyn crate::ConnectionDirectory>) {
         self.ports.set_directory(directory);

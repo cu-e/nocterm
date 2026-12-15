@@ -5,7 +5,9 @@ use crate::{ConnectionDirectory, LocalTerminalTarget, ProgramSpec};
 use gpui_kit::{Context, EntityId, Window};
 use std::rc::Rc;
 
+pub(super) type TabBarOpener = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 pub(super) struct WorkspacePorts {
+    tab_bar: Option<TabBarOpener>,
     factory: Factory,
     directory: Option<Rc<dyn ConnectionDirectory>>,
     chat_connections: Option<Rc<dyn crate::ChatConnectionOpen>>,
@@ -14,12 +16,19 @@ impl Default for WorkspacePorts {
     fn default() -> Self {
         Self {
             factory: Rc::new(NoFactory),
+            tab_bar: None,
             directory: None,
             chat_connections: None,
         }
     }
 }
 impl WorkspacePorts {
+    pub(super) fn set_tab_bar_opener(&mut self, open: TabBarOpener) {
+        self.tab_bar = Some(open);
+    }
+    pub(super) fn tab_bar_opener(&self) -> Option<TabBarOpener> {
+        self.tab_bar.clone()
+    }
     pub(super) fn set_chat_connections(&mut self, opener: Rc<dyn crate::ChatConnectionOpen>) {
         self.chat_connections = Some(opener);
     }

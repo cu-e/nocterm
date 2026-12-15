@@ -16,9 +16,9 @@
 //! persistence worker lifecycle.
 //! Ports used: SettingsHandle, RemoteFs, SnapshotWriter, ShutdownCoordinator,
 //! ProfileIds, ConnectionClock, FactsService and original terminal capability receipts.
-//! Ports provided: ConnectionDirectory, checked original-workspace parent
+//! Ports provided: the `TabBar` opener and its settings page, ConnectionDirectory, checked original-workspace parent
 //! SessionSpec resolution for app composition and the core `connections.servers`
-//! contribution (`plugin::CORE`); `HostObserver`, told once per freshly connected session (the application supplies it through `Installed::bind_host_observer`); `ServerAgentAccess`, supplied through `EditorInputs::with_agent_access` by a hub window; `SavedPasswords`, the window's vault the editor keeps a typed password in (`EditorInputs::with_passwords`). Settings section: none.
+//! contribution (`plugin::CORE`); `HostObserver`, told once per freshly connected session (the application supplies it through `Installed::bind_host_observer`); `ServerAgentAccess`, supplied through `EditorInputs::with_agent_access` by a hub window; `SavedPasswords`, the window's vault the editor keeps a typed password in (`EditorInputs::with_passwords`). Settings section: reads and edits the workspace’s `[tabs]`.
 //! Globals: none. Installed retains exact owners/settings and observer lifetimes.
 //! Invariants: profiles publish after physical success; independent recents survive
 //! profile failure; derived recent effects require a successful profile projection.
@@ -28,6 +28,7 @@
 //! have installation-scoped bounded caches keyed by rendering inputs and retained raw source.
 //! Raw facts/jobs belong to the supplied actual service entity. Original Item
 //! capability receipts retain session authority independently of window projection.
+//! The main tab bar resolves foreground opens and offers the same window’s saved profiles in Settings.
 //! Workspace recovery compares original profile, destination and ordered resolved
 //! route before opening; it never supplies authentication from project metadata.
 
@@ -41,8 +42,11 @@ pub use saved_password::{
     NoSavedPasswords, PasswordNotKept, SavedPassword, SavedPasswords, VaultPlace,
 };
 pub use session_intents::{connect, resolve_parent_spec, spec_for_profile};
+mod choice;
 mod country_policy;
 mod directory;
+mod tab_bar;
+pub use tab_bar::TabBar;
 mod editor;
 mod facts_presentation;
 mod geo;
