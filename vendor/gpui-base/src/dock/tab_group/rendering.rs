@@ -1,4 +1,4 @@
-// Moved by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
+// Modified by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
 
 //! Tab-group appearance contract and its render-time snapshot.
 use std::{rc::Rc, sync::Arc};
@@ -24,6 +24,7 @@ type DropItemHandler = Rc<dyn Fn(AnyDrag, Option<Placement>, &mut Window, &mut A
 #[derive(Clone)]
 pub struct TabGroupContext {
     node: NodeId,
+    area: Option<gpui::EntityId>,
     panels: Rc<[Arc<dyn PanelView>]>,
     active_panel: Option<Arc<dyn PanelView>>,
     active_ix: usize,
@@ -47,6 +48,7 @@ impl TabGroupContext {
 
         Self {
             node: source.node,
+            area: source.area,
             panels: source.panels.clone(),
             active_panel: source.active_panel(cx),
             active_ix: source.active_ix,
@@ -171,7 +173,7 @@ impl TabGroupContext {
     pub fn drag_panel(&self, ix: usize, cx: &App) -> Option<DragPanel> {
         self.panels
             .get(ix)
-            .map(|panel| DragPanel::new(panel.panel_id(cx), self.node))
+            .map(|panel| DragPanel::new(panel.panel_id(cx), self.node).in_area(self.area))
     }
 
     /// A panel dropped on the tab bar. `ix` names the slot it lands in, or

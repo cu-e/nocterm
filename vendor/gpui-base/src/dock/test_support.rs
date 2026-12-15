@@ -1,3 +1,4 @@
+// Modified by Nocterm contributors; see NOCTERM.md. Licensed under Apache-2.0.
 //! Panel doubles shared by the dock's tests.
 //!
 //! This lives beside the production modules rather than inside one module's
@@ -169,8 +170,7 @@ pub(crate) fn build_group<'a>(
     Vec<Entity<TestPanel>>,
     &'a mut VisualTestContext,
 ) {
-    let (group, cx) =
-        cx.add_window_view(|window, cx| TabGroup::new(NodeId::from_u64(1), window, cx));
+    let (group, cx) = cx.add_window_view(|_, cx| TabGroup::new(NodeId::from_u64(1), None, cx));
 
     let names = names.to_vec();
     let log = log.clone();

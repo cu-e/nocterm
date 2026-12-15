@@ -153,3 +153,9 @@ builder moves its refinement into the owned slot; repeated builders merge
 into that slot. The same selected-then-disabled precedence still applies
 and unconfigured states add no heap allocation. Remove this patch when
 upstream avoids embedding unused button state refinements.
+
+Panel drags carry the originating dock area's entity id. Nested areas share
+screen coordinates. Their groups reject a foreign panel before resolving a
+split preview or emitting a drop, while drags between regions of one area
+keep their existing behavior. Remove this patch when upstream scopes panel
+drag feedback and drops to their owning dock.

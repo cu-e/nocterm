@@ -775,7 +775,8 @@ impl DockArea {
         }
 
         let renderer = self.renderer.tab_group_renderer();
-        let entity = cx.new(|cx| TabGroup::new(node, window, cx).with_renderer(renderer));
+        let area = Some(cx.entity_id());
+        let entity = cx.new(|cx| TabGroup::new(node, area, cx).with_renderer(renderer));
         let subscription = cx.subscribe_in(&entity, window, Self::on_tab_group_event);
         self.groups.insert(
             node,
