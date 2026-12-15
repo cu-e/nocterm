@@ -1,7 +1,15 @@
 use crate::model::controls::ConfigOption;
+use crate::model::ids::{ConfigId, ModeId};
 use crate::session_config::{self, Choices, ConfigValue, StoredOption};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// A user's selection, independent of the provider's potentially large menu.
+pub enum ComposerPreference {
+    Option(ConfigId, ConfigValue),
+    Mode(ModeId),
+}
+
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AgentStateFile {
@@ -12,49 +20,64 @@ pub struct AgentStateFile {
     /// The configuration options each agent last reported.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub options: BTreeMap<String, Vec<StoredOption>>,
-    /// The model and reasoning effort last chosen for each agent.
+    /// The composer options last chosen for each agent.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub choices: BTreeMap<String, Choices>,
+    /// Separate mode pickers have their own namespace, independent of option IDs.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub modes: BTreeMap<String, ModeId>,
 }
 impl AgentStateFile {
     /// Keeps the options `agent` reported. Returns whether they changed.
     pub fn remember_options(&mut self, agent: &str, options: &[ConfigOption]) -> bool {
         let stored = session_config::store(options);
-        if stored.is_empty() || self.options.get(agent) == Some(&stored) {
+        if stored.is_empty() {
+            return self.options.remove(agent).is_some();
+        }
+        if self.options.get(agent) == Some(&stored) {
             return false;
         }
         self.options.insert(agent.into(), stored);
         true
     }
-    /// Keeps a choice of `option` for `agent`'s next chats, when it carries
-    /// over. Returns whether it changed.
-    pub fn remember_choice(
-        &mut self,
-        agent: &str,
-        option: &ConfigOption,
-        value: &ConfigValue,
-    ) -> bool {
-        if !session_config::remembered(option) {
-            return false;
+    pub fn prefers(&self, agent: &str, choice: &ComposerPreference) -> bool {
+        match choice {
+            ComposerPreference::Option(id, value) => {
+                self.choices
+                    .get(agent)
+                    .and_then(|values| values.get(id.as_str()))
+                    == Some(value)
+            }
+            ComposerPreference::Mode(id) => self.mode(agent) == Some(id),
         }
-        self.choices
-            .entry(agent.into())
-            .or_default()
-            .insert(option.id.to_string(), value.clone())
-            .as_ref()
-            != Some(value)
+    }
+    pub fn remember_choice(&mut self, agent: &str, choice: ComposerPreference) {
+        match choice {
+            ComposerPreference::Option(id, value) => {
+                self.choices
+                    .entry(agent.into())
+                    .or_default()
+                    .insert(id.to_string(), value);
+            }
+            ComposerPreference::Mode(id) => {
+                self.modes.insert(agent.into(), id);
+            }
+        }
     }
     /// The choices `agent`'s new chats start with.
     pub fn choices(&self, agent: &str) -> Choices {
         self.choices.get(agent).cloned().unwrap_or_default()
     }
-    /// The options a chat of `agent` shows before its session opens: the
-    /// last reported ones with the remembered choices.
-    pub fn preview(&self, agent: &str) -> Vec<ConfigOption> {
-        session_config::with_choices(
-            session_config::restore(self.options.get(agent).map_or(&[], Vec::as_slice)),
-            &self.choices(agent),
-        )
+    pub fn mode(&self, agent: &str) -> Option<&ModeId> {
+        self.modes.get(agent)
+    }
+    /// Only the current session can report attached servers. Older preferences
+    /// may still contain those flags alongside the composer's menus.
+    pub fn preview(&self, agent: &str, choices: &Choices) -> Vec<ConfigOption> {
+        let mut options =
+            session_config::restore(self.options.get(agent).map_or(&[], Vec::as_slice));
+        options.retain(session_config::remembered);
+        session_config::with_choices(options, choices)
     }
     pub fn contains(&self, agent: &str, option: &str, value: &str) -> bool {
         self.favorites

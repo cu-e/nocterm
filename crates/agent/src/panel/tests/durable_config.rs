@@ -21,6 +21,32 @@ fn models() -> Vec<ConfigOption> {
         .category(ConfigCategory::Model),
     ]
 }
+fn composer_settings() -> Vec<ConfigOption> {
+    let mut options = models();
+    for (id, category) in [
+        ("effort", ConfigCategory::ThoughtLevel),
+        ("speed", ConfigCategory::ModelConfig),
+        ("approval", ConfigCategory::Mode),
+        ("style", ConfigCategory::Other("provider".into())),
+    ] {
+        options.push(
+            ConfigOption::select(
+                id,
+                id,
+                "default",
+                vec![
+                    ConfigChoice::new("default", "Default"),
+                    ConfigChoice::new("custom", "Custom"),
+                ],
+            )
+            .category(category),
+        );
+    }
+    options.push(ConfigOption::boolean("search", "Search", false));
+    options
+        .push(ConfigOption::boolean("server:1", "Build", false).category(ConfigCategory::Server));
+    options
+}
 fn chat(f: &Fixture, cx: &mut TestAppContext) -> Entity<AgentThread> {
     cx.update_window(f.handle, |_, window, cx| {
         f.panel
@@ -46,6 +72,44 @@ fn tick(cx: &mut TestAppContext, seconds: u64) {
     cx.background_executor
         .advance_clock(Duration::from_secs(seconds));
     cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+fn new_chats_reapply_all_picker_choices_after_restart_without_attaching_servers(
+    cx: &mut TestAppContext,
+) {
+    let mut f = fixture(cx);
+    f.commands.config.set_options(composer_settings());
+    let first = chat(&f, cx);
+    cx.run_until_parked();
+    choose(&first, "opus", cx);
+    for id in ["effort", "speed", "approval", "style", "search", "server:1"] {
+        let value = match id {
+            "search" | "server:1" => ConfigSetting::Boolean(true),
+            _ => ConfigSetting::Choice("custom".into()),
+        };
+        first.update(cx, |thread, cx| thread.set_config(id.into(), value, cx));
+        cx.run_until_parked();
+    }
+    drop(first);
+    install_fixture(&mut f, fixture_services, cx);
+    f.commands.config.set_options(composer_settings());
+    let next = chat(&f, cx);
+    cx.run_until_parked();
+
+    let actual = nocterm_ai::session_config::current(&f.commands.config.options());
+    assert_eq!(actual["model"], ConfigValue::Value("opus".into()));
+    for id in ["effort", "speed", "approval", "style"] {
+        assert_eq!(actual[id], ConfigValue::Value("custom".into()));
+    }
+    assert_eq!(actual["search"], ConfigValue::Flag(true));
+    assert_eq!(actual["server:1"], ConfigValue::Flag(false));
+    cx.update(|cx| {
+        assert_eq!(
+            nocterm_ai::session_config::current(&next.read(cx).config_options()),
+            actual
+        )
+    });
 }
 
 #[gpui_kit::test]

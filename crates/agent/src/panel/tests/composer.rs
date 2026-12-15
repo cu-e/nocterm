@@ -409,6 +409,27 @@ fn ask_and_code() -> nocterm_ai::model::controls::Modes {
     )
 }
 
+#[gpui_kit::test]
+fn a_separate_mode_picker_remembers_a_selection_across_restarts(cx: &mut TestAppContext) {
+    let mut f = fixture(cx);
+    f.commands.config.set_modes(ask_and_code());
+    new_chat(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("mode-picker", cx);
+        window.click("mode-code", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    install_fixture(&mut f, fixture_services, cx);
+    new_chat(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("mode-picker").label(), Some("Code"));
+    })
+    .unwrap();
+}
+
 #[test]
 fn transcript_activity_tracks_only_live_reasoning_and_unfinished_tools() {
     use nocterm_ai::thread::Entry;

@@ -5,6 +5,7 @@ use nocterm_ai::model::ids::{ConfigId, ModeId, SessionId};
 use nocterm_ai::{history::SharedChat, storage::AgentStorageError};
 use std::{sync::Arc, time::Duration};
 
+use super::config::operation::ConfigurationRequest;
 use super::{AgentThread, Attachment, Composer, Fork, RestartData, Restore, archive};
 
 impl AgentThread {
@@ -143,10 +144,14 @@ impl AgentThread {
     }
 
     pub(super) fn remember_options(&self, cx: &mut Context<Self>) {
-        let (agent, options) = (
-            self.state.agent_id().to_owned(),
-            self.config.options().to_vec(),
-        );
+        let agent = self.state.agent_id().to_owned();
+        let options: Vec<_> = self
+            .config
+            .options()
+            .iter()
+            .filter(|option| nocterm_ai::session_config::remembered(option))
+            .cloned()
+            .collect();
         let runtime = self.deps.runtime().clone();
         cx.defer(move |cx| {
             runtime.remember_options(&agent, &options, cx);
@@ -161,81 +166,47 @@ impl AgentThread {
     }
 
     pub fn set_mode(&mut self, id: ModeId, cx: &mut Context<Self>) {
-        if self.session.generating() || !self.deps.enabled(cx) {
-            return;
-        }
-        if self.config.choose_mode(id.clone()) {
-            self.accept_document_inputs(cx, false);
-            self.save(cx);
-        }
-        cx.notify();
-        let (Some(commands), Some(session)) = (self.commands().clone(), self.session().clone())
-        else {
-            return;
-        };
-        if self.session.opening() {
-            return;
-        }
-        let ticket = self.session.ticket();
-        self.config.bind_request(ticket);
-        self.start_configuration(
-            ticket,
-            false,
-            commands,
-            session,
-            super::config::operation::ConfigurationRequest::Mode(id),
-            cx,
-        );
+        self.select(ConfigurationRequest::Mode(id), cx);
     }
 
     pub fn set_config(&mut self, id: ConfigId, value: ConfigSetting, cx: &mut Context<Self>) {
+        self.select(ConfigurationRequest::Option(id, value), cx);
+    }
+
+    fn select(&mut self, request: ConfigurationRequest, cx: &mut Context<Self>) {
         if self.session.generating() || !self.deps.enabled(cx) {
             return;
         }
-        let choice = self.config.choose_option(&id, &value);
-        if !choice.accepted() {
-            return;
-        }
+        let choice = match &request {
+            ConfigurationRequest::Mode(mode) => self.config.choose_mode(mode),
+            ConfigurationRequest::Option(id, value) => self.config.choose_option(id, value),
+        };
+        let Some(choice) = choice else { return };
         if choice.durable_changed() {
             self.accept_document_inputs(cx, false);
             self.save(cx);
         }
-        if let Some((option, choice)) = choice.remember() {
+        if let Some(preference) = choice.remember() {
             let agent = self.state.agent_id().to_owned();
             let runtime = self.deps.runtime().clone();
-            cx.defer(move |cx| {
-                runtime.remember_choice(&agent, &option, &choice, cx);
-            });
+            cx.defer(move |cx| runtime.remember_choice(&agent, preference, cx));
+        }
+        cx.notify();
+        if self.session.opening() {
+            return;
         }
         let (Some(commands), Some(session)) = (self.commands().clone(), self.session().clone())
         else {
-            return cx.notify();
+            return;
         };
-        if self.session.opening() {
-            return cx.notify();
-        }
         let ticket = self.session.ticket();
         self.config.bind_request(ticket);
-        self.start_configuration(
-            ticket,
-            false,
-            commands,
-            session,
-            super::config::operation::ConfigurationRequest::Option(id, value),
-            cx,
-        );
-        cx.notify();
+        self.start_configuration(ticket, false, commands, session, request, cx);
     }
 
     pub fn preview_config(&mut self, cx: &mut Context<Self>) {
         let state = self.deps.runtime().favorites(cx);
-        self.config.preview(
-            state.choices(self.state.agent_id()),
-            state
-                .options
-                .get(self.state.agent_id())
-                .map_or(&[], Vec::as_slice),
-        );
+        self.config.preview(state, self.state.agent_id());
         self.establish_clean_document_inputs(cx);
     }
 

@@ -28,17 +28,20 @@ fn opening() -> (SessionState, Ticket) {
 #[test]
 fn per_chat_choices_override_defaults_and_rejected_choice_is_attempted_once() {
     let (_, ticket) = opening();
-    let mut config = ChatConfig::default();
+    let reported = vec![option("model", "default", &["default", "saved"])];
+    let mut state = AgentStateFile::default();
+    state.remember_options("a", &reported);
+    state.remember_choice(
+        "a",
+        ComposerPreference::Option("model".into(), ConfigValue::Value("default".into())),
+    );
+    let mut config = ChatConfig::for_new_chat(&state, "a");
     config.restore(
         Choices::from([("model".into(), ConfigValue::Value("saved".into()))]),
         None,
         None,
     );
-    let reported = vec![option("model", "default", &["default", "saved"])];
-    config.preview(
-        Choices::from([("model".into(), ConfigValue::Value("default".into()))]),
-        &session_config::store(&reported),
-    );
+    config.preview(&state, "a");
     assert_eq!(
         session_config::current(config.options())["model"],
         ConfigValue::Value("saved".into())
@@ -60,6 +63,35 @@ fn per_chat_choices_override_defaults_and_rejected_choice_is_attempted_once() {
         config.choices()["model"],
         ConfigValue::Value("default".into())
     );
+}
+
+#[test]
+fn new_chats_skip_missing_modes_and_replaced_or_unavailable_options() {
+    let (_, ticket) = opening();
+    let mut state = AgentStateFile::default();
+    state.remember_choice("a", ComposerPreference::Mode("code".into()));
+    state.remember_choice(
+        "a",
+        ComposerPreference::Option("effort".into(), ConfigValue::Value("max".into())),
+    );
+    state.remember_choice(
+        "a",
+        ComposerPreference::Option("search".into(), ConfigValue::Flag(true)),
+    );
+    let options = vec![
+        option("effort", "low", &["low"]),
+        option("search", "no", &["no", "yes"]),
+    ];
+    let modes = Modes::new("ask", vec![ModeChoice::new("ask", "Ask")]);
+    let mut config = ChatConfig::for_new_chat(&state, "a");
+    config.opening_started(ticket);
+    config.start_open(ticket, Some(modes), options);
+    assert!(matches!(config.next_request(ticket), ConfigStep::Ready));
+    assert!(config.choose_mode(&ModeId::new("code")).is_none());
+    assert!(config.sync_ready(SessionPhase::Ready));
+    assert_eq!(config.mode_choice().unwrap().as_str(), "ask");
+    assert_eq!(config.choices()["effort"], ConfigValue::Value("low".into()));
+    assert_eq!(config.choices()["search"], ConfigValue::Value("no".into()));
 }
 
 #[test]
