@@ -1,11 +1,16 @@
 //! The actual composer control and its disposable edit, command and queue presentation.
 mod commands;
+mod image_tokens;
 use super::{AgentPanel, commands::CommandState};
+use crate::thread::AgentThread;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _, SharedString,
     Subscription, Task, Window,
     component::input::{InputEvent, Textarea, TextareaState},
 };
+pub(super) use image_tokens::ImageEditError;
+pub(super) use image_tokens::is_image;
+use image_tokens::{Anchor, ImageTokens};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 
 #[derive(Clone)]
@@ -69,7 +74,8 @@ struct ComposerState {
     edit: Option<QueueEdit>,
     loading: Option<(EntityId, String)>,
     revision: u64,
-    image_preparation: Option<Task<()>>,
+    image_preparation: Option<(Task<()>, Anchor)>,
+    images: ImageTokens,
 }
 struct QueueEdit {
     chat: EntityId,
@@ -125,18 +131,68 @@ impl ComposerView {
     pub(super) fn text(&self, cx: &App) -> SharedString {
         self.input.read(cx).value()
     }
+    pub(super) fn draft_text(&self, cx: &App) -> String {
+        ImageTokens::draft_text(self.input.read(cx))
+    }
+
     pub(super) fn focus(&self, cx: &App) -> FocusHandle {
         self.input.read(cx).focus_handle(cx)
     }
     pub(super) fn set_text(
-        &self,
-        text: impl Into<gpui_kit::component::input::InputContent>,
+        &mut self,
+        text: impl Into<String>,
         window: &mut Window,
         cx: &mut Context<AgentPanel>,
     ) {
-        self.input
-            .update(cx, |input, cx| input.set_value(text, window, cx));
+        self.restore_text(text.into(), 0, window, cx);
     }
+
+    pub(super) fn restore_text(
+        &mut self,
+        text: String,
+        count: usize,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let content = self.state.images.restore(text, count);
+        self.input
+            .update(cx, |input, cx| input.set_value(content, window, cx));
+    }
+
+    pub(super) fn sync_images(
+        &mut self,
+        thread: &Entity<AgentThread>,
+        cx: &mut App,
+    ) -> Result<(), ImageEditError> {
+        if self.preparing_edit() || self.state.loading.is_some() {
+            return Ok(());
+        }
+        self.state.images.sync(&self.input, thread, cx)
+    }
+
+    /// A service-side image replacement (e.g. dispatch outside this input) can
+    /// invalidate the document. Ordinary chat notifications only compare counts.
+    pub(super) fn observe_images(
+        &mut self,
+        thread: &Entity<AgentThread>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let count = thread.read(cx).composer().images().len();
+        if self.image_ids().len() != count && !self.preparing_edit() && self.state.loading.is_none()
+        {
+            self.restore_text(self.text(cx).to_string(), count, window, cx);
+        }
+    }
+
+    pub(super) fn image_ids(&self) -> &[SharedString] {
+        self.state.images.ids()
+    }
+
+    pub(super) fn remove_image(&self, id: &SharedString, window: &mut Window, cx: &mut App) {
+        self.state.images.remove(id, &self.input, window, cx);
+    }
+
     pub(super) fn textarea(&self) -> Textarea {
         Textarea::new(&self.input)
     }
@@ -197,6 +253,7 @@ impl ComposerView {
         self.binding = None;
     }
     pub(super) fn leave(&mut self) {
+        self.state.images = ImageTokens::default();
         self.commands.reset();
         self.invalidate();
         self.queue_open = false;
@@ -227,6 +284,7 @@ impl ComposerView {
         &mut self,
         binding: &ComposerBinding,
         draft: String,
+        image_count: usize,
         archived: bool,
         window: &mut Window,
         cx: &mut Context<AgentPanel>,
@@ -235,7 +293,7 @@ impl ComposerView {
             return false;
         }
         self.state.loading = archived.then(|| (binding.chat, String::new()));
-        self.set_text(draft, window, cx);
+        self.restore_text(draft, image_count, window, cx);
         true
     }
     pub(super) fn draft_changed(&mut self, chat: EntityId, text: &str) -> bool {
@@ -314,14 +372,29 @@ impl ComposerView {
             }
         }
     }
-    pub(super) fn install_image_preparation(&mut self, task: Task<()>) {
-        self.state.image_preparation = Some(task);
+    pub(super) fn install_image_preparation(&mut self, task: Task<()>, cx: &App) {
+        self.state.image_preparation = Some((task, Anchor::capture(self.input.read(cx))));
     }
-    pub(super) fn images_completed(&mut self, binding: &ComposerBinding) -> bool {
-        if !self.current(binding) {
-            return false;
-        }
-        self.state.image_preparation.take().is_some()
+    pub(super) fn cancel_image_preparation(&mut self) {
+        self.state.image_preparation = None;
+    }
+    pub(super) fn insert_images(
+        &mut self,
+        thread: &Entity<AgentThread>,
+        work: super::image_preparation::PreparedImageWork,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Result<Option<super::image_preparation::PendingPreview>, super::images::ImageAttachError>
+    {
+        let Some((_, anchor)) = self.state.image_preparation.take() else {
+            return Ok(None);
+        };
+        let (result, permit) = work;
+        let (images, preview) = result?.into_parts();
+        self.state
+            .images
+            .insert(&self.input, thread, anchor, images, window, cx)?;
+        Ok(preview.map(|(source, preview)| (source, preview, permit)))
     }
     pub(super) fn queue_open(&self) -> bool {
         self.queue_open

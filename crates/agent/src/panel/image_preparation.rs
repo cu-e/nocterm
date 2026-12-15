@@ -6,12 +6,18 @@ use super::{
 };
 use crate::thread::AgentThread;
 use futures::future::BoxFuture;
-use gpui_kit::{Context, Task, WeakEntity};
+use gpui_kit::{AppContext as _, Context, Task, WeakEntity};
 use nocterm_ai::session::Ticket;
 
 /// The result drops before its permit if the view never receives it.
 pub(super) type PreparedImageWork = (
     Result<PreparedImages, ImageAttachError>,
+    crate::image_deps::ImageWorkPermit,
+);
+
+pub(super) type PendingPreview = (
+    super::image_pipeline::PreviewSource,
+    Box<dyn nocterm_ai::images::DecodedPreviewSource>,
     crate::image_deps::ImageWorkPermit,
 );
 
@@ -46,15 +52,20 @@ impl ImagePreparation {
             work,
             reservation,
         } = self;
+        let window = thread.upgrade().and_then(|chat| chat.read(cx).window());
         let future = cx.background_executor().spawn(async move {
             let permit = reservation.acquire().await;
             (work.await, permit)
         });
         cx.spawn(async move |panel, cx| {
             let work = future.await;
-            let _ = panel.update(cx, |panel, cx| {
-                panel.on_composer_images_prepared(binding, thread, ticket, work, cx)
-            });
+            if let Some(window) = window {
+                let _ = cx.update_window(window, |_, window, cx| {
+                    let _ = panel.update(cx, |panel, cx| {
+                        panel.on_composer_images_prepared(binding, thread, ticket, work, window, cx)
+                    });
+                });
+            }
         })
     }
 }

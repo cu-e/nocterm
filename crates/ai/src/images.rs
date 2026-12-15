@@ -1,6 +1,8 @@
 //! Pure prompt admission and injected image inspection/preview contracts.
 use crate::model::content::{Content, Image};
 mod codec;
+mod inline;
+pub use inline::{INLINE_IMAGE, inline_images, inline_mime, is_picture, prompt_content};
 mod header;
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use codec::*;
@@ -29,7 +31,7 @@ pub enum PromptImageError {
 #[error("At most 8 images and 20 MiB total")]
 pub struct ImageCollectionError;
 /// Remaining admission for one image operation, captured before native reads/decodes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct ImageCollectionBudget {
     count: usize,
     bytes: usize,

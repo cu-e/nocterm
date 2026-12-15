@@ -309,7 +309,7 @@ impl AgentPanel {
             if self.composer.revision() == revision {
                 self.load_composer(cx);
             } else {
-                let text = self.composer.text(cx).to_string();
+                let text = self.composer.draft_text(cx);
                 if let Some(thread) = self.current() {
                     thread.update(cx, |thread, cx| thread.set_draft(text, cx));
                 }
@@ -502,6 +502,7 @@ impl AgentPanel {
             .current()
             .is_some_and(|current| current.entity_id() == loaded.entity_id())
         {
+            self.composer.observe_images(&loaded, window, cx);
             // The usage card over the transcript shows the chat's usage.
             let rows = loaded.read(cx).has_changed_rows() || self.menus.is_open(&MenuKind::Usage);
             let stamp = super::parts::transcript_stamp(loaded.read(cx));
