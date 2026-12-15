@@ -420,10 +420,26 @@ impl ProjectView {
         let Some(root) = crate::location::root(definition.target()) else {
             return;
         };
+        let reader = definition.host_folder().and_then(|(host, _)| {
+            let readers = self.installed.directories()?;
+            if matches!(host, nocterm_project_model::HostLocator::Local) {
+                return Some(readers.local());
+            }
+            let workspace = self.workspace.upgrade()?;
+            let fs = crate::context::workspace_filesystem(
+                workspace.read(cx),
+                self.surface.source(cx),
+                self.presentation.parent_item,
+                host,
+                cx,
+            )?;
+            Some(readers.remote(fs))
+        });
         let editor = cx.new(|cx| {
             PathEditor::new(
                 definition.clone(),
                 root,
+                reader,
                 self.installed.model().clone(),
                 window,
                 cx,

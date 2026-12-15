@@ -11,11 +11,11 @@ pub(super) struct LocationState {
     reader: Option<Arc<dyn DirectoryRead>>,
 }
 impl LocationState {
-    pub(super) fn new(reader: Arc<dyn DirectoryRead>) -> Self {
+    pub(super) fn new(reader: Option<Arc<dyn DirectoryRead>>) -> Self {
         Self {
             directory: None,
             home: None,
-            reader: Some(reader),
+            reader,
         }
     }
     pub(super) fn replace_reader(&mut self, reader: Option<Arc<dyn DirectoryRead>>) {

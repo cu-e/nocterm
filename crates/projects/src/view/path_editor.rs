@@ -2,22 +2,17 @@
 //! Enter submits one checked edit. Focus loss discards only unsubmitted text.
 use crate::{ProjectOpenError, location};
 use gpui_kit::{
-    App, Context, Entity, EventEmitter, Focusable as _, Subscription, Window,
-    component::{
-        ActiveTheme as _, Sizable as _,
-        input::{self, Input, InputState, RopeExt as _},
-    },
-    div,
-    prelude::*,
+    App, Context, Entity, EventEmitter, Focusable as _, Subscription, Window, component::input,
+    div, prelude::*,
 };
-use nocterm_project_model::{ProjectDefinition, RootPath};
+use nocterm_project_model::{HostLocator, ProjectDefinition, RootPath};
 use nocterm_project_service::ProjectsHandle;
+use nocterm_ui::directory::{Directory, DirectoryRead, NavigationMode, PathInput};
 
 pub(super) struct PathEditor {
     expected: ProjectDefinition,
     projects: ProjectsHandle,
-    input: Entity<InputState>,
-    pending: bool,
+    input: Entity<PathInput>,
     _blur: Subscription,
 }
 
@@ -28,18 +23,27 @@ impl PathEditor {
     pub(super) fn new(
         expected: ProjectDefinition,
         root: RootPath,
+        reader: Option<std::sync::Arc<dyn DirectoryRead>>,
         projects: ProjectsHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let directory = match expected.host_folder() {
+            Some((HostLocator::Local, _)) => Directory::Local(root.as_str().into()),
+            _ => Directory::Remote(root.into()),
+        };
         let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).default_value(String::from(root));
-            let end = input.text().offset_to_position(input.text().len());
-            input.set_cursor_position(end, window, cx);
-            input
+            PathInput::inline(
+                "project-path-editor",
+                "Workspace directory",
+                directory,
+                reader,
+                window,
+                cx,
+            )
         });
         let blur = cx.on_blur(&input.focus_handle(cx), window, |this, _, cx| {
-            if !this.pending {
+            if !this.input.read(cx).navigating() {
                 cx.emit(Finished);
             }
         });
@@ -47,7 +51,6 @@ impl PathEditor {
             expected,
             projects,
             input,
-            pending: false,
             _blur: blur,
         }
     }
@@ -57,10 +60,13 @@ impl PathEditor {
     }
 
     fn candidate(&self, cx: &App) -> Result<Option<ProjectDefinition>, ProjectOpenError> {
-        let target = location::edit_root(
-            self.expected.target(),
-            self.input.read(cx).text().to_string(),
-        )?;
+        let mut path = self.input.read(cx).draft(cx);
+        // Completion leaves a separator to continue typing into the folder.
+        // RootPath requires the normalized spelling when committing it.
+        if path.len() > 1 && path.ends_with('/') {
+            path.pop();
+        }
+        let target = location::edit_root(self.expected.target(), path)?;
         if &target == self.expected.target() {
             return Ok(None);
         }
@@ -71,7 +77,7 @@ impl PathEditor {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.pending {
+        if self.input.read(cx).navigating() {
             return;
         }
         let candidate = match self.candidate(cx) {
@@ -82,16 +88,21 @@ impl PathEditor {
         let saved = self
             .projects
             .save(candidate, Some(self.expected.clone()), cx);
-        self.pending = true;
-        cx.notify();
+        self.input.update(cx, |input, cx| {
+            input.begin_navigation_with_mode(NavigationMode::KeepEditing, cx);
+        });
         cx.spawn_in(window, async move |this, cx| {
             let result = saved.await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if let Err(error) = result {
+                    let focused = this.focused(window, cx);
+                    if focused {
+                        this.input.update(cx, |input, cx| {
+                            input.navigation_failed(error.to_string(), cx)
+                        });
+                    }
                     report(error.into(), window, cx);
-                    if this.focused(window, cx) {
-                        this.pending = false;
-                        cx.notify();
+                    if focused {
                         return;
                     }
                 }
@@ -122,21 +133,10 @@ impl Render for PathEditor {
             }))
             .capture_action(cx.listener(|this, _: &input::Escape, _, cx| {
                 cx.stop_propagation();
-                if !this.pending {
+                if !this.input.read(cx).navigating() {
                     cx.emit(Finished);
                 }
             }))
-            .child(
-                Input::new(&self.input)
-                    .id("project-path-editor")
-                    .aria_label("Workspace directory")
-                    .xsmall()
-                    .appearance(false)
-                    .p_0()
-                    .size_full()
-                    .text_xs()
-                    .text_color(cx.theme().primary)
-                    .readonly(self.pending),
-            )
+            .child(self.input.clone())
     }
 }
