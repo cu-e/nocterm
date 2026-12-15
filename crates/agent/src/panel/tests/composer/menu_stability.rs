@@ -2,7 +2,112 @@ use super::*;
 use gpui_kit::{
     Bounds, InputEvent, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, ScrollDelta, point, px,
 };
+use nocterm_ai::model::controls::{ConfigCategory, ConfigGroup};
 use nocterm_workspace::WorkspaceEvent;
+
+#[gpui_kit::test]
+fn arrow_keys_move_between_filtered_models_and_enter_selects_the_highlight(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture(cx);
+    let options = vec![
+        ConfigGroup::new("other", "Other", vec![ConfigChoice::new("old", "5.5")]),
+        ConfigGroup::new(
+            "host",
+            "Host",
+            vec![ConfigChoice::new("remote", "OpenRouter 6.3")],
+        ),
+        ConfigGroup::new(
+            "local",
+            "Local",
+            vec![ConfigChoice::new("direct", "GPT 6.3")],
+        ),
+    ];
+    f.commands.config.set_options(vec![
+        ConfigOption::select("model", "Model", "old", options).category(ConfigCategory::Model),
+    ]);
+    new_chat(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("config-picker-model", cx);
+        window.input("6.3", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    for (key, selected) in [
+        ("", "config-model-remote"),
+        ("down", "config-model-direct"),
+        ("up", "config-model-remote"),
+        ("down", "config-model-direct"),
+    ] {
+        if !key.is_empty() {
+            cx.simulate_keystrokes(f.handle, key);
+        }
+        cx.update_window(f.handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("config-model-old").is_none());
+            let row = if selected == "config-model-remote" {
+                1usize
+            } else {
+                3
+            };
+            assert!(window.within(("config-row", row)).find(selected).visible());
+            assert_eq!(window.find(("config-row", row)).selected(), Some(true));
+        })
+        .unwrap();
+    }
+    assert!(f.commands.config.requests().is_empty());
+    cx.simulate_keystrokes(f.handle, "enter");
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("agent-picker").is_none());
+        assert_eq!(window.find("config-picker-model").label(), Some("GPT 6.3"));
+    })
+    .unwrap();
+    assert!(f.commands.prompts.lock().unwrap().is_empty());
+}
+
+#[gpui_kit::test]
+fn model_search_stays_visible_when_arrows_wrap_and_empty_results_ignore_enter(
+    cx: &mut TestAppContext,
+) {
+    let f = fixture(cx);
+    let options = (0..30)
+        .map(|i| ConfigChoice::new(i.to_string(), format!("Version {i}")))
+        .collect::<Vec<_>>();
+    f.commands.config.set_options(vec![
+        ConfigOption::select("model", "Model", "0", options).category(ConfigCategory::Model),
+    ]);
+    new_chat(&f, cx);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        window.click("config-picker-model", cx);
+    })
+    .unwrap();
+    cx.simulate_keystrokes(f.handle, "up");
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        let last = window.find("config-model-29");
+        assert_eq!(window.find(("config-row", 29usize)).selected(), Some(true));
+        assert!(last.bounds().bottom() <= window.find("agent-picker").bounds().bottom());
+        assert!(window.find("model-query").visible());
+        window.input("No such version", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(f.handle, |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    cx.simulate_keystrokes(f.handle, "down enter");
+    cx.update_window(f.handle, |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("model-query").visible());
+        assert!(window.try_find("config-model-29").is_none());
+    })
+    .unwrap();
+    assert!(f.commands.config.requests().is_empty());
+    assert!(f.commands.prompts.lock().unwrap().is_empty());
+}
 
 struct PanelHost(Entity<AgentPanel>);
 

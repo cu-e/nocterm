@@ -562,15 +562,15 @@ impl AgentPanel {
             ),
         });
         let frame = menu::MenuFrame::new(
-            kind,
             self.current(),
-            self.menus.query_input(),
             query,
             self.host.window_agents(cx),
             self.last_agent(cx),
             self.focus.clone(),
-            self.host.runtime().favorites(cx).clone(),
+            self.host.runtime().favorites(cx),
             attachment,
+            &mut self.menus,
+            cx,
         );
         menu::ConfigMenuRenderer::render_menu(frame, window, cx)
     }
