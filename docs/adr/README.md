@@ -180,3 +180,4 @@ acceptance; a later record supersedes an earlier one.
 | [0182](0182-workspace-chat-history.md) | Workspace history can follow General without redirecting terminals (amends 0067 and 0069) |
 | [0183](0183-agent-composer-preferences.md) | New chats inherit explicit composer choices for their agent (amends 0010) |
 | [0184](0184-inline-images-follow-prompt-order.md) | Images keep their place among the words of a prompt in the editor, transcript and agent request |
+| [0185](0185-terminal-inline-graphics.md) | Terminal graphics follow grid cells and decode on demand in visible views |

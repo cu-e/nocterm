@@ -102,6 +102,11 @@ unknown command exit; the existing `collect` retains its bounded-prefix behavior
 the stream and their own close-error policy. Neither helper opens a transport or
 adds native I/O to the domain.
 
+With a decoder installed, `nocterm-vt` bounds direct image transfers, retains
+encoded sources and projects surviving grid anchors as visible row spans.
+A reset discards partial transfers, sources and placements
+([ADR 0185](../adr/0185-terminal-inline-graphics.md)).
+
 Incremental text conversion belongs to `nocterm-vt`; the session domain only
 names the charset and typed conversion refusal.
 `Event::Restore` is the screen a host holds when a session is attached again: the owner

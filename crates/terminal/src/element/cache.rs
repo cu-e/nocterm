@@ -15,6 +15,8 @@ pub(crate) struct FrameCache {
     highlights: Rc<RefCell<Highlights>>,
     geometry: Rc<Cell<Option<Geometry>>>,
     palette: Rc<Cell<Option<Palette>>>,
+    #[cfg(test)]
+    graphics: Rc<RefCell<Vec<super::PaintedGraphic>>>,
 }
 
 impl Default for FrameCache {
@@ -26,13 +28,27 @@ impl Default for FrameCache {
             highlights: Rc::default(),
             geometry: Rc::default(),
             palette: Rc::default(),
+            #[cfg(test)]
+            graphics: Rc::default(),
         }
     }
 }
 
 impl FrameCache {
+    #[cfg(test)]
+    pub(crate) fn painted_graphics(&self) -> Ref<'_, Vec<super::PaintedGraphic>> {
+        self.graphics.borrow()
+    }
+    #[cfg(test)]
+    pub(super) fn graphic_draws(&self) -> std::cell::RefMut<'_, Vec<super::PaintedGraphic>> {
+        self.graphics.borrow_mut()
+    }
     pub(crate) fn invalidate(&self) {
-        self.dirty.set(true);
+        // A hidden tab may not publish again for a long time. Its last
+        // snapshot must not pin encoded pixels that the VT has evicted.
+        if !self.dirty.replace(true) {
+            self.frame.borrow_mut().graphics.clear();
+        }
     }
     pub(crate) fn frame(&self) -> Ref<'_, Frame> {
         self.frame.borrow()

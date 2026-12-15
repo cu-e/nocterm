@@ -1,97 +1,285 @@
-//! Bound OSC input before VTE's std-mode payload allocation. Normal output is
-//! passed in borrowed slices; no second terminal parser or output copy is used.
-const MAX_OSC_BYTES: usize = 1024 * 1024;
+//! Bound string controls before VTE's std-mode OSC allocation. Ordinary output
+//! takes the borrowed fast path. A graphic is never forwarded as terminal text.
+use crate::graphics::MAX_SOURCE_BYTES;
 
-#[derive(Default)]
+const MAX_OSC_BYTES: usize = 1024 * 1024;
+const MAX_HEADER: usize = 4096;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    Kitty,
+    Sixel,
+    Iterm,
+}
+
+pub(crate) enum Input<'a> {
+    Bytes(&'a [u8]),
+    Graphic(Kind, &'a [u8], Vec<u8>),
+    Abort,
+    Reset,
+}
+
+#[derive(Default, Clone, Copy)]
 enum State {
     #[default]
     Pass,
     Escape,
     Osc,
-    Discard,
+    Probe(Kind),
+    Data(Kind),
+    End(Kind),
+    Discard(bool),
 }
 #[derive(Default)]
 pub(crate) struct OscGuard {
     state: State,
     payload: Vec<u8>,
+    header: Vec<u8>,
 }
 impl OscGuard {
-    pub(crate) fn advance(&mut self, mut bytes: &[u8], mut feed: impl FnMut(&[u8])) {
-        while !bytes.is_empty() {
+    pub(crate) fn dispatch(
+        &mut self,
+        mut bytes: &[u8],
+        graphics: bool,
+        mut feed: impl FnMut(Input<'_>),
+    ) {
+        while let Some(&byte) = bytes.first() {
             match self.state {
                 State::Pass => {
-                    // ESC itself reaches VTE. The OSC introducer `]` stays
-                    // withheld until the bounded sequence can safely dispatch.
-                    if let Some(index) = memchr::memchr(0x1b, bytes) {
-                        feed(&bytes[..=index]);
-                        bytes = &bytes[index + 1..];
-                        self.state = State::Escape;
-                    } else {
-                        feed(bytes);
+                    // Withhold the control introducer until the sequence is identified.
+                    let Some(index) = memchr::memchr(0x1b, bytes) else {
+                        feed(Input::Bytes(bytes));
                         return;
-                    }
+                    };
+                    feed(Input::Bytes(&bytes[..=index]));
+                    bytes = &bytes[index + 1..];
+                    self.state = State::Escape;
                 }
                 State::Escape => {
-                    let byte = bytes[0];
                     bytes = &bytes[1..];
-                    if byte == b']' {
-                        self.payload.clear();
-                        self.payload.push(byte);
-                        self.state = State::Osc;
-                    } else {
-                        feed(&[byte]);
-                        // Match VTE's Escape state: C0 execution/high bytes and
-                        // repeated ESC do not finish it; intermediates/finals do.
-                        if matches!(byte, 0x18 | 0x1a | 0x20..=0x7e) {
-                            self.state = State::Pass;
+                    match byte {
+                        b']' => {
+                            self.payload.clear();
+                            self.payload.push(byte);
+                            self.state = State::Osc;
+                        }
+                        b'_' | b'P' if graphics => {
+                            self.header.clear();
+                            self.header.push(byte);
+                            self.state = State::Probe(if byte == b'_' {
+                                Kind::Kitty
+                            } else {
+                                Kind::Sixel
+                            });
+                        }
+                        _ => {
+                            feed(Input::Bytes(&[byte]));
+                            if graphics && byte == b'c' {
+                                feed(Input::Reset);
+                            }
+                            // Match VTE: high bytes, repeated ESC and most C0s keep Escape.
+                            if matches!(byte, 0x18 | 0x1a | 0x20..=0x7e) {
+                                self.state = State::Pass;
+                            }
                         }
                     }
                 }
                 State::Osc => {
-                    let byte = bytes[0];
+                    self.osc(byte, graphics, &mut feed);
                     bytes = &bytes[1..];
-                    if matches!(byte, 0x07 | 0x18 | 0x1a | 0x1b) {
-                        feed(&self.payload);
-                        feed(&[byte]);
-                        self.payload.clear();
-                        self.state = if byte == 0x1b {
-                            State::Escape
-                        } else {
-                            State::Pass
-                        };
-                    } else if self.payload.len() == MAX_OSC_BYTES {
-                        // CAN/SUB are unsafe here: VTE dispatches the partial
-                        // OSC when receiving them. VTE has seen only ESC, so its
-                        // ST final safely clears that escape without any OSC.
-                        feed(b"\\");
-                        self.payload.clear();
-                        self.state = State::Discard;
+                }
+                State::Probe(kind) => {
+                    self.probe(kind, byte, &mut feed);
+                    bytes = &bytes[1..];
+                }
+                State::Data(kind) => {
+                    bytes = self.data(kind, bytes, &mut feed);
+                }
+                State::End(kind) => {
+                    if byte == b'\\' {
+                        self.complete(kind, &mut feed);
+                        bytes = &bytes[1..];
                     } else {
-                        self.payload.push(byte);
+                        self.abort(&mut feed);
+                        feed(Input::Bytes(b"\x1b"));
+                        self.state = State::Escape;
                     }
                 }
-                State::Discard => {
-                    if let Some(index) = bytes
-                        .iter()
-                        .position(|byte| matches!(*byte, 0x07 | 0x18 | 0x1a | 0x1b))
-                    {
-                        let byte = bytes[index];
-                        bytes = &bytes[index + 1..];
-                        if byte == 0x1b {
-                            feed(&[byte]);
-                            self.state = State::Escape;
-                        } else {
-                            self.state = State::Pass;
-                        }
-                    } else {
+                State::Discard(osc) => {
+                    let Some(index) = terminator(bytes, osc) else {
                         return;
-                    }
+                    };
+                    let end = bytes[index];
+                    bytes = &bytes[index + 1..];
+                    self.resume(end, &mut feed);
                 }
             }
         }
     }
-}
 
+    fn osc(&mut self, byte: u8, graphics: bool, feed: &mut impl FnMut(Input<'_>)) {
+        if matches!(byte, 0x07 | 0x18 | 0x1a | 0x1b) {
+            if graphics && self.payload == b"]1337;FileEnd" && matches!(byte, 7 | 27) {
+                feed(Input::Bytes(b"\\"));
+                self.header.clear();
+                self.header.extend_from_slice(b"FileEnd");
+                self.payload.clear();
+                self.finish_data(Kind::Iterm, byte, feed);
+                return;
+            }
+            feed(Input::Bytes(&self.payload));
+            feed(Input::Bytes(&[byte]));
+            self.payload.clear();
+            self.state = if byte == 0x1b {
+                State::Escape
+            } else {
+                State::Pass
+            };
+        } else if self.payload.len() == MAX_OSC_BYTES {
+            // VTE has seen only ESC. Clear that escape without dispatching a partial OSC.
+            feed(Input::Bytes(b"\\"));
+            self.payload.clear();
+            self.state = State::Discard(true);
+        } else {
+            self.payload.push(byte);
+            if graphics
+                && matches!(
+                    self.payload.as_slice(),
+                    b"]1337;File=" | b"]1337;MultipartFile=" | b"]1337;FilePart="
+                )
+            {
+                feed(Input::Bytes(b"\\"));
+                self.header.clear();
+                self.header.extend_from_slice(&self.payload[6..]);
+                self.payload.clear();
+                self.state = if self.header == b"FilePart=" {
+                    State::Data(Kind::Iterm)
+                } else {
+                    State::Probe(Kind::Iterm)
+                };
+            }
+        }
+    }
+
+    fn probe(&mut self, kind: Kind, byte: u8, feed: &mut impl FnMut(Input<'_>)) {
+        let start = match kind {
+            Kind::Kitty => byte == b'G',
+            Kind::Sixel => byte == b'q',
+            Kind::Iterm => byte == b':',
+        };
+        if start {
+            if kind != Kind::Iterm {
+                feed(Input::Bytes(b"\\"));
+                self.header.remove(0);
+            }
+            self.payload.clear();
+            self.state = State::Data(kind);
+        } else if kind == Kind::Iterm {
+            if matches!(byte, 7 | 24 | 26 | 27) {
+                if self.header.starts_with(b"MultipartFile=") {
+                    self.finish_data(kind, byte, feed);
+                } else {
+                    self.abort(feed);
+                    self.resume(byte, feed);
+                }
+            } else if self.header.len() >= MAX_HEADER {
+                self.abort(feed);
+                self.state = State::Discard(true);
+            } else {
+                self.header.push(byte)
+            }
+        } else if kind == Kind::Sixel
+            && self.header.len() < 64
+            && matches!(byte, b'0'..=b'9' | b';')
+        {
+            self.header.push(byte);
+        } else {
+            feed(Input::Bytes(&self.header));
+            feed(Input::Bytes(&[byte]));
+            self.state = if byte == 27 {
+                State::Escape
+            } else {
+                State::Pass
+            };
+        }
+    }
+
+    fn data<'a>(
+        &mut self,
+        kind: Kind,
+        bytes: &'a [u8],
+        feed: &mut impl FnMut(Input<'_>),
+    ) -> &'a [u8] {
+        let osc = kind == Kind::Iterm;
+        let count = terminator(bytes, osc).unwrap_or(bytes.len());
+        let cap = if kind == Kind::Kitty {
+            64 * 1024
+        } else {
+            MAX_SOURCE_BYTES
+        };
+        if count > cap - self.payload.len() {
+            self.abort(feed);
+            self.state = State::Discard(osc);
+        } else {
+            crate::graphics::append(&mut self.payload, &bytes[..count]);
+        }
+        let Some((&end, rest)) = bytes[count..].split_first() else {
+            return &[];
+        };
+        if matches!(self.state, State::Discard(_)) {
+            self.resume(end, feed)
+        } else {
+            self.finish_data(kind, end, feed)
+        }
+        rest
+    }
+    fn finish_data(&mut self, kind: Kind, end: u8, feed: &mut impl FnMut(Input<'_>)) {
+        match end {
+            27 => self.state = State::End(kind),
+            7 => self.complete(kind, feed),
+            _ => {
+                self.abort(feed);
+                self.state = State::Pass;
+            }
+        }
+    }
+    fn complete(&mut self, kind: Kind, feed: &mut impl FnMut(Input<'_>)) {
+        feed(Input::Graphic(
+            kind,
+            &self.header,
+            std::mem::take(&mut self.payload),
+        ));
+        self.state = State::Pass;
+    }
+    fn abort(&mut self, feed: &mut impl FnMut(Input<'_>)) {
+        self.payload = Vec::new();
+        feed(Input::Abort);
+    }
+    fn resume(&mut self, end: u8, feed: &mut impl FnMut(Input<'_>)) {
+        self.state = if end == 27 {
+            feed(Input::Bytes(b"\x1b"));
+            State::Escape
+        } else {
+            State::Pass
+        };
+    }
+
+    #[cfg(test)]
+    fn advance(&mut self, bytes: &[u8], mut feed: impl FnMut(&[u8])) {
+        self.dispatch(bytes, true, |input| match input {
+            Input::Bytes(bytes) => feed(bytes),
+            _ => panic!("expected ordinary terminal bytes"),
+        });
+    }
+}
+fn terminator(bytes: &[u8], osc: bool) -> Option<usize> {
+    if !osc {
+        return memchr::memchr3(0x18, 0x1a, 0x1b, bytes);
+    }
+    // Stop at BEL even if many inline files arrived in the same read.
+    let pos = memchr::memchr3(7, 0x18, 0x1b, bytes);
+    memchr::memchr(0x1a, &bytes[..pos.unwrap_or(bytes.len())]).or(pos)
+}
 #[cfg(test)]
 mod tests {
     use super::*;

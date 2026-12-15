@@ -416,6 +416,11 @@ caller deadline. Expired queued work is skipped. An uncancellable system lookup 
 worker until actual return, isolating optional country acquisition from other fact jobs.
 ## Image codec
 
+For terminal graphics the same native codec implements VT's `GraphicDecoder`.
+It validates base64, optional zlib, dimensions and animation budgets, composes
+GIF frames and rasterizes SIXEL. It returns owned straight BGRA8 buffers.
+Only the supplied bytes reach this port.
+
 `nocterm-image-codec::NativeImageCodec` implements AI's image inspector and
 thumbnailer without filesystem access, GPUI or its own workers. PNG, JPEG, GIF and
 WebP decoding applies shared pure preflight before bounded decoder allocation:

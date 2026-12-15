@@ -5815,8 +5815,12 @@ dependencies = [
 name = "nocterm-image-codec"
 version = "0.0.0"
 dependencies = [
+ "base64 0.22.1",
+ "flate2",
+ "gif 0.14.2",
  "image",
  "nocterm-ai",
+ "nocterm-vt",
  "png 0.18.1",
 ]
 
@@ -6356,8 +6360,10 @@ dependencies = [
 name = "nocterm-terminal"
 version = "0.0.0"
 dependencies = [
+ "async-channel",
  "futures",
  "gpui-kit",
+ "image",
  "nocterm-hubs-model",
  "nocterm-project-model",
  "nocterm-project-providers",
@@ -6542,6 +6548,7 @@ name = "nocterm-vt"
 version = "0.0.0"
 dependencies = [
  "alacritty_terminal",
+ "base64 0.22.1",
  "encoding_rs",
  "memchr",
  "nocterm-session",

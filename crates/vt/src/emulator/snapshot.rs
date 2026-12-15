@@ -7,6 +7,7 @@ pub(super) struct PaintState {
     cursor: Option<(Point, CursorStyle)>,
     selection: Option<Selection>,
     display_offset: usize,
+    graphics_revision: u64,
     palette_revision: u64,
 }
 
@@ -39,6 +40,7 @@ impl Emulator {
                 .filter(|(_, style)| style.shape != AnsiCursorShape::Hidden),
             selection: self.term.selection.clone(),
             display_offset,
+            graphics_revision: self.graphics.as_deref().map_or(0, Graphics::revision),
             palette_revision: self.term.palette_revision(),
         }
     }
@@ -164,24 +166,35 @@ impl Emulator {
         });
     }
 
+    /// Inclusive grid range, extending a final wide character over its spacer.
+    fn search_cells(&self) -> Option<(Point, Point)> {
+        let (generation, range) = self.search_match?;
+        if generation != self.search_generation {
+            return None;
+        }
+        let start = Point::new(
+            Line(range.start.line),
+            Column(usize::from(range.start.column)),
+        );
+        let mut end = Point::new(Line(range.end.line), Column(usize::from(range.end.column)));
+        if self.term.grid()[end].flags.contains(Flags::WIDE_CHAR) {
+            end.column += 1;
+        }
+        Some((start, end))
+    }
+
     fn snapshot_cells(&self, top: Line, selection: Option<SelectionRange>, frame: &mut Frame) {
+        frame.graphics.clear();
+        let mut projection = self
+            .graphics
+            .as_ref()
+            .and_then(|g| g.projection(&mut frame.graphics));
         frame.combining.clear();
         frame.cells.clear();
         let cols = usize::from(frame.size.cols);
         frame.cells.reserve(cols * usize::from(frame.size.rows));
 
-        let search = self.search_match.and_then(|(generation, range)| {
-            if generation != self.search_generation {
-                return None;
-            }
-            let end = Point::new(Line(range.end.line), Column(usize::from(range.end.column)));
-            let end_wide = self.term.grid()[end].flags.contains(Flags::WIDE_CHAR);
-            Some((
-                (range.start.line, usize::from(range.start.column)),
-                (range.end.line, end.column.0 + usize::from(end_wide)),
-            ))
-        });
-
+        let search = self.search_cells();
         let grid = self.term.grid();
         let blank = Cell {
             fg: self.resolve_indexed(NamedColor::Foreground as usize),
@@ -194,13 +207,18 @@ impl Emulator {
             let row = &grid[line];
             let selection =
                 selection.filter(|range| range.start.line <= line && line <= range.end.line);
-            let search = search.filter(|(start, end)| start.0 <= index && index <= end.0);
+            let search = search.filter(|(start, end)| start.line <= line && line <= end.line);
             let end = if selection.is_none() && search.is_none() {
                 row.occupied_end()
             } else {
                 cols
             };
             for (col, cell) in row[..Column(end)].iter().enumerate() {
+                if let Some(projector) = &mut projection
+                    && let Some(marker) = cell.graphic()
+                {
+                    projector.project(marker, col as u16, (index - top.0) as u16);
+                }
                 let flags = cell.flags;
 
                 frame.cells.push(Cell {
@@ -222,7 +240,7 @@ impl Emulator {
                     selected: selection
                         .is_some_and(|selection| selection.contains(Point::new(line, Column(col)))),
                     search_hit: search.is_some_and(|(start, end)| {
-                        let point = (line.0, col);
+                        let point = Point::new(line, Column(col));
                         start <= point && point <= end
                     }),
                 });
