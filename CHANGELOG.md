@@ -1,5 +1,27 @@
 # Changelog
 
+## [4.5.0](https://github.com/cu-e/nocterm/compare/v4.4.0...v4.5.0) (2026-12-15)
+
+
+### Features
+
+* **projects:** split workspace settings into sidebar sections ([bc6eb4f](https://github.com/cu-e/nocterm/commit/bc6eb4fec67c614ead0ec96a3971ac3e87336636))
+* **ui:** complete accessible paths without submitting the form ([c113c62](https://github.com/cu-e/nocterm/commit/c113c62030cf577f75bf68bb7ce3bc3032316970))
+
+
+### Bug Fixes
+
+* **agent:** keep pasted images compact through submission ([843d53e](https://github.com/cu-e/nocterm/commit/843d53ea768c7996e966db6edd74caee2df16cbc))
+* **agent:** keep sent images inline and delay preparation feedback ([602d920](https://github.com/cu-e/nocterm/commit/602d92020c560caaa99c40cf41dada093eb819ab))
+* **agent:** navigate filtered models with the arrow keys ([bf55045](https://github.com/cu-e/nocterm/commit/bf55045ba1a1da38810bf8d0c92a3fd22326a5dd))
+* **gpui-component:** keep popup menu highlights visible ([52ef2b9](https://github.com/cu-e/nocterm/commit/52ef2b902627343828a68952b7cd684d0f389c73))
+* **gpui-component:** support stationary dialog content ([18b8f01](https://github.com/cu-e/nocterm/commit/18b8f0107edca234f1d675ef8891e08b127597ad))
+* **local:** advertise inline Kitty graphics to terminal clients ([308a4bd](https://github.com/cu-e/nocterm/commit/308a4bdf5a815561d0168f052bda30b005bfb7fb))
+* **local:** restore terminal colors after headless startup ([79b6094](https://github.com/cu-e/nocterm/commit/79b6094a824f4756c0f6fccaeaa0e88d1fd178fd))
+* **projects:** complete workspace folder paths on Tab ([52f00d8](https://github.com/cu-e/nocterm/commit/52f00d826da7ed45259d241c3a95ddab7191551c))
+* **projects:** skip deletion prompts for empty private history ([4a2b7c1](https://github.com/cu-e/nocterm/commit/4a2b7c110f127cbe1b5c24a90090e1c82bb6ef12))
+* **workspace:** open inner tabs without invoking quick connect ([4e40d1c](https://github.com/cu-e/nocterm/commit/4e40d1cafc200c33f6a792ac5420bdd1df02615f))
+
 ## [4.4.0](https://github.com/cu-e/nocterm/compare/v4.3.0...v4.4.0) (2026-12-15)
 
 
