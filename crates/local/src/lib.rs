@@ -236,6 +236,11 @@ fn start(
     let mut command = CommandBuilder::new(&program);
     if isolated {
         command.env_clear();
+    } else {
+        // Codex and other clients select inline graphics from the program
+        // name before sending any probes. Keep TERM usable with stock terminfo.
+        command.env("TERM_PROGRAM", "nocterm-kitty-graphics");
+        command.env_remove("TERM_PROGRAM_VERSION");
     }
     let integration = if launch.integration && launch.args.is_empty() {
         prepare_integration(&program, &mut command)?

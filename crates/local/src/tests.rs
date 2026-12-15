@@ -152,7 +152,10 @@ fn isolated_command_user_close_reaps_process() {
 fn local_pty_emits_output_and_reaps_exit() {
     let launch = ShellLaunch {
         program: Some("/bin/sh".into()),
-        args: vec!["-c".into(), "printf local-pty-ok; exit 7".into()],
+        args: vec![
+            "-c".into(),
+            "printf 'local-pty-ok %s %s' \"$TERM\" \"$TERM_PROGRAM\"; exit 7".into(),
+        ],
         integration: false,
         ..Default::default()
     };
@@ -167,7 +170,10 @@ fn local_pty_emits_output_and_reaps_exit() {
             _ => {}
         }
     }
-    assert!(String::from_utf8_lossy(&output).contains("local-pty-ok"));
+    assert!(
+        String::from_utf8_lossy(&output)
+            .contains("local-pty-ok xterm-256color nocterm-kitty-graphics")
+    );
 }
 #[cfg(unix)]
 #[test]
@@ -179,10 +185,14 @@ fn launch_cwd_environment_and_resize_use_real_pty() {
         program: Some("/bin/sh".into()),
         args: vec![
             "-c".into(),
-            "pwd; printf '%s' \"$NOCTERM_PTY_TEST\"; stty size".into(),
+            "pwd; printf '%s %s' \"$TERM_PROGRAM\" \"$NOCTERM_PTY_TEST\"; stty size".into(),
         ],
         cwd: Some(cwd.to_string_lossy().into_owned()),
-        env: std::collections::BTreeMap::from([("NOCTERM_PTY_TEST".into(), "env-ok ".into())]),
+        env: [
+            ("NOCTERM_PTY_TEST".into(), "env-ok ".into()),
+            ("TERM_PROGRAM".into(), "custom".into()),
+        ]
+        .into(),
         integration: false,
     };
     let mut req = request(launch.clone());
@@ -201,7 +211,7 @@ fn launch_cwd_environment_and_resize_use_real_pty() {
     }
     let output = String::from_utf8_lossy(&out);
     assert!(output.contains(cwd.to_str().unwrap()));
-    assert!(output.contains("env-ok 31 97"), "{output}");
+    assert!(output.contains("custom env-ok 31 97"), "{output}");
 }
 #[cfg(unix)]
 #[test]

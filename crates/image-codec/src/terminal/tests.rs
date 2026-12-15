@@ -218,3 +218,44 @@ fn a_streamed_inline_gif_reaches_the_native_decoder_with_its_frame_timing() {
     assert_eq!(decoded.plays, None);
     assert_eq!(decoded.frames[1].delay, Duration::from_millis(70));
 }
+
+#[test]
+fn codex_sidebar_png_survives_fragmented_output_and_repositioning() {
+    use nocterm_vt::{Emulator, Frame, TermSize};
+
+    let mut term =
+        Emulator::new(TermSize::new(80, 24, 8, 16), Default::default()).with_graphics(true);
+    let png = STANDARD.encode(encoded(ImageFormat::Png, 64, 32));
+    let (head, tail) = png.split_at(48);
+    let stream = format!(
+        "\x1b[?2026h\x1b[3;51H\x1b_Ga=T,t=d,f=100,c=8,r=2,q=2,i=741,m=1,C=1;{head}\x1b\\\
+         \x1b_Gm=0,q=2;{tail}\x1b\\\x1b[?2026l"
+    );
+    for fragment in stream.as_bytes().chunks(11) {
+        assert!(term.advance(fragment).is_empty());
+    }
+    let mut frame = Frame::default();
+    term.snapshot(&mut frame);
+    let [image] = frame.graphics.as_slice() else {
+        panic!("expected one sidebar image")
+    };
+    assert_eq!(
+        (image.col, image.row, image.cols, image.rows),
+        (50, 2, 8, 2)
+    );
+    let pixels = NativeImageCodec.decode(&image.source).unwrap();
+    assert_eq!(pixels.frames[0].bgra, [71, 53, 31, 255].repeat(64 * 32));
+
+    let source = image.source.clone();
+    let update = b"\x1b[4;61H\x1b_Ga=d,d=i,i=741,q=2;\x1b\\\x1b_Ga=p,i=741,c=4,r=1,C=1,q=2;\x1b\\";
+    assert!(term.advance(update).is_empty());
+    term.snapshot(&mut frame);
+    let [image] = frame.graphics.as_slice() else {
+        panic!("expected only the repositioned image")
+    };
+    assert_eq!(
+        (image.col, image.row, image.cols, image.rows),
+        (60, 3, 4, 1)
+    );
+    assert!(std::sync::Arc::ptr_eq(&source, &image.source));
+}
