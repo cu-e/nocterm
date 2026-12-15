@@ -332,7 +332,7 @@ impl ComposerRenderer {
                 thread.read(cx).tool_bytes()
             )
         };
-        let preparing = composer.preparing();
+        let preparing = composer.showing_progress();
         let file_action = if preparing {
             "Preparing images…"
         } else {

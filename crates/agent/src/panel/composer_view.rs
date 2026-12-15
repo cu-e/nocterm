@@ -74,8 +74,13 @@ struct ComposerState {
     edit: Option<QueueEdit>,
     loading: Option<(EntityId, String)>,
     revision: u64,
-    image_preparation: Option<(Task<()>, Anchor)>,
+    image_preparation: Option<PendingImages>,
     images: ImageTokens,
+}
+struct PendingImages {
+    _task: Task<()>,
+    anchor: Anchor,
+    show_progress: bool,
 }
 struct QueueEdit {
     chat: EntityId,
@@ -226,6 +231,24 @@ impl ComposerView {
     pub(super) fn preparing(&self) -> bool {
         self.state.image_preparation.is_some() || self.preparing_edit()
     }
+    /// Only for presentation. Submission and picking files check `preparing` immediately.
+    pub(super) fn showing_progress(&self) -> bool {
+        self.preparing_edit()
+            || self
+                .state
+                .image_preparation
+                .as_ref()
+                .is_some_and(|pending| pending.show_progress)
+    }
+    pub(super) fn reveal_progress(&mut self, binding: &ComposerBinding) -> bool {
+        if self.current(binding)
+            && let Some(pending) = &mut self.state.image_preparation
+        {
+            pending.show_progress = true;
+            return true;
+        }
+        false
+    }
     pub(super) fn preparing_edit(&self) -> bool {
         self.state.edit.as_ref().is_some_and(|edit| !edit.ready)
     }
@@ -373,7 +396,11 @@ impl ComposerView {
         }
     }
     pub(super) fn install_image_preparation(&mut self, task: Task<()>, cx: &App) {
-        self.state.image_preparation = Some((task, Anchor::capture(self.input.read(cx))));
+        self.state.image_preparation = Some(PendingImages {
+            _task: task,
+            anchor: Anchor::capture(self.input.read(cx)),
+            show_progress: false,
+        });
     }
     pub(super) fn cancel_image_preparation(&mut self) {
         self.state.image_preparation = None;
@@ -386,7 +413,7 @@ impl ComposerView {
         cx: &mut App,
     ) -> Result<Option<super::image_preparation::PendingPreview>, super::images::ImageAttachError>
     {
-        let Some((_, anchor)) = self.state.image_preparation.take() else {
+        let Some(PendingImages { anchor, .. }) = self.state.image_preparation.take() else {
             return Ok(None);
         };
         let (result, permit) = work;

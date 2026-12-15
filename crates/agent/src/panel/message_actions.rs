@@ -68,15 +68,18 @@ impl MessageCopy {
         // Agent text and user parts can append within a generation. Keep
         // the extent the button had when drawn, including unrevealed text.
         Some(match (&self.extent, entry) {
-            (CopyExtent::UserParts(count), Entry::User(parts)) => parts
-                .get(..*count)?
-                .iter()
-                .filter_map(|part| match part {
-                    Content::Text(text) => Some(text.text.as_str()),
-                    _ => None,
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
+            (CopyExtent::UserParts(count), Entry::User(parts)) => {
+                let mut value = String::new();
+                for (line_break, part) in user_parts(parts.get(..*count)?) {
+                    if let Content::Text(text) = part {
+                        if line_break {
+                            value.push('\n');
+                        }
+                        value.push_str(&text.text);
+                    }
+                }
+                value
+            }
             (CopyExtent::AgentBytes(bytes), Entry::Agent(text)) => text.get(..*bytes)?.to_owned(),
             _ => return None,
         })
@@ -108,17 +111,40 @@ fn sent_at_in_zone(seconds: u64, now: jiff::Timestamp, zone: &jiff::tz::TimeZone
     }
 }
 
-/// Markdown that shows `text` literally.
-pub(super) fn escape_markdown(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len());
+/// Explicit text blocks start new lines. A picture splits one original run
+/// into blocks, so neither display nor copy adds a break around it.
+pub(super) fn user_parts(parts: &[Content]) -> impl Iterator<Item = (bool, &Content)> {
+    let mut after_text = false;
+    parts.iter().map(move |part| {
+        let line_break = match part {
+            Content::Text(_) => std::mem::replace(&mut after_text, true),
+            part if nocterm_ai::images::is_picture(part) => {
+                after_text = false;
+                false
+            }
+            _ => false,
+        };
+        (line_break, part)
+    })
+}
+
+/// Append literal user text, keeping indentation out of Markdown code blocks
+/// so that a following inline picture still participates in the paragraph.
+pub(super) fn escape_markdown(escaped: &mut String, text: &str) {
+    escaped.reserve(text.len());
     for ch in text.chars() {
-        if ch.is_ascii_punctuation() {
-            escaped.push('\\');
+        match ch {
+            '\n' => escaped.push_str("  \n"),
+            ' ' if escaped.is_empty() || escaped.ends_with('\n') => escaped.push_str("&#32;"),
+            '\t' if escaped.is_empty() || escaped.ends_with('\n') => escaped.push_str("&#9;"),
+            _ => {
+                if ch.is_ascii_punctuation() {
+                    escaped.push('\\');
+                }
+                escaped.push(ch);
+            }
         }
-        escaped.push(ch);
     }
-    // A single newline is a soft break in Markdown; keep the user's lines.
-    escaped.replace('\n', "  \n")
 }
 
 pub(super) struct MessageRowActions {
@@ -239,6 +265,8 @@ mod tests {
 
     #[test]
     fn escaped_text_keeps_punctuation_and_lines() {
-        assert_eq!(escape_markdown("*a*\nb"), "\\*a\\*  \nb");
+        let mut escaped = String::new();
+        escape_markdown(&mut escaped, "*a*\nb");
+        assert_eq!(escaped, "\\*a\\*  \nb");
     }
 }

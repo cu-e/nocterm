@@ -16,7 +16,9 @@ use super::{
     AgentPanel,
     image_chip::ImageChip,
     image_pipeline::PreviewState,
-    message_actions::{CopyExtent, MESSAGE_GROUP, MessageCopy, MessageRowActions, escape_markdown},
+    message_actions::{
+        CopyExtent, MESSAGE_GROUP, MessageCopy, MessageRowActions, escape_markdown, user_parts,
+    },
     widgets::{chat_markdown, chat_markdown_in, disclosure_header, safe_markdown},
 };
 
@@ -29,6 +31,7 @@ pub(super) enum PreviewError {
     #[error("Could not decode the preview for rendering")]
     Render(#[source] Box<dyn std::error::Error + Send + Sync>),
 }
+mod inline_prompt;
 mod literal_viewport;
 pub(super) mod tool_input;
 pub(super) mod tool_output;
@@ -116,6 +119,9 @@ impl EntryRenderer {
             .test_support()
             .min_w_0()
             .max_w(relative(0.88))
+            // Stretch can rewrap inline objects at a narrower final width
+            // while retaining the height measured for the wider paragraph.
+            .items_start()
             .gap_1()
             .px_3()
             .py_2()
@@ -123,29 +129,30 @@ impl EntryRenderer {
             .bg(cx.theme().muted);
         let mut files = h_flex().flex_wrap().gap_1();
         let mut has_files = false;
-        for (part_index, part) in parts.iter().enumerate() {
+        let mut source = String::new();
+        let mut pictures = inline_prompt::Pictures::default();
+        for (part_index, (line_break, part)) in user_parts(parts).enumerate() {
             match part {
                 Content::Text(content) => {
-                    bubble = bubble.child(chat_markdown(
-                        (
-                            SharedString::from(format!("user-text-{}", frame.index)),
-                            part_index,
-                        ),
-                        escape_markdown(&content.text),
-                    ));
+                    if line_break {
+                        source.push_str("  \n");
+                    }
+                    escape_markdown(&mut source, &content.text);
                 }
                 Content::Image(image) => {
                     let state = Self::preview(image, messages, pending);
-                    bubble = bubble.child(
-                        ImageChip::from_preview(state)
-                            .render(("user-image", part_index), false, cx)
-                            .self_start()
-                            .h_5()
-                            .pr_1(),
+                    pictures.push(
+                        &mut source,
+                        part_index,
+                        inline_prompt::Picture::Chip(ImageChip::from_preview(state)),
                     );
                 }
                 Content::ResourceReference(link) if nocterm_ai::images::is_picture(part) => {
-                    bubble = bubble.child(Self::file(&link.name, IconName::Image, cx));
+                    pictures.push(
+                        &mut source,
+                        part_index,
+                        inline_prompt::Picture::Reference(link.name.clone()),
+                    );
                 }
                 Content::ResourceReference(link) => {
                     has_files = true;
@@ -153,6 +160,10 @@ impl EntryRenderer {
                 }
                 _ => {}
             }
+        }
+        if !source.is_empty() {
+            let text = chat_markdown(("user-text", frame.index), source);
+            bubble = bubble.child(pictures.embed(text));
         }
         if has_files {
             bubble = bubble.child(files);
@@ -165,7 +176,7 @@ impl EntryRenderer {
         ))
     }
     /// A file the message carried: its name beside a paperclip.
-    fn file(name: &str, icon: IconName, cx: &Context<AgentPanel>) -> gpui_kit::Div {
+    fn file(name: &str, icon: IconName, cx: &gpui_kit::App) -> gpui_kit::Div {
         h_flex()
             .gap_1()
             .px_1p5()
@@ -179,7 +190,7 @@ impl EntryRenderer {
                     .size_3()
                     .text_color(cx.theme().muted_foreground),
             )
-            .child(name.to_owned())
+            .child(div().min_w_0().truncate().child(name.to_owned()))
     }
     fn agent(
         mut row: gpui_kit::Stateful<gpui_kit::Div>,

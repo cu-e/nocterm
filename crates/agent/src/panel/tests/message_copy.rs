@@ -128,6 +128,30 @@ fn a_painted_copy_cannot_read_a_replacement_transcript(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
+fn copying_a_sent_prompt_preserves_the_original_text_around_pictures(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    thread.update(cx, |thread, cx| {
+        restore_entries(
+            &f,
+            thread,
+            vec![Entry::User(vec![
+                Content::text("привет "),
+                prompt_image().content(),
+                Content::text("что тут?\n[Image](#prompt-image-0)"),
+            ])],
+            cx,
+        );
+    });
+    super::queue_layout::settle(&f, cx);
+    assert_eq!(
+        click_painted_copy(&f, cx, |_| {}),
+        "привет что тут?\n[Image](#prompt-image-0)"
+    );
+}
+
+#[gpui_kit::test]
 fn copy_keeps_user_text_parts_in_order_and_omits_attachments(cx: &mut TestAppContext) {
     use nocterm_ai::model::content::ResourceReference;
 

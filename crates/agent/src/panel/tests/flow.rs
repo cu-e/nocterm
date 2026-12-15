@@ -547,23 +547,10 @@ fn slash_commands_match_adapter_first_block_and_preserve_history_fallback(cx: &m
     cx.update(|cx| assert!(!thread.read(cx).document().pending_history()));
 }
 
-#[gpui_kit::test]
-fn pending_image_preparation_blocks_early_submit_and_retains_prompt(cx: &mut TestAppContext) {
-    let f = fixture(cx);
-    f.connector.support_images();
-    new_chat(&f, cx);
-    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+fn hold_image_preparation(f: &Fixture, cx: &mut TestAppContext) -> oneshot::Sender<()> {
     let (ready, wait) = oneshot::channel();
     let bytes = image_bytes();
     let codec = image_codec();
-    let composer_bounds = |cx: &mut TestAppContext| {
-        queue_layout::settle(&f, cx);
-        cx.update_window(f.handle, |_, window, _| {
-            window.find("agent-composer").bounds()
-        })
-        .unwrap()
-    };
-    let before = composer_bounds(cx);
     cx.update_window(f.handle, |_, window, cx| {
         replace_composer_value(
             f.panel.read(cx).composer_focus(cx),
@@ -589,11 +576,86 @@ fn pending_image_preparation_blocks_early_submit_and_retains_prompt(cx: &mut Tes
         });
     })
     .unwrap();
+    ready
+}
+
+fn send_color(f: &Fixture, progress: bool, cx: &mut TestAppContext) -> gpui_kit::Hsla {
+    queue_layout::settle(f, cx);
+    cx.update_window(f.handle, |_, window, _| {
+        let label = if progress {
+            "Preparing images…"
+        } else {
+            "Attach files"
+        };
+        assert_eq!(window.find("agent-attach-files").label(), Some(label));
+        let send = window
+            .find("agent-send")
+            .bounds()
+            .scale(window.scale_factor());
+        window
+            .painted_quads()
+            .iter()
+            .filter(|quad| quad.bounds == send)
+            .find_map(|quad| quad.background.as_solid().filter(|color| color.a > 0.))
+            .expect("send button fill")
+    })
+    .unwrap()
+}
+
+#[gpui_kit::test]
+fn slow_image_preparation_delays_feedback_but_blocks_actions_immediately(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.connector.support_images();
+    new_chat(&f, cx);
+    let idle = send_color(&f, false, cx);
+    let ready = hold_image_preparation(&f, cx);
+    assert_eq!(send_color(&f, false, cx), idle);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.click("agent-send", cx);
+        window.click("agent-attach-files", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(!cx.did_prompt_for_paths());
+    assert!(f.commands.prompts.lock().unwrap().is_empty());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    assert_eq!(send_color(&f, false, cx), idle);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    assert_ne!(send_color(&f, true, cx), idle);
+    ready.send(()).unwrap();
+    assert_eq!(send_color(&f, false, cx), idle);
+    cx.update_window(f.handle, |_, window, cx| {
+        window.click("agent-attach-files", cx)
+    })
+    .unwrap();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+}
+
+#[gpui_kit::test]
+fn pending_image_preparation_blocks_early_submit_and_retains_prompt(cx: &mut TestAppContext) {
+    let f = fixture(cx);
+    f.connector.support_images();
+    new_chat(&f, cx);
+    let thread = cx.update(|cx| f.panel.read(cx).current().unwrap());
+    let composer_bounds = |cx: &mut TestAppContext| {
+        queue_layout::settle(&f, cx);
+        cx.update_window(f.handle, |_, window, _| {
+            window.find("agent-composer").bounds()
+        })
+        .unwrap()
+    };
+    let before = composer_bounds(cx);
+    let idle = send_color(&f, false, cx);
+    let ready = hold_image_preparation(&f, cx);
     assert_eq!(
         composer_bounds(cx),
         before,
         "preparation must not insert a row"
     );
+    assert_eq!(send_color(&f, false, cx), idle);
     cx.update_window(f.handle, |_, window, cx| window.press("enter", cx))
         .unwrap();
     assert!(f.commands.prompts.lock().unwrap().is_empty());
@@ -603,6 +665,9 @@ fn pending_image_preparation_blocks_early_submit_and_retains_prompt(cx: &mut Tes
         before,
         "one inline chip fits beside the prompt"
     );
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    assert_eq!(send_color(&f, false, cx), idle);
     cx.update(|cx| {
         assert!(!f.panel.read(cx).preparing_images());
         assert_eq!(thread.read(cx).composer().images().len(), 1);
@@ -648,7 +713,10 @@ fn late_image_preparation_cannot_attach_to_a_different_chat(cx: &mut TestAppCont
         )
     });
     new_chat(&f, cx);
-    cx.run_until_parked();
+    let idle = send_color(&f, false, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    assert_eq!(send_color(&f, false, cx), idle);
     assert!(ready.send(()).is_err());
     cx.update_window(f.handle, |_, window, cx| {
         window.render_frame(cx);

@@ -756,8 +756,9 @@ The composer, queue and transcript reuse a preview when they share the same enco
 image allocation. Raw source bytes are charged during composer preview work. A loading
 preview records which chat regions are waiting. On delivery only standalone
 agent images require row remeasurement. Sent user images use the same fixed-height
-chip and hover preview as the composer. The attachment button shows preparation
-progress without inserting a footer row. Preview delivery refreshes
+chip and hover preview as the composer, inline with the surrounding selectable text.
+Preparation guards apply immediately. Only after 180 ms does the attachment button
+show progress and the send button dim, without inserting a footer row. Preview delivery refreshes
 the regions that requested it, that must retry after the loading limit clears, or that may
 still display an evicted preview.
 Counts and remaining bytes are admitted before file acquisition or base64/decoder allocation.
