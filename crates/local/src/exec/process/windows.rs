@@ -1,16 +1,22 @@
 //! Attach a suspended child to a job before it can spawn descendants. The
 //! inner guard also kills/reaps the child if job setup fails after spawn.
-use process_wrap::std::{ChildWrapper, CommandWrap, CommandWrapper, CreationFlags, JobObject};
-use std::{io, process::Command};
+use process_wrap::std::{ChildWrapper, CommandWrap, CommandWrapper, JobObject};
+use std::{io, os::windows::process::CommandExt as _, process::Command};
+
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub(super) fn spawn(command: Command) -> io::Result<Box<dyn ChildWrapper>> {
-    let mut flags = CreationFlags(Default::default());
-    flags.0.0 = 0x0800_0000; // CREATE_NO_WINDOW
     CommandWrap::from(command)
-        .wrap(flags)
         .wrap(Guard)
         .wrap(JobObject)
-        .spawn()
+        .spawn_with(|command| {
+            // process-wrap 9.1.1 cannot see its CreationFlags wrapper during
+            // JobObject setup. Set both flags after its pre-spawn hook.
+            command
+                .creation_flags(CREATE_SUSPENDED | CREATE_NO_WINDOW)
+                .spawn()
+        })
 }
 
 #[derive(Debug)]

@@ -360,6 +360,9 @@ jobs:
       - name: Test held filesystem capabilities on Windows
         if: runner.os == 'Windows'
         run: cargo test --locked -p nocterm-localfs
+      - name: Test background command launch without a console window
+        if: runner.os == 'Windows'
+        run: cargo test --locked -p nocterm-local --test windows_exec
       - name: Test bounded native file reads on Windows
         if: runner.os == 'Windows'
         run: cargo test --locked -p nocterm-core --lib fs::tests::bounded_read
