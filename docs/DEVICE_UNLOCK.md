@@ -37,6 +37,12 @@ as the same Windows user. Native Windows GUI prompt placement and macOS signing
 must be checked on those platforms before distribution. Capability detection
 never proves that an authentication scan succeeded.
 
+If Windows rejects a biometric ticket during credential creation or signing
+(`0x80098044`), Nocterm asks Windows Hello to try again. Each enrollment or
+unlock allows up to three rejected tickets within 30 seconds. Cancelling stops
+the prompts immediately. After three rejections, try again and choose PIN in
+Windows Security or unlock with the master password.
+
 ## Linux installation
 
 Linux Secret Service does not promise biometric access control on each read. A

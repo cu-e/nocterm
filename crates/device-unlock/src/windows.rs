@@ -9,6 +9,7 @@ use nocterm_vault::{
     DeviceUnlockProvider, VaultBinding, VaultKey,
 };
 use serde::{Deserialize, Serialize};
+use std::time::{Duration, Instant};
 use windows::{
     Security::{
         Credentials::{
@@ -16,24 +17,122 @@ use windows::{
         },
         Cryptography::CryptographicBuffer,
     },
-    core::HSTRING,
+    core::{HRESULT, HSTRING},
 };
 use windows_future::{AsyncStatus, IAsyncOperation};
 use zeroize::{Zeroize as _, Zeroizing};
+
+const HELLO_TIMEOUT: Duration = Duration::from_secs(30);
+const WINBIO_E_INVALID_TICKET: HRESULT = HRESULT(0x8009_8044_u32 as i32);
+
+enum RequestError {
+    Cancelled,
+    TimedOut,
+    RejectedTicket(windows::core::Error),
+    Windows(windows::core::Error),
+}
+
+impl RequestError {
+    fn finished(error: windows::core::Error) -> Self {
+        if error.code() == WINBIO_E_INVALID_TICKET {
+            Self::RejectedTicket(error)
+        } else {
+            Self::Windows(error)
+        }
+    }
+}
+
+impl From<RequestError> for E {
+    fn from(error: RequestError) -> Self {
+        match error {
+            RequestError::Cancelled => Self::Cancelled,
+            RequestError::TimedOut => Self::Platform(
+                "Windows Hello timed out. Try again or use your master password.".into(),
+            ),
+            RequestError::RejectedTicket(error) | RequestError::Windows(error) => platform(error),
+        }
+    }
+}
+
 fn operation<T: windows::core::RuntimeType>(
     operation: IAsyncOperation<T>,
     cancel: &DeviceCancellation,
-) -> Result<T, E> {
-    let started = std::time::Instant::now();
-    while operation.Status().map_err(platform)? == AsyncStatus::Started {
-        if cancel.is_cancelled() || started.elapsed() > std::time::Duration::from_secs(30) {
+    deadline: Instant,
+) -> Result<T, RequestError> {
+    while operation.Status().map_err(RequestError::Windows)? == AsyncStatus::Started {
+        if cancel.is_cancelled() || Instant::now() >= deadline {
             let _ = operation.Cancel();
-            return Err(E::Cancelled);
+            return Err(if cancel.is_cancelled() {
+                RequestError::Cancelled
+            } else {
+                RequestError::TimedOut
+            });
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::thread::sleep(Duration::from_millis(50));
     }
-    cancel.check()?;
-    operation.GetResults().map_err(platform)
+    if cancel.is_cancelled() {
+        return Err(RequestError::Cancelled);
+    }
+    if Instant::now() >= deadline {
+        return Err(RequestError::TimedOut);
+    }
+    operation.GetResults().map_err(RequestError::finished)
+}
+
+const MAX_ATTEMPTS: u8 = 3;
+
+// Enrollment creates a credential and then signs with it. Both steps share
+// the same rejection limit and deadline for this user action.
+struct HelloSession<'a> {
+    cancel: &'a DeviceCancellation,
+    deadline: Instant,
+    rejected: u8,
+}
+
+impl<'a> HelloSession<'a> {
+    fn new(cancel: &'a DeviceCancellation) -> Self {
+        Self {
+            cancel,
+            deadline: Instant::now() + HELLO_TIMEOUT,
+            rejected: 0,
+        }
+    }
+
+    fn prompt<T: windows::core::RuntimeType + 'static>(
+        &mut self,
+        action: &str,
+        mut start: impl FnMut() -> windows::core::Result<IAsyncOperation<T>>,
+    ) -> Result<T, E> {
+        loop {
+            self.cancel.check()?;
+            if Instant::now() >= self.deadline {
+                return Err(RequestError::TimedOut.into());
+            }
+            let result = start()
+                .map_err(RequestError::finished)
+                .and_then(|op| operation(op, self.cancel, self.deadline));
+            self.cancel.check()?;
+            match result {
+                Ok(value) => return Ok(value),
+                Err(RequestError::RejectedTicket(error)) => {
+                    self.rejected += 1;
+                    if self.rejected >= MAX_ATTEMPTS {
+                        return Err(E::Platform(format!(
+                            "Windows Hello could not verify your face or fingerprint after {MAX_ATTEMPTS} attempts. \
+                             Try again and choose PIN in Windows Security, or use your master password. ({})",
+                            error.code()
+                        )));
+                    }
+                }
+                Err(RequestError::Windows(error)) => {
+                    return Err(E::Platform(format!(
+                        "Windows Hello failed while {action}: {error}"
+                    )));
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
 }
 pub(super) struct Windows;
 fn delete_credential(name: &HSTRING) -> Result<(), E> {
@@ -86,15 +185,15 @@ fn signed_key(
     credential: &KeyCredential,
     binding: VaultBinding,
     nonce: &[u8; 32],
-    cancel: &DeviceCancellation,
+    session: &mut HelloSession<'_>,
 ) -> Result<VaultKey, E> {
+    let cancel = session.cancel;
     cancel.check()?;
     let input =
         CryptographicBuffer::CreateFromByteArray(&challenge(binding, nonce)).map_err(platform)?;
-    let result = operation(
-        credential.RequestSignAsync(&input).map_err(platform)?,
-        cancel,
-    )?;
+    let result = session.prompt("signing with the vault credential", || {
+        credential.RequestSignAsync(&input)
+    })?;
     match result.Status().map_err(platform)? {
         KeyCredentialStatus::Success => {}
         KeyCredentialStatus::UserCanceled | KeyCredentialStatus::UserPrefersPassword => {
@@ -122,7 +221,14 @@ impl DeviceUnlockProvider for Windows {
     fn probe(&self) -> Result<DeviceCapability, E> {
         let available = KeyCredentialManager::IsSupportedAsync()
             .ok()
-            .and_then(|op| operation(op, &DeviceCancellation::never()).ok())
+            .and_then(|op| {
+                operation(
+                    op,
+                    &DeviceCancellation::never(),
+                    Instant::now() + HELLO_TIMEOUT,
+                )
+                .ok()
+            })
             .unwrap_or(false);
         Ok(DeviceCapability {
             availability: if available {
@@ -154,20 +260,23 @@ impl DeviceUnlockProvider for Windows {
         getrandom::fill(&mut nonce).map_err(platform)?;
         getrandom::fill(&mut wrap_nonce).map_err(platform)?;
         let key_name = name(binding, &nonce);
-        let result = operation(
+        let mut session = HelloSession::new(cancel);
+        let result = session.prompt("creating the vault credential", || {
             KeyCredentialManager::RequestCreateAsync(
                 &key_name,
                 KeyCredentialCreationOption::FailIfExists,
             )
-            .map_err(platform)?,
-            cancel,
-        )?;
-        if result.Status().map_err(platform)? != KeyCredentialStatus::Success {
-            return Err(E::Authentication);
+        })?;
+        match result.Status().map_err(platform)? {
+            KeyCredentialStatus::Success => {}
+            KeyCredentialStatus::UserCanceled | KeyCredentialStatus::UserPrefersPassword => {
+                return Err(E::Cancelled);
+            }
+            _ => return Err(E::Authentication),
         }
         let enrollment = (|| {
             let credential = result.Credential().map_err(platform)?;
-            let wrapping = signed_key(&credential, binding, &nonce, cancel)?;
+            let wrapping = signed_key(&credential, binding, &nonce, &mut session)?;
             let cipher = XChaCha20Poly1305::new_from_slice(wrapping.as_slice())
                 .map_err(|_| E::Authentication)?;
             let aad = challenge(binding, &nonce);
@@ -205,6 +314,7 @@ impl DeviceUnlockProvider for Windows {
         let result = operation(
             KeyCredentialManager::OpenAsync(&name(binding, &token.nonce)).map_err(platform)?,
             cancel,
+            Instant::now() + HELLO_TIMEOUT,
         )?;
         if result.Status().map_err(platform)? != KeyCredentialStatus::Success {
             return Err(E::Invalidated);
@@ -213,7 +323,7 @@ impl DeviceUnlockProvider for Windows {
             &result.Credential().map_err(platform)?,
             binding,
             &token.nonce,
-            cancel,
+            &mut HelloSession::new(cancel),
         )?;
         let cipher = XChaCha20Poly1305::new_from_slice(wrapping.as_slice())
             .map_err(|_| E::Authentication)?;
@@ -246,6 +356,90 @@ impl DeviceUnlockProvider for Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    #[test]
+    fn the_third_hello_attempt_can_succeed() {
+        let mut results = [
+            Err(windows::core::Error::from_hresult(WINBIO_E_INVALID_TICKET)),
+            Err(windows::core::Error::from_hresult(WINBIO_E_INVALID_TICKET)),
+            Ok(true),
+        ]
+        .into_iter();
+        let accepted = HelloSession::new(&DeviceCancellation::never()).prompt("signing", || {
+            Ok(IAsyncOperation::ready(results.next().unwrap()))
+        });
+        assert!(accepted.unwrap());
+    }
+
+    #[test]
+    fn three_rejected_biometric_tickets_offer_pin_fallback() {
+        let mut results = std::array::from_fn::<_, 3, _>(|_| {
+            IAsyncOperation::<bool>::ready(Err(windows::core::Error::from_hresult(
+                WINBIO_E_INVALID_TICKET,
+            )))
+        })
+        .into_iter();
+        let error = HelloSession::new(&DeviceCancellation::never())
+            .prompt("creating the vault credential", || {
+                Ok(results.next().unwrap())
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("after 3 attempts"));
+        assert!(error.contains("0x80098044"));
+        assert!(error.contains("choose PIN"));
+    }
+
+    #[test]
+    fn enrollment_and_signing_share_the_rejection_limit() {
+        let cancel = DeviceCancellation::never();
+        let mut session = HelloSession::new(&cancel);
+        let rejected = || windows::core::Error::from_hresult(WINBIO_E_INVALID_TICKET);
+        let mut creation = [Err(rejected()), Ok(true)].into_iter();
+        session
+            .prompt("creating", || {
+                Ok(IAsyncOperation::ready(creation.next().unwrap()))
+            })
+            .unwrap();
+        let mut signing = [Err(rejected()), Err(rejected()), Ok(true)].into_iter();
+        let error = session
+            .prompt("signing", || {
+                Ok(IAsyncOperation::ready(signing.next().unwrap()))
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("after 3 attempts"));
+    }
+
+    #[test]
+    fn cancelled_hello_request_cannot_open_another_prompt() {
+        let epoch = Arc::new(AtomicU64::new(0));
+        let cancel = DeviceCancellation::for_epoch(epoch.clone(), 0);
+        let mut results = [windows::core::Error::from_hresult(WINBIO_E_INVALID_TICKET)].into_iter();
+        let result = HelloSession::new(&cancel).prompt::<bool>("signing", || {
+            epoch.store(1, Ordering::SeqCst);
+            Err(results.next().unwrap())
+        });
+        assert!(matches!(result, Err(E::Cancelled)));
+    }
+
+    #[test]
+    fn other_windows_failures_do_not_open_another_prompt() {
+        let mut results = [windows::core::Error::from_hresult(HRESULT(
+            0x8000_4005_u32 as i32,
+        ))]
+        .into_iter();
+        let error = HelloSession::new(&DeviceCancellation::never())
+            .prompt::<bool>("signing", || Err(results.next().unwrap()))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("Windows Hello failed while signing"));
+        assert!(error.contains("0x80004005"));
+    }
+
     #[test]
     fn hello_challenge_binds_vault_rotation_and_registration() {
         let binding = VaultBinding {
