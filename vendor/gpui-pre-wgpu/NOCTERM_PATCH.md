@@ -4,6 +4,11 @@ Upstream: gpui-pre-wgpu 0.3.7, Zed revision `1a28cff4b409169bac058bca40dfbfeb762
 Crate archive SHA-256: `f0b02657b56b09140ce542f5e4434fb96d9fdaba0fd0035ba7dba13c171ddb9b`.
 The archive's license is preserved. Changes are Apache-2.0.
 
+During system font discovery the Cosmic backend excludes COLRv1-only Noto
+Color Emoji faces. Swash cannot draw their paint graphs, and matching those
+faces prevents fallback to a drawable bitmap font. Explicit family lookup
+also keeps Noto Color Emoji available even though it has no Latin ‘m’.
+
 Frame recording binds only nonempty primitive arrays. Each renderer keeps the
 last uploaded uniform values with the buffer on its device. Resizing, changing
 alpha or text subpixel parameters, and drawing paths after a resize each update

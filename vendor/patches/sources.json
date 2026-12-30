@@ -401,7 +401,8 @@
         "vendor/patches/gpui-pre-wgpu/0015-reuse-ordered-batches-on-repeat.patch",
         "vendor/patches/gpui-pre-wgpu/0016-bound-path-intermediate-textures.patch",
         "vendor/patches/gpui-pre-wgpu/0017-compact-large-polychrome-pages.patch",
-        "vendor/patches/gpui-pre-wgpu/0018-migrate-jiff.patch"
+        "vendor/patches/gpui-pre-wgpu/0018-migrate-jiff.patch",
+        "vendor/patches/gpui-pre-wgpu/0019-skip-unsupported-emoji.patch"
       ],
       "omitted": []
     },

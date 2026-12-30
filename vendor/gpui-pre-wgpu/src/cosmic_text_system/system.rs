@@ -39,7 +39,8 @@ impl CosmicTextSystem {
     }
 
     pub fn new(system_font_fallback: &str) -> Self {
-        let font_system = FontSystem::new();
+        let mut font_system = FontSystem::new();
+        exclude_unsupported_emoji(font_system.db_mut());
 
         Self(RwLock::new(CosmicTextSystemState {
             font_system,
@@ -72,4 +73,31 @@ impl CosmicTextSystem {
             missing_glyph_sink: None,
         }))
     }
+}
+
+// Swash reads the COLRv0 base glyph records, but not the COLRv1 paint graph.
+// Noto's COLRv1-only build advertises coverage with empty outline glyphs.
+// Exclude it before shaping so a bitmap face of the same family can be used.
+fn exclude_unsupported_emoji(db: &mut cosmic_text::fontdb::Database) {
+    let unsupported: SmallVec<[_; 1]> = db
+        .faces()
+        .filter(|face| check_is_known_emoji_font(&face.post_script_name))
+        .map(|face| face.id)
+        .filter(|&id| db.with_face_data(id, colrv1_only).unwrap_or(false))
+        .collect();
+    for id in unsupported {
+        db.remove_face(id);
+    }
+}
+
+fn colrv1_only(bytes: &[u8], index: u32) -> bool {
+    use swash::{FontRef, TableProvider as _, tag_from_bytes};
+
+    let Some(font) = FontRef::from_index(bytes, index as usize) else {
+        return false;
+    };
+    // Big-endian u16 version and u16 count of legacy base glyph records.
+    font.table_by_tag(tag_from_bytes(b"COLR"))
+        .is_some_and(|table| table.starts_with(&[0, 1, 0, 0]))
+        && font.table_by_tag(tag_from_bytes(b"CBDT")).is_none()
 }
