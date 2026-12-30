@@ -181,9 +181,10 @@ future is polled. The worker owns cleanup independently of output delivery or
 the shell's lifetime. Unix exit observation leaves the leader unreaped until
 its process group is stopped, preventing reuse of the group ID; deliberately
 detached process groups are outside that ownership. Windows commands start
-suspended and are attached to a Job Object before execution. Dropping the
-output or startup future cancels the owned command. On Linux, a shared close
-notification wakes the command's stdin, stdout and stderr workers on shutdown.
+suspended and without a console window. They are attached to a Job Object before
+execution. Dropping the output or startup future cancels the owned command. On
+Linux, a shared close notification wakes the command's stdin, stdout and stderr
+workers on shutdown.
 When that notification cannot be allocated, workers use the bounded pipe wait.
 The leader wait uses a pidfd and the existing output-close notification for
 unrestricted Linux commands. Restricted sources and systems without pidfd
