@@ -4,7 +4,7 @@ const DIM_OPACITY: f32 = 0.66;
 
 /// Draws the characters of one row.
 ///
-/// A row is cut into segments after each wide character, because a forced
+/// A row is cut into segments after each wide cluster, because a forced
 /// glyph width can only describe single-width cells.
 pub(super) fn paint_text(
     row: u16,
@@ -18,6 +18,7 @@ pub(super) fn paint_text(
 ) {
     let geometry = &layout.geometry;
     let mut segment = Segment::default();
+    let mut after_wide = false;
     let start = usize::from(row) * usize::from(frame.size.cols);
     let mut roles = highlights.row_roles(start);
     let mut combining = frame.combining
@@ -29,6 +30,13 @@ pub(super) fn paint_text(
         if cell.spacer {
             continue;
         }
+        // The emulator reserves cells for each wide component. Shape the
+        // cluster together, then resume at the next actual grid column.
+        if after_wide && !continues_emoji(&segment.text, cell) {
+            segment.paint(row, geometry, font_size, window, cx);
+            after_wide = false;
+        }
+        after_wide |= cell.wide;
         if segment.text.is_empty() {
             segment.start = col;
         }
@@ -44,12 +52,36 @@ pub(super) fn paint_text(
             foreground,
             &layout.font,
         );
-
-        if cell.wide {
-            segment.paint(row, geometry, font_size, window, cx);
-        }
     }
     segment.paint(row, geometry, font_size, window, cx);
+}
+
+fn continues_emoji(text: &str, next: &GridCell) -> bool {
+    use regex::Regex;
+    use std::sync::LazyLock;
+
+    static PICTOGRAPH: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\p{Extended_Pictographic}").expect("Unicode pictographs"));
+    static MODIFIER_BASE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\p{Emoji_Modifier_Base}").expect("Unicode emoji bases"));
+
+    if next.style.hidden {
+        return false;
+    }
+    if let Some(prefix) = text.strip_suffix('\u{200d}') {
+        let base = prefix
+            .chars()
+            .rev()
+            .find(|ch| !matches!(ch, '\u{fe0f}' | '\u{1f3fb}'..='\u{1f3ff}'));
+        return base.is_some_and(|ch| PICTOGRAPH.is_match(ch.encode_utf8(&mut [0; 4])))
+            && PICTOGRAPH.is_match(next.ch.encode_utf8(&mut [0; 4]));
+    }
+    matches!(next.ch, '\u{1f3fb}'..='\u{1f3ff}')
+        && text
+            .trim_end_matches('\u{fe0f}')
+            .chars()
+            .next_back()
+            .is_some_and(|base| MODIFIER_BASE.is_match(base.encode_utf8(&mut [0; 4])))
 }
 
 #[derive(Default)]
@@ -248,6 +280,37 @@ impl Colors {
 #[cfg(test)]
 mod combining_tests {
     use super::*;
+    #[test]
+    fn emoji_components_stay_together_but_the_next_cell_starts_on_the_grid() {
+        let join = |text, ch| {
+            continues_emoji(
+                text,
+                &GridCell {
+                    ch,
+                    ..Default::default()
+                },
+            )
+        };
+        assert!(join("run 👩\u{200d}", '💻'));
+        assert!(join("👍", '🏽'));
+        assert!(join("👩🏽\u{200d}", '⚕'));
+        assert!(!join("👩‍💻", '🚀'));
+        assert!(!join("👍🏽", 'X'));
+        assert!(!join("界", '界'));
+        assert!(!join("界\u{200d}", '🚀'));
+        assert!(!join("界", '🏽'));
+        assert!(!join("👩\u{200d}", 'X'));
+        let hidden = GridCell {
+            ch: '💻',
+            style: Style {
+                hidden: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!continues_emoji("👩\u{200d}", &hidden));
+    }
+
     #[test]
     fn combining_marks_keep_the_base_style_and_utf8_run_lengths() {
         let base = GridCell {
