@@ -16,6 +16,9 @@ use nocterm_store::SettingsConfig;
 
 use crate::{AGENT_BRIDGE, agent_auth, bootstrap, shell_setup::UserPluginMode};
 
+#[cfg(target_os = "linux")]
+mod emoji;
+
 pub(crate) struct PreparedApp {
     paths: Paths,
     executable: PathBuf,
@@ -132,7 +135,13 @@ impl PreparedApp {
             None => local_chats,
         };
         let paths = self.paths.clone();
+        #[cfg(target_os = "linux")]
+        let text = cx.text_system().clone();
         let loading = cx.background_executor().spawn(async move {
+            #[cfg(target_os = "linux")]
+            if let Err(error) = emoji::install_fallback(&text) {
+                tracing::warn!(%error, "could not load the emoji font");
+            }
             let connections = crate::connection_setup::native(&paths);
             let projects = crate::project_setup::PreparedProjectSetup::native(&paths);
             let storage = nocterm_agent_runtime::AgentStorage::prepare(state, chats)
