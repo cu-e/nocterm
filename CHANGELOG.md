@@ -1,5 +1,16 @@
 # Changelog
 
+## [4.5.1](https://github.com/cu-e/nocterm/compare/v4.5.0...v4.5.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **app:** provide fallback emoji for Linux terminals and chats ([d1a3658](https://github.com/cu-e/nocterm/commit/d1a365896985275adaa72bad7f32c00619ae36df))
+* **device-unlock:** retry rejected Windows Hello biometric tickets ([67547f7](https://github.com/cu-e/nocterm/commit/67547f73210d6ff1f5c18c5585c80cd22164255d))
+* **gpui:** skip unsupported color emoji fonts on Linux ([be525c9](https://github.com/cu-e/nocterm/commit/be525c950e21ceaf17bfd258b8e105c9f7e6fd76))
+* **local:** keep background commands hidden on Windows ([#84](https://github.com/cu-e/nocterm/issues/84)) ([72d5d65](https://github.com/cu-e/nocterm/commit/72d5d6587bac0ed261e38e10779c91673bfab6ab))
+* **terminal:** keep joined emoji together on the grid ([802b243](https://github.com/cu-e/nocterm/commit/802b243291fc0a3fba05cb9cae23b9f474598d9a))
+
 ## [4.5.0](https://github.com/cu-e/nocterm/compare/v4.4.0...v4.5.0) (2026-12-15)
 
 
