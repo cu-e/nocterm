@@ -1,6 +1,24 @@
 [
   {
     "packages": [],
+    "path": "supplemental/noto-color-emoji/COPYRIGHT.txt",
+    "url": "https://github.com/googlefonts/noto-emoji/blob/3f09871afd5de7289104b2feb6192f5c196af32a/2D/fonts/NotoColorEmoji.ttf",
+    "sha256": "a0dc4bee24d6e00786cd885feab831ecf475d7feddc6c5ece3048ed62d5e4a66",
+    "source_sha256": "15671215ab769fdc7162a045d56fd7d7e477c51b04e6b3c761d914d8fdd6cc44",
+    "transformation": "Font family, version and copyright from the name table.",
+    "component": "Noto Color Emoji",
+    "version": "2.057"
+  },
+  {
+    "packages": [],
+    "path": "supplemental/noto-color-emoji/OFL.txt",
+    "url": "https://github.com/googlefonts/noto-emoji/blob/3f09871afd5de7289104b2feb6192f5c196af32a/2D/fonts/LICENSE",
+    "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2",
+    "component": "Noto Color Emoji",
+    "version": "2.057"
+  },
+  {
+    "packages": [],
     "path": "supplemental/rust/COPYRIGHT-library.txt",
     "url": "https://doc.rust-lang.org/1.98.0/COPYRIGHT-library.html",
     "sha256": "32c1be990a7d03f7fc14b2500c044f6b6f4d332aed30be8f0d1fa6852d58c513",
